@@ -208,3 +208,50 @@ fn legacy_provider_checkpoint_uses_the_scheduler_session_field() {
     .unwrap();
     assert_eq!(phase.session_id.as_deref(), Some("codex:old-thread"));
 }
+
+#[test]
+fn worktree_review_lists_staged_unstaged_and_untracked_edits() {
+    let repo = Repository::new();
+    let mut plan = run_executor::build_run_plan(
+        "review-test".into(),
+        repo.root.clone(),
+        chrono::Utc::now(),
+        &["sample/worker".into(), "sample/legacy".into()],
+        StallPolicy::ContinueIndependent,
+        false,
+        &[],
+    );
+    plan.phases[0].worktree_path = Some(repo.worktree.clone());
+    plan.phases[0].worktree_branch = Some("recovery-worker".into());
+    plan.environment.worktree_path = Some(repo.worktree.clone());
+    plan.environment.worktree_branch = Some("recovery-worker".into());
+
+    let tracked = repo.worktree.join("tracked.txt");
+    fs::write(&tracked, "staged edit\n").unwrap();
+    git(&repo.worktree, &["add", "tracked.txt"]);
+    fs::write(&tracked, "unstaged edit\n").unwrap();
+    fs::write(repo.worktree.join("new file.txt"), "untracked edit\n").unwrap();
+
+    let review = crate::run_recovery::inspect_worktrees(&repo.root, &plan);
+    let review = serde_json::to_value(review).unwrap();
+    let review = review.as_array().unwrap();
+    assert_eq!(review.len(), 1, "shared worktree appears once");
+    assert_eq!(review[0]["state"], "available");
+    let changes = review[0]["changes"].as_array().unwrap();
+    assert!(changes
+        .iter()
+        .any(|change| change["status"] == "AM" && change["path"] == "tracked.txt"));
+    assert!(changes
+        .iter()
+        .any(|change| change["status"] == "??" && change["path"] == "new file.txt"));
+
+    let diff = crate::run_recovery::review_diff(&repo.root, &plan, &repo.worktree).unwrap();
+    let diff = serde_json::to_value(diff).unwrap();
+    assert!(diff["staged"].as_str().unwrap().contains("+staged edit"));
+    assert!(diff["unstaged"]
+        .as_str()
+        .unwrap()
+        .contains("+unstaged edit"));
+    assert!(crate::run_recovery::review_diff(&repo.root, &plan, &repo.root).is_err());
+    assert_eq!(fs::read_to_string(tracked).unwrap(), "unstaged edit\n");
+}

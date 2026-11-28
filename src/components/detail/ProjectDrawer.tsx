@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Pencil,
   Sparkles,
@@ -27,6 +28,7 @@ import { hasActiveOrQueuedRun } from "../../lib/rail";
 import { shouldAutoSelectNightVariant, hasQueueablePhases } from "../../lib/nightRun";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
+import { LastRunCard } from "./LastRunCard";
 import { EditDescription } from "./EditDescription";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { LoopsPanel } from "./LoopsPanel";
@@ -91,6 +93,7 @@ function topLevelTab(tab: DetailTab): TopTab {
  * "freeze" behavior) for free, no hand-rolled overlay code needed.
  */
 export function ProjectDrawer() {
+  const navigate = useNavigate();
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
   const project = useAppStore(selectSelectedProject);
@@ -104,7 +107,10 @@ export function ProjectDrawer() {
 
   // A run in flight or queued adds a compact status companion to the Agent
   // tab. The conversation itself remains the primary agent surface.
-  const runStatus = useRunStatus(drawerOpen && project ? project.path : null);
+  const [runRevision, refreshRun] = useState(0);
+  const refreshRunStatus = useCallback(() => refreshRun(revision => revision + 1), []);
+  const snapshot = useRunStatus(drawerOpen && project ? project.path : null, runRevision);
+  const runStatus = snapshot?.status;
   const nightPlan =
     runStatus && hasActiveOrQueuedRun(runStatus) && runStatus.plan ? runStatus.plan : null;
 
@@ -124,7 +130,7 @@ export function ProjectDrawer() {
       shouldAutoSelectNightVariant({
         drawerOpen,
         projectPath,
-        nightPlan,
+        nightPlan: runStatus?.active ? nightPlan : null,
         activeTopLevelTab: topLevelTab(activeTab),
         switchedForPath: switchedForPath.current,
       })
@@ -134,8 +140,8 @@ export function ProjectDrawer() {
     // Latch even when already on the Agent tab — "auto-switched" means "this
     // open already showed the night variant", which is also true if the user
     // landed there themselves.
-    if (nightPlan && projectPath) switchedForPath.current = projectPath;
-  }, [drawerOpen, project, nightPlan, activeTab, setActiveTab]);
+    if (runStatus?.active && nightPlan && projectPath) switchedForPath.current = projectPath;
+  }, [drawerOpen, project, nightPlan, runStatus?.active, activeTab, setActiveTab]);
 
   const handleRemove = () => {
     if (!project) return;
@@ -250,6 +256,20 @@ export function ProjectDrawer() {
                 {topLevelTab(activeTab) === "overview" && (
                   <OverviewTab
                     project={project}
+                    lastRun={
+                      <LastRunCard
+                        key={JSON.stringify([project.path, runStatus?.plan?.id])}
+                        projectPath={project.path}
+                        status={runStatus}
+                        failed={snapshot?.failed ?? false}
+                        onNavigate={setActiveTab}
+                        onReconciled={refreshRunStatus}
+                        onOpenSettings={() => {
+                          setDrawerOpen(false);
+                          void navigate({ to: "/settings" });
+                        }}
+                      />
+                    }
                     isEditing={isEditing}
                     onEdit={() => setIsEditing(true)}
                     onCancelEdit={() => setIsEditing(false)}
@@ -624,6 +644,7 @@ function PlanTonightButton({
 
 function OverviewTab({
   project,
+  lastRun,
   isEditing,
   onEdit,
   onCancelEdit,
@@ -636,6 +657,7 @@ function OverviewTab({
   onRemove,
 }: {
   project: ProjectEntry | null;
+  lastRun: React.ReactNode;
   isEditing: boolean;
   onEdit: () => void;
   onCancelEdit: () => void;
@@ -659,6 +681,7 @@ function OverviewTab({
   return (
     <div className="mx-auto max-w-2xl">
       <h2 className="mb-5 text-sm font-semibold tracking-tight">Overview</h2>
+      {lastRun}
 
       <div className="rounded-xl border border-border bg-card p-6 shadow-[var(--shadow-sm)]">
         <Section label="Path">

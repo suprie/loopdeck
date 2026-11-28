@@ -103,8 +103,7 @@ export function AttentionPanel() {
   if (items.length === 0) return null;
 
   const openAgentTab = (path: string) => {
-    useAppStore.getState().setDetailTab("agent");
-    useAppStore.getState().openDrawer(path);
+    useAppStore.getState().openDrawer(path, "agent");
   };
 
   return (

@@ -470,7 +470,32 @@ impl ExecutionState {
                     record.completed_at = now;
                     changed = true;
                 }
-                if record.delivery.is_none() {
+                if let Some(existing) = record.delivery.as_mut() {
+                    let before = existing.clone();
+                    if existing
+                        .branch
+                        .as_ref()
+                        .is_none_or(|branch| Some(branch) == links.branch.as_ref())
+                        && existing
+                            .commit
+                            .as_ref()
+                            .is_none_or(|commit| Some(commit) == links.commit.as_ref())
+                        && existing
+                            .pr_url
+                            .as_ref()
+                            .is_none_or(|url| Some(url) == links.pr_url.as_ref())
+                    {
+                        existing.branch = existing.branch.take().or_else(|| links.branch.clone());
+                        existing.commit = existing.commit.take().or_else(|| links.commit.clone());
+                        existing.pr_url = existing.pr_url.take().or_else(|| links.pr_url.clone());
+                        existing.pr_provider = existing
+                            .pr_provider
+                            .take()
+                            .or_else(|| links.pr_provider.clone());
+                        existing.rubric = existing.rubric.take().or_else(|| links.rubric.clone());
+                        changed |= *existing != before;
+                    }
+                } else {
                     record.delivery = Some(links.clone());
                     changed = true;
                 }

@@ -162,6 +162,10 @@ export function formatTokens(n: number): string {
   return n.toLocaleString();
 }
 
+export function isRunnablePhase(phase: RunPhase): boolean {
+  return phase.status === "queued" || phase.status === "waiting";
+}
+
 /** True when any PRD loop is queueable for an overnight run — has a stable
  *  execution ID (the join key create_run_plan needs) and isn't checked off or
  *  recorded in history. Mirrors EpicsPanel's per-loop picker-checkbox gate
@@ -206,6 +210,7 @@ export const VERDICT_LABEL: Record<PhaseVerdict, string> = {
   killed: "KILLED",
   failed: "FAILED",
   parked: "PARKED",
+  queued: "QUEUED",
   running: "RUNNING",
   waiting: "WAITING",
 };
@@ -217,6 +222,7 @@ export const VERDICT_COLOR: Record<PhaseVerdict, string> = {
   killed: "var(--destructive)",
   failed: "var(--destructive)",
   parked: "var(--warning)",
+  queued: "var(--muted-foreground)",
   running: "var(--primary)",
   waiting: "var(--muted-foreground)",
 };

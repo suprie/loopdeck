@@ -7,12 +7,14 @@ import { toast } from "sonner";
 import type { AppError, ContentBlock, RunBudgets, RunPhase, RunPlan, RunReport, StallPolicy } from "../../types";
 import * as api from "../../lib/tauri";
 import {
+  isRunnablePhase,
   parseParkedQuestions,
   STATUS_COLOR,
   STATUS_LABEL,
   VERDICT_COLOR,
   VERDICT_LABEL,
 } from "../../lib/nightRun";
+import { startQueuedRun } from "../../lib/runQueueActions";
 import { useStreamingState } from "../../store/streamingState";
 import {
   Select,
@@ -137,12 +139,10 @@ export function RunQueuePanel({
   const handleStartRun = async () => {
     setStarting(true);
     try {
-      useStreamingState.getState().beginTurn(projectPath);
-      await api.queueRun(projectPath);
+      await startQueuedRun(projectPath);
       toast.success("Overnight run started");
       await loadPlan();
     } catch (err) {
-      useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
       toast.error("Failed to start run", { description: appErr.message ?? String(err) });
     } finally {
@@ -301,15 +301,11 @@ export function RunQueuePanel({
     plan?.phases.filter((p) =>
       ["parked", "failed", "interrupted", "killed"].includes(p.status),
     ).length ?? 0;
-  // `waiting` phases are held by the dependency gate but still count as work
-  // the scheduler will run, so Start must stay enabled for them.
-  const isRunnable = (p: { status: string }) =>
-    p.status === "queued" || p.status === "waiting";
-  const hasQueuedPhase = plan?.phases.some(isRunnable) ?? false;
+  const hasQueuedPhase = plan?.phases.some(isRunnablePhase) ?? false;
   const hasPendingInterview =
-    plan?.phases.some((p) => isRunnable(p) && p.interview_status === "pending") ?? false;
+    plan?.phases.some((p) => isRunnablePhase(p) && p.interview_status === "pending") ?? false;
   const pendingInterviewCount =
-    plan?.phases.filter((p) => isRunnable(p) && p.interview_status === "pending").length ?? 0;
+    plan?.phases.filter((p) => isRunnablePhase(p) && p.interview_status === "pending").length ?? 0;
   const canStart = !isRunning && hasQueuedPhase && !hasPendingInterview;
   const startDisabledReason = isRunning
     ? "A run is already in progress"
@@ -533,7 +529,7 @@ function MorningReport({
   ) => void;
   answeringId: string | null;
 }) {
-  const parked = report.phases.filter((p) => p.verdict === "parked");
+  const parked = report.phases.filter((p) => p.status === "parked" && p.verdict === "parked");
   const killed = report.phases.filter((p) => p.verdict === "killed");
   const passed = report.phases.filter((p) => p.verdict === "pass");
 
