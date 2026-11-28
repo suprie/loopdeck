@@ -99,7 +99,7 @@ export function MorningReportTab({
     );
   }
 
-  const parked = report.phases.filter((p) => p.verdict === "parked");
+  const parked = report.phases.filter((p) => p.status === "parked" && p.verdict === "parked");
   const killed = report.phases.filter((p) => p.verdict === "killed");
   const passed = report.phases.filter((p) => p.verdict === "pass");
 

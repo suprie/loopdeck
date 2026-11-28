@@ -32,6 +32,7 @@ mod provider_normalize;
 mod recovery_tests;
 pub mod retry;
 mod run_executor;
+mod run_recovery;
 mod runplan;
 mod scanner;
 mod scheduler;
@@ -233,6 +234,8 @@ pub fn run() {
             commands::run_queue::queue_run,
             commands::run_queue::cancel_run,
             commands::run_queue::get_run_status,
+            commands::run_queue::inspect_run_recovery,
+            commands::run_queue::get_run_worktree_diff,
             commands::run_queue::get_run_report,
             commands::run_queue::answer_parked_question,
             commands::run_queue::update_run_budgets,

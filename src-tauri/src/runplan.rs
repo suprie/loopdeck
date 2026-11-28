@@ -343,6 +343,7 @@ pub enum PhaseVerdict {
     Killed,
     Failed,
     Parked,
+    Queued,
     Running,
     /// Still held behind an unsatisfied dependency gate when the run ended.
     Waiting,
@@ -429,8 +430,7 @@ impl RunReport {
     }
 }
 
-/// Derive a human-readable verdict and optional PR URL from a RunPhase's
-/// terminal state. Pure — only reads existing fields.
+/// Derive a verdict and optional PR URL from the recorded phase state.
 fn derive_verdict(p: &RunPhase) -> (PhaseVerdict, Option<String>) {
     match p.status {
         RunPhaseStatus::Completed => {
@@ -464,7 +464,7 @@ fn derive_verdict(p: &RunPhase) -> (PhaseVerdict, Option<String>) {
         RunPhaseStatus::Failed => (PhaseVerdict::Failed, None),
         RunPhaseStatus::Running => (PhaseVerdict::Running, None),
         RunPhaseStatus::Waiting => (PhaseVerdict::Waiting, None),
-        RunPhaseStatus::Queued => (PhaseVerdict::Parked, None), // never reached, but derive
+        RunPhaseStatus::Queued => (PhaseVerdict::Queued, None),
         RunPhaseStatus::Interrupted => (PhaseVerdict::Failed, None),
     }
 }
@@ -726,6 +726,20 @@ phases:
         let (verdict, url) = derive_verdict(&phase);
         assert_eq!(verdict, PhaseVerdict::Waiting);
         assert!(url.is_none());
+    }
+
+    #[test]
+    fn report_treats_recovered_queued_phase_as_queued() {
+        let mut plan = sample_plan();
+        let phase = &mut plan.phases[0];
+        phase.status = RunPhaseStatus::Queued;
+        phase.resume_session_id = Some("saved-session".into());
+        phase.park_payload = Some("resumed after app restart".into());
+
+        let report = RunReport::from_plan(plan, AuditSlice::default());
+        let row = &report.phases[0];
+        assert_eq!(row.verdict, PhaseVerdict::Queued);
+        assert_eq!(row.reason.as_deref(), Some("resumed after app restart"));
     }
 
     #[test]

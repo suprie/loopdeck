@@ -8,6 +8,12 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - **Next**: Run a real overnight plan with two disjoint phases to confirm concurrent draft PRs on the user's machine.
 
 ## Next Steps
+
+- [x] Surface the last queued run, recorded work locations, and recovery actions on Project Overview.
+- [x] Verify live Codex recovery in the macOS app after a forced quit with an uncommitted edit and resume from Project Overview.
+- [x] Add direct Resume to Project Overview and verify that the Morning Report treats recovered phases as queued.
+- [x] Reconcile verified existing pull requests on Project Overview and show retained staged, unstaged, and untracked worktree changes.
+- [x] Add phase-level recovery guidance for provider errors, interruptions, and delivery on Project Overview.
 - [ ] Split oversized execution/session modules, especially commands/run_queue.rs, commands/agent.rs, claude_session.rs, codex_session.rs, epic.rs, and run_executor.rs.
 - [ ] Smoke-test queued-loop continuation with live Codex/Claude after interruption; verify retained edits and shared state.
 - [x] Repair draft delivery after the phase watchdog and rerun both independent phases to completion.
