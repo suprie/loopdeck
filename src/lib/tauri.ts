@@ -28,6 +28,7 @@ import type {
   RunBudgets,
   PhaseAgentAssignment,
   PhaseHandoffTopic,
+  OutputType,
   RunPlan,
   RunReport,
   RunQueueStatus,
@@ -282,9 +283,10 @@ export async function exportExecutionSummary(path: string): Promise<string> {
  * `handoffTopics` (prd-agent-handoff Phase 1) opts phases into a contract
  * artifact; unlisted phases emit nothing. Each topic is a unique kebab-case
  * slug fixed at queue time.
+ * `outputTypes` selects phase outputs by execution ID. Omitted entries use
+ * `code-branch`. A `doc` or `content` phase needs a `handoffTopics` entry.
  * `maxConcurrency` (prd-parallel-scheduling Phase 2) bounds concurrent phase
  * turns; omit to keep the backend's four-phase default.
- * Rust: create_run_plan(path, execution_ids, stall_policy, draft_pr_authorized, budgets, assignments, handoff_topics, max_concurrency, dependencies) -> Result<RunPlan, AppError>
  */
 export async function createRunPlan(
   path: string,
@@ -296,6 +298,7 @@ export async function createRunPlan(
   handoffTopics: PhaseHandoffTopic[] = [],
   maxConcurrency?: number,
   dependencies?: Record<string, string[]>,
+  outputTypes?: Record<string, OutputType>,
 ): Promise<RunPlan> {
   return invoke<RunPlan>("create_run_plan", {
     path,
@@ -307,6 +310,7 @@ export async function createRunPlan(
     handoffTopics,
     maxConcurrency,
     dependencies,
+    outputTypes,
   });
 }
 

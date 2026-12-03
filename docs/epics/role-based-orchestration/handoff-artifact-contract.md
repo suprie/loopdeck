@@ -33,7 +33,7 @@ add new items instead.
 
 ## 2. Frontmatter schema (the artifact record)
 
-Every field except `cites` is required.
+Every field except `cites` and `output_type` is required.
 
 | Field | Type | Constraints |
 |---|---|---|
@@ -41,6 +41,7 @@ Every field except `cites` is required.
 | `author_role` | string | role slug of the writing session, e.g. `business-analyst` |
 | `phase` | string | originating phase/run identifier |
 | `type` | enum | `plan` \| `analysis` \| `decision` \| `report` \| `content` |
+| `output_type` | enum | optional: `code-branch` \| `doc` \| `content`. Default: `code-branch` |
 | `created` | date | `YYYY-MM-DD` |
 | `summary` | string | ≤ 200 chars, one line |
 | `cites` | list | optional: paths of upstream artifacts this one consumed |
@@ -77,6 +78,20 @@ Rules:
 - Max one level of nesting under a heading; no deeper structure.
 - Each numbered item is a single claim, ≤ 400 characters.
 - IDs are assigned once and never reused after deletion.
+
+### Phase output contracts
+
+`output_type` identifies what the phase produces. `type` still identifies the purpose of its handoff record.
+
+| Phase output | Required payload |
+|---|---|
+| `code-branch` | The existing branch delivery. A configured handoff uses the common Markdown sections. |
+| `doc` | A nonempty `## Document` section with the document text. |
+| `content` | A nonempty `## Draft` section with the draft text. |
+
+Set `output_type` on the run phase. Queue callers can pass `outputTypes` keyed by execution ID.
+For `doc` and `content`, configure a handoff topic and set the same `output_type` in the artifact frontmatter.
+The executor validates the type and payload before storing the artifact.
 
 ## 4. Size caps
 

@@ -598,6 +598,8 @@ export interface RunEnvironment {
   worktree_kept: boolean;
 }
 
+export type OutputType = "code-branch" | "doc" | "content";
+
 /** One queued phase, joined to the spec/execution layer by its stable
  * execution ID (never a free-text phase name). */
 export interface RunPhase {
@@ -632,6 +634,8 @@ export interface RunPhase {
    * (`prd-agent-handoff` Phase 1). Absent = the phase has no artifact
    * contract; the executor emits nothing for it. */
   handoff_topic?: string;
+  /** Defaults to `code-branch` when omitted. */
+  output_type?: OutputType;
   /** This phase's own isolated worktree (`prd-parallel-scheduling`). One
    * worktree per in-flight phase keeps provider sessions keyed honestly. */
   worktree_path?: string;

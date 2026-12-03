@@ -107,3 +107,8 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: A provider turn can time out after publishing its draft and before reporting the URL.
 - **Consequences**: The executor stops the turn, then checks the exact draft branch, commit, phase metadata, and passing rubric before completing delivery.
+
+## 2026-12-03 — Session heartbeat
+- **Status**: proposed
+- **Context**: AI session active on Selasar development.
+

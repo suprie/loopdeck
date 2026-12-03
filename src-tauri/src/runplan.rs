@@ -17,7 +17,7 @@
 mod adjudication;
 
 use crate::error::AppError;
-use crate::handoff::HandoffLedgerEntry;
+use crate::handoff::{HandoffLedgerEntry, OutputType};
 use crate::limits;
 #[cfg(test)]
 use crate::persist;
@@ -188,6 +188,9 @@ pub struct RunPhase {
     /// from the execution id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_topic: Option<String>,
+    /// Phase output contract. Plans without this field use the code-branch contract.
+    #[serde(default, skip_serializing_if = "OutputType::is_code_branch")]
+    pub output_type: OutputType,
     /// Isolated worktree this phase executes in. One worktree per in-flight
     /// phase keeps the existing session cache keying honest: sessions are
     /// keyed by worktree path, so concurrent phases can never share a
@@ -548,6 +551,7 @@ project: /repo
 created: 2026-07-28T09:00:00Z
 phases:
   - execution_id: prd-run-queue/phase-1
+    handoff_topic: example-handoff
 "#;
         let plan: RunPlan = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(plan.consent, RunConsent::default());
@@ -565,6 +569,11 @@ phases:
         assert_eq!(phase.interview_status, InterviewStatus::Pending);
         assert!(phase.depends_on.is_empty());
         assert_eq!(phase.park_payload, None);
+        assert_eq!(phase.handoff_topic.as_deref(), Some("example-handoff"));
+        assert_eq!(phase.output_type, OutputType::CodeBranch);
+        assert!(!serde_yaml::to_string(&plan)
+            .unwrap()
+            .contains("output_type:"));
     }
 
     #[test]
@@ -597,7 +606,9 @@ phases:
     fn save_then_load_round_trips_through_disk() {
         let dir = std::env::temp_dir().join(format!("loopdeck-runplan-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let plan = sample_plan();
+        let mut plan = sample_plan();
+        plan.phases[0].output_type = OutputType::Doc;
+        plan.phases[0].handoff_topic = Some("project-brief".into());
 
         save(&dir, &plan).unwrap();
         let loaded = load(&dir).unwrap().unwrap();
