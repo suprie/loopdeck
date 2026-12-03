@@ -28,6 +28,7 @@ import type {
   RunBudgets,
   PhaseAgentAssignment,
   PhaseHandoffTopic,
+  PhasePipeline,
   RunPlan,
   RunReport,
   RunQueueStatus,
@@ -284,7 +285,7 @@ export async function exportExecutionSummary(path: string): Promise<string> {
  * slug fixed at queue time.
  * `maxConcurrency` (prd-parallel-scheduling Phase 2) bounds concurrent phase
  * turns; omit to keep the backend's four-phase default.
- * Rust: create_run_plan(path, execution_ids, stall_policy, draft_pr_authorized, budgets, assignments, handoff_topics, max_concurrency, dependencies) -> Result<RunPlan, AppError>
+ * `phasePipelines` configures document authors, content authors, and review gates.
  */
 export async function createRunPlan(
   path: string,
@@ -296,6 +297,7 @@ export async function createRunPlan(
   handoffTopics: PhaseHandoffTopic[] = [],
   maxConcurrency?: number,
   dependencies?: Record<string, string[]>,
+  phasePipelines?: PhasePipeline[],
 ): Promise<RunPlan> {
   return invoke<RunPlan>("create_run_plan", {
     path,
@@ -307,6 +309,7 @@ export async function createRunPlan(
     handoffTopics,
     maxConcurrency,
     dependencies,
+    phasePipelines,
   });
 }
 

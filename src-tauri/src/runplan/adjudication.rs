@@ -1,4 +1,4 @@
-//! Read-only projection of the decision and review records saved by the executor.
+//! Morning-report projection of decisions and reviews saved by the executor.
 use super::RunPhase;
 use serde::{Deserialize, Serialize};
 
@@ -16,13 +16,13 @@ pub struct DecisionVerdict {
     pub rationale: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Review {
     pub artifact_topic: String,
     pub verdict: ReviewVerdict,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReviewVerdict {
     pub outcome: String,
     pub rationale: String,
@@ -66,9 +66,26 @@ pub(super) fn from_snapshot(
     phases: &[RunPhase],
 ) -> Result<Vec<Adjudication>, serde_yaml::Error> {
     let records: RecordedPlan = serde_yaml::from_str(contents)?;
-    Ok(phases
+    Ok(project(phases, records.phases))
+}
+
+pub(super) fn from_phases(phases: &[RunPhase]) -> Vec<Adjudication> {
+    project(
+        phases,
+        phases.iter().map(|phase| PhaseRecords {
+            reviews: phase.reviews.clone(),
+            ..PhaseRecords::default()
+        }),
+    )
+}
+
+fn project(
+    phases: &[RunPhase],
+    records: impl IntoIterator<Item = PhaseRecords>,
+) -> Vec<Adjudication> {
+    phases
         .iter()
-        .zip(records.phases)
+        .zip(records)
         .filter(|(_, r)| r.decision.is_some() || !r.reviews.is_empty() || r.escalation.is_some())
         .map(|(phase, records)| Adjudication {
             execution_id: phase.execution_id.clone(),
@@ -81,7 +98,7 @@ pub(super) fn from_snapshot(
                 .unwrap_or_else(|| "Default agent".into()),
             records,
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

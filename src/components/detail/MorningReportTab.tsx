@@ -201,6 +201,8 @@ export function MorningReportTab({
                         <ExternalLink size={10} />
                         Draft PR
                       </a>
+                    ) : phase.artifact_path ? (
+                      <code className="block break-all text-[10px]">{phase.artifact_path}</code>
                     ) : phase.reason ? (
                       <span className="truncate block" title={phase.reason}>
                         {phase.reason.length > 80 ? `${phase.reason.slice(0, 80)}…` : phase.reason}

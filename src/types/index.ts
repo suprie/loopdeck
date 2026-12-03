@@ -602,6 +602,8 @@ export interface RunEnvironment {
  * execution ID (never a free-text phase name). */
 export interface RunPhase {
   execution_id: string;
+  phase_kind?: RunPhaseKind;
+  review_phase_id?: string;
   status: RunPhaseStatus;
   /** Provider dispatch count, retained across interruption and continuation. */
   attempt: number;
@@ -661,6 +663,14 @@ export interface PhaseHandoffTopic {
   topic: string;
 }
 
+export type RunPhaseKind = "code-branch" | "doc" | "content" | "review-gate";
+
+export interface PhasePipeline {
+  execution_id: string;
+  phase_kind: RunPhaseKind;
+  review_phase_id?: string;
+}
+
 /** The centrally persisted run plan; legacy YAML is imported once. */
 export interface RunPlan {
   id: string;
@@ -705,6 +715,7 @@ export interface PhaseReportEntry {
   assigned_agent?: string;
   /** Extracted from Completed phases that shipped a draft PR. */
   draft_pr_url?: string;
+  artifact_path?: string;
   /** Verbatim park/kill/fail reason from `park_payload`. */
   reason?: string;
   /** Per-role attribution: the roster entry name captured at queue time.

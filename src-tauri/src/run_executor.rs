@@ -12,7 +12,7 @@ use crate::epic::LoopLocation;
 use crate::error::AppError;
 use crate::runplan::{
     self, InterviewStatus, PinnedAnswer, RunBudgets, RunConsent, RunEnvironment, RunPhase,
-    RunPhaseStatus, RunPlan, StallPolicy,
+    RunPhaseKind, RunPhaseStatus, RunPlan, StallPolicy,
 };
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
@@ -121,7 +121,11 @@ fn phase_goal_block(execution_id: &str, loc: &LoopLocation, interview: &[PinnedA
     block.push_str(&format!(
         "\n\nBefore declaring this phase complete, write its authoritative contract artifact to `.loopdeck/handoff-artifacts/{topic}.md` in the run worktree. Use the handoff artifact contract in `docs/epics/role-based-orchestration/handoff-artifact-contract.md`. YAML frontmatter must include `artifact: {topic}`, `author_role`, `phase: {execution_id}`, `type`, `created`, `summary`, and optional `cites`, followed by the required Markdown sections. The executor validates and copies this file into the persistent `.loopdeck/handoffs/` store after a passing phase; do not overwrite an existing topic.",
     ));
+    append_pinned_answers(&mut block, interview);
+    block
+}
 
+fn append_pinned_answers(block: &mut String, interview: &[PinnedAnswer]) {
     if !interview.is_empty() {
         block.push_str(
             "\n\nThe following clarifying questions were already answered by the \
@@ -135,8 +139,71 @@ fn phase_goal_block(execution_id: &str, loc: &LoopLocation, interview: &[PinnedA
             ));
         }
     }
+}
 
-    block
+pub(crate) fn build_artifact_phase_prompt(
+    plan: &RunPlan,
+    index: usize,
+    loc: &LoopLocation,
+    output_dir: &Path,
+    reviewed_artifact: Option<(&Path, &LoopLocation)>,
+    budgets: ResolvedBudgets,
+) -> String {
+    use runplan::non_code::{ARTIFACT_FILE, RATIONALE_MARKER, REVIEW_MARKER};
+
+    let phase = &plan.phases[index];
+    let project = plan.project.display();
+    let mut prompt = format!(
+        "Run phase `{id}` ({title}) in this unattended LoopDeck run. Read the phase \
+         criteria in `{project}/docs/epics/{epic}/{prd}.md`. The executor owns run \
+         state. Keep output inside `{dir}`. Leave the project checkout unchanged. \
+         This phase uses a review gate. Skip code verification and Git delivery.",
+        id = phase.execution_id,
+        title = loc.title,
+        epic = loc.epic,
+        prd = loc.prd,
+        dir = output_dir.display()
+    );
+    match phase.phase_kind {
+        RunPhaseKind::Doc | RunPhaseKind::Content => {
+            let deliverable = if phase.phase_kind == RunPhaseKind::Doc {
+                "document"
+            } else {
+                "content draft"
+            };
+            let artifact = output_dir.join(ARTIFACT_FILE);
+            prompt.push_str(&format!(
+                "\n\nWrite the {deliverable} to `{artifact}` as UTF-8 Markdown. Include \
+                 the material the reviewer needs to check it against the phase criteria. \
+                 End your response with the artifact path and a short summary.",
+                artifact = artifact.display()
+            ));
+        }
+        RunPhaseKind::ReviewGate => {
+            let (artifact, author_spec) =
+                reviewed_artifact.expect("review gate has a validated author artifact");
+            let author_id = phase.review_phase_id.as_deref().expect("review gate has an author");
+            prompt.push_str(&format!(
+                "\n\nReview `{artifact}` without editing it. Check it against the criteria for \
+                 `{author_id}` in `{project}/docs/epics/{author_epic}/{author_prd}.md` \
+                 and this review phase's criteria. The executor writes the approved copy. \
+                 Use approve if the artifact meets the criteria. Use revise if it needs \
+                 changes. Use reject if it cannot satisfy the request. End your response \
+                 with these two lines. Use one lowercase choice and give a one-line rationale.\n\
+                 {REVIEW_MARKER} approve|revise|reject\n{RATIONALE_MARKER} <rationale>",
+                artifact = artifact.display(),
+                author_epic = author_spec.epic,
+                author_prd = author_spec.prd,
+            ));
+        }
+        RunPhaseKind::CodeBranch => unreachable!("code phases use the code prompt"),
+    }
+    append_pinned_answers(&mut prompt, &phase.interview);
+    prompt.push_str(&format!(
+        "\n\nPhase budget: {} tokens and {} seconds. Total run budget: {} seconds.",
+        budgets.phase_token_cap, budgets.phase_wall_clock_secs, budgets.run_wall_clock_secs
+    ));
+    prompt
 }
 
 /// Build the prompt for an orchestrated turn covering the phases in
@@ -569,10 +636,7 @@ pub(crate) fn build_run_plan(
                 assigned_agent_id: assignment.map(|a| a.agent_id.clone()),
                 assigned_agent_name: assignment.and_then(|a| a.agent_name.clone()),
                 handoff_topic: None,
-                worktree_path: None,
-                worktree_branch: None,
-                session_id: None,
-                resume_session_id: None,
+                ..Default::default()
             }
         })
         .collect();
@@ -624,9 +688,17 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
         return Ok(false);
     }
 
-    let worktrees = crate::git::worktree_list(repo_path).unwrap_or_default();
+    let worktrees = if plan
+        .phases
+        .iter()
+        .any(|phase| phase.status == RunPhaseStatus::Running && phase.phase_kind.is_code())
+    {
+        crate::git::worktree_list(repo_path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut changed = false;
-    for phase in &mut plan.phases {
+    for (index, phase) in plan.phases.iter_mut().enumerate() {
         // A `Waiting` phase from a crashed run has no live turn to re-check
         // it. Re-queue it so the next executor pass re-derives the hold and
         // parks it if its upstream is terminal-bad, rather than waiting
@@ -639,29 +711,39 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
         if phase.status != RunPhaseStatus::Running {
             continue;
         }
-        let worktree = phase
-            .worktree_path
-            .clone()
-            .or_else(|| plan.environment.worktree_path.clone());
-        let worktree_survives = worktree.as_ref().is_some_and(|path| {
-            path.is_dir() && (worktrees.is_empty() || worktrees.contains(path))
-        });
+        let (workspace, workspace_survives) = if phase.phase_kind.is_code() {
+            let worktree = phase
+                .worktree_path
+                .as_ref()
+                .or(plan.environment.worktree_path.as_ref());
+            let survives = worktree.is_some_and(|path| {
+                path.is_dir() && (worktrees.is_empty() || worktrees.contains(path))
+            });
+            ("worktree", survives)
+        } else {
+            (
+                "artifact directory",
+                runplan::non_code::artifact_dir_survives(repo_path, &plan.id, index, phase),
+            )
+        };
         let session_survives = phase.session_id.as_ref().is_some_and(|id| !id.is_empty());
-        match crate::scheduler::classify_interrupted_phase(worktree_survives, session_survives) {
+        match crate::scheduler::classify_interrupted_phase(workspace_survives, session_survives) {
             crate::scheduler::ResumeDecision::AutoResume => {
                 phase.status =
                     crate::transition::transition_phase(phase.status, RunPhaseStatus::Queued)?;
                 phase.resume_session_id = phase.session_id.clone();
                 phase.park_payload.get_or_insert_with(|| {
-                    "resumed after app restart: worktree and provider session both survived".into()
+                    format!(
+                        "resumed after app restart: {workspace} and provider session both survived"
+                    )
                 });
                 changed = true;
             }
             crate::scheduler::ResumeDecision::Park => {
-                let missing = match (worktree_survives, session_survives) {
-                    (false, false) => "worktree and provider session",
-                    (false, true) => "worktree",
-                    (true, false) => "saved provider session",
+                let missing = match (workspace_survives, session_survives) {
+                    (false, false) => format!("{workspace} and provider session"),
+                    (false, true) => workspace.to_owned(),
+                    (true, false) => "saved provider session".into(),
                     (true, true) => unreachable!(),
                 };
                 phase.status =

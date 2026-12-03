@@ -397,7 +397,8 @@ export function RunQueuePanel({
               <span className="text-[10px] text-muted-foreground">
                 {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
                 {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
-                {plan.environment.worktree_kept ? " · worktree kept for review" : ""}
+                {plan.environment.worktree_kept && (plan.environment.worktree_path || plan.phases.some((phase) => phase.worktree_path))
+                  ? " · worktree kept for review" : ""}
               </span>
             </div>
             {isRunning ? (
@@ -419,7 +420,7 @@ export function RunQueuePanel({
                   <button
                     onClick={handleRetryFailed}
                     disabled={retryingAll}
-                    title={`Continue ${retryableCount} unfinished phase(s) using the retained worktree and saved progress`}
+                    title={`Continue ${retryableCount} unfinished phase(s) from saved progress`}
                     className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {retryingAll ? (
@@ -463,7 +464,7 @@ export function RunQueuePanel({
           )}
           {!isRunning && retryableCount > 0 && (
             <p className="mb-2 text-[11px] text-muted-foreground">
-              Continue from saved progress in the existing worktree. Completed phases stay complete.
+              Continue unfinished phases from saved progress.
             </p>
           )}
           <ul className="space-y-1">
@@ -610,6 +611,8 @@ function MorningReport({
                       <ExternalLink size={10} />
                       Draft PR
                     </a>
+                  ) : phase.artifact_path ? (
+                    <code className="block break-all text-[10px]">{phase.artifact_path}</code>
                   ) : phase.reason ? (
                     <span className="truncate block" title={phase.reason}>
                       {phase.reason.length > 80 ? `${phase.reason.slice(0, 80)}…` : phase.reason}
