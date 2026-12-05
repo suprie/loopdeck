@@ -22,8 +22,8 @@ mod multi_agent;
 mod operational_store;
 mod paths;
 mod permission;
-mod phase_activity;
 mod persist;
+mod phase_activity;
 mod progress;
 mod project;
 #[allow(dead_code)]
@@ -247,6 +247,7 @@ pub fn run() {
             commands::delivery::get_delivery_report,
             commands::delivery::run_delivery_rubric,
             commands::delivery::detect_external_worktrees,
+            commands::delivery::relocate_legacy_run_worktree,
             commands::delivery::retry_delivery,
             // Run queue pre-flight interview — prd-run-queue Phase 3
             commands::run_queue::run_phase_interview,

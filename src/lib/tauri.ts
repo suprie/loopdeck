@@ -490,6 +490,14 @@ export async function detectExternalWorktrees(path: string): Promise<ExternalWor
   return invoke<ExternalWorktree[]>("detect_external_worktrees", { path });
 }
 
+export async function relocateLegacyRunWorktree(
+  path: string,
+  worktree: string,
+  branch: string,
+): Promise<void> {
+  return invoke<void>("relocate_legacy_run_worktree", { path, worktree, branch });
+}
+
 /**
  * The one idempotent retry for a failed delivery: resumes from the recorded
  * stage (push the committed branch, adopt or create the draft PR, finish the

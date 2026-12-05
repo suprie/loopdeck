@@ -347,25 +347,6 @@ pub fn head_on_remote(repo_path: &Path) -> bool {
     }
 }
 
-/// Push a branch to `origin`, setting its upstream. Used only by the
-/// idempotent delivery retry (`retry-recovery`) to resume from the
-/// `committed` stage — never force, never rewrite.
-pub fn push_branch(repo_path: &Path, branch: &str) -> Result<(), String> {
-    let mut command = git_command(repo_path)
-        .ok_or_else(|| "git is unavailable; cannot push delivery branch".to_string())?;
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["push", "-u", "origin", branch]);
-    let output = delivery_output(command).map_err(|e| format!("failed to spawn git push: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git push failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn push_verified_commit(
     repo_path: &Path,
     branch: &str,
@@ -418,28 +399,6 @@ pub fn commit_on_branch(repo_path: &Path, branch: &str, commit: &str) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-/// The open pull-request URL for `branch`, if the `gh` CLI and GitHub auth
-/// are available. Never errors on "no gh"/"no auth" — absent tooling simply
-/// means no PR evidence, which callers treat as "not delivered yet".
-pub fn open_pr_for_branch(repo_path: &Path, branch: &str) -> Option<String> {
-    let output = Command::new("gh")
-        .args([
-            "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1",
-        ])
-        .current_dir(repo_path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let parsed: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).ok()?;
-    parsed
-        .first()
-        .and_then(|pr| pr.get("url"))
-        .and_then(|url| url.as_str())
-        .map(str::to_string)
 }
 
 #[derive(Deserialize)]

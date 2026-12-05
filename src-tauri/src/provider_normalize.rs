@@ -196,7 +196,12 @@ impl RunEventNormalizer {
         self.tool_with_id(name, input, None)
     }
 
-    fn tool_with_id(&mut self, name: impl Into<String>, input: &Value, id: Option<&str>) -> RunEvent {
+    fn tool_with_id(
+        &mut self,
+        name: impl Into<String>,
+        input: &Value,
+        id: Option<&str>,
+    ) -> RunEvent {
         self.next(RunEventPayload::Tool {
             name: name.into(),
             input_redacted: redact_value(input),
@@ -204,7 +209,14 @@ impl RunEventNormalizer {
         })
     }
 
-    fn tool_result(&mut self, item: &Value, id_key: &str, output: &str, exit_code: Option<i32>, failed: bool) -> RunEvent {
+    fn tool_result(
+        &mut self,
+        item: &Value,
+        id_key: &str,
+        output: &str,
+        exit_code: Option<i32>,
+        failed: bool,
+    ) -> RunEvent {
         self.next(RunEventPayload::ToolResult {
             tool_call_id: item.get(id_key).and_then(Value::as_str).map(str::to_owned),
             output_redacted: truncate_chars(&redact_secrets(output), 64_000),
@@ -306,8 +318,11 @@ impl RunEventNormalizer {
                 .collect(),
             StreamEvent::Assistant { message, .. } => {
                 let mut events = Vec::new();
-                let mut tool_ids = value.pointer("/message/content").and_then(Value::as_array)
-                    .into_iter().flatten()
+                let mut tool_ids = value
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
                     .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_use"))
                     .map(|item| item.get("id").and_then(Value::as_str));
                 for block in &message.content {
@@ -374,24 +389,47 @@ impl RunEventNormalizer {
                 request,
             } => vec![self.claude_control_pending(&request_id, &request)],
             StreamEvent::ToolResult { .. } => {
-                let exit_code = value.pointer("/tool_use_result/exit_code")
+                let exit_code = value
+                    .pointer("/tool_use_result/exit_code")
                     .or_else(|| value.pointer("/tool_use_result/exitCode"))
-                    .and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
-                let Some(items) = value.pointer("/message/content").and_then(Value::as_array) else {
+                    .and_then(Value::as_i64)
+                    .and_then(|code| i32::try_from(code).ok());
+                let Some(items) = value.pointer("/message/content").and_then(Value::as_array)
+                else {
                     return Vec::new();
                 };
-                items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+                items
+                    .iter()
+                    .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
                     .map(|item| {
-                        let output = item.get("content").map(|content| {
-                            if let Some(text) = content.as_str() {
-                                return text.to_owned();
-                            }
-                            content.as_array().into_iter().flatten()
-                                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                                .collect::<Vec<_>>().join("\n")
-                        }).unwrap_or_default();
-                        self.tool_result(item, "tool_use_id", &output, exit_code, exit_code.is_some_and(|code| code != 0) || item.get("is_error").and_then(Value::as_bool).unwrap_or(false))
-                    }).collect()
+                        let output = item
+                            .get("content")
+                            .map(|content| {
+                                if let Some(text) = content.as_str() {
+                                    return text.to_owned();
+                                }
+                                content
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_default();
+                        self.tool_result(
+                            item,
+                            "tool_use_id",
+                            &output,
+                            exit_code,
+                            exit_code.is_some_and(|code| code != 0)
+                                || item
+                                    .get("is_error")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                        )
+                    })
+                    .collect()
             }
             StreamEvent::ControlResponse { .. } => Vec::new(),
         }
@@ -480,16 +518,26 @@ impl RunEventNormalizer {
                             return Vec::new();
                         }
                     }
-                    let exit_code = item.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
+                    let exit_code = item
+                        .get("exitCode")
+                        .and_then(Value::as_i64)
+                        .and_then(|code| i32::try_from(code).ok());
                     let changes = if item_type == Some("fileChange") {
-                        item.get("changes").and_then(|changes| serde_json::to_string_pretty(changes).ok())
+                        item.get("changes")
+                            .and_then(|changes| serde_json::to_string_pretty(changes).ok())
                     } else {
                         None
                     };
-                    let output = item.get("aggregatedOutput").and_then(Value::as_str)
-                        .or(changes.as_deref()).unwrap_or_default();
+                    let output = item
+                        .get("aggregatedOutput")
+                        .and_then(Value::as_str)
+                        .or(changes.as_deref())
+                        .unwrap_or_default();
                     let failed = exit_code.is_some_and(|code| code != 0)
-                        || matches!(item.get("status").and_then(Value::as_str), Some("failed" | "declined"));
+                        || matches!(
+                            item.get("status").and_then(Value::as_str),
+                            Some("failed" | "declined")
+                        );
                     return vec![self.tool_result(item, "id", output, exit_code, failed)];
                 }
                 if let Some((name, input)) = crate::codex_session::collab_tool_completion(item) {

@@ -218,6 +218,12 @@ fn deliver_checkpoint(
     if let Some(url) = checkpoint.pr_url {
         return Ok(url);
     }
+    for id in &record.execution_ids {
+        delivery_location(root, record, id).map_err(|error| error.to_string())?;
+        if crate::epic::loop_checked(root, id) == Some(true) {
+            return Err(format!("the PRD checklist item {id} is already checked"));
+        }
+    }
     let check_budget = || {
         if should_stop() {
             Err("delivery paused at the end of the run; use Retry delivery")
@@ -558,38 +564,55 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
         });
     }
 
-    // Stage `committed`: push first. A push failure leaves everything exactly
-    // as it was — still recoverable from the same stage.
-    if live_stage == DeliveryStage::Committed {
-        if let Err(error) = git::push_branch(&record.worktree, &record.branch) {
-            record.reason = format!("push failed: {error}");
-            save(root, &record)?;
-            return Ok(RetryOutcome::StillBlocked {
-                stage: DeliveryStage::Committed,
-                reason: record.reason.clone(),
-            });
+    let published = (|| {
+        if !record
+            .rubric
+            .as_ref()
+            .is_some_and(|rubric| rubric.all_pass() && !rubric.criteria.is_empty())
+        {
+            return Err("This delivery has no passing rubric. Continue the phase in Run Queue to verify the retained worktree.".into());
         }
+        for id in &record.execution_ids {
+            delivery_location(root, &record, id).map_err(|error| error.to_string())?;
+        }
+        let commit = git::head_commit(&record.worktree).ok_or("the delivery commit is missing")?;
+        if let Some(pr) = git::find_delivery_draft(&record.worktree, &record.branch, &commit)? {
+            return Ok((pr.url, commit));
+        }
+        git::push_verified_commit(&record.worktree, &record.branch, &commit)
+            .map_err(|error| format!("push failed: {error}"))?;
         record.stage = DeliveryStage::Pushed;
-    }
-
-    // PR boundary: adopt an already-open PR before creating one (the crash
-    // path — PR created, bookkeeping never ran).
-    let url = git::open_pr_for_branch(&record.worktree, &record.branch)
-        .map(Ok)
-        .unwrap_or_else(|| create_draft_pr(&record));
-    let url = match url {
-        Ok(url) => url,
+        let url = create_draft_pr(&record)?;
+        let url =
+            git::verified_pull_request(&record.worktree, &record.branch, &commit, Some(&url))?;
+        Ok((url, commit))
+    })();
+    let (url, commit) = match published {
+        Ok(published) => published,
         Err(reason) => {
             record.reason = reason;
             save(root, &record)?;
             return Ok(RetryOutcome::StillBlocked {
-                stage: DeliveryStage::Pushed,
+                stage: record.stage,
                 reason: record.reason.clone(),
             });
         }
     };
 
     let mut plan = runplan::load(root)?;
+    record.stage = DeliveryStage::Finalizing;
+    record.checkpoint = Some(DeliveryCheckpoint {
+        run_id: plan
+            .as_ref()
+            .map(|plan| plan.id.clone())
+            .unwrap_or_default(),
+        head: commit.clone(),
+        tree: String::new(),
+        base: String::new(),
+        commit: Some(commit),
+        pr_url: Some(url.clone()),
+    });
+    save(root, &record)?;
     finish(root, &record, &url, plan.as_mut())?;
     Ok(RetryOutcome::DeliveryCompleted {
         pr_url: url,
@@ -651,6 +674,14 @@ pub(crate) fn finalize_interactive_pr(
             "the loop is linked to a different branch".into(),
         ));
     }
+    let (prd_file, location) = crate::epic::unique_loop_location(&root, id)?;
+    if active.is_some_and(|active| {
+        active.origin.epic != location.epic || active.origin.prd != location.prd
+    }) {
+        return Err(AppError::Conflict(format!(
+            "{id} now resolves to {prd_file}, which differs from the active loop's PRD"
+        )));
+    }
     if load_all(&root)?.iter().any(|record| {
         record.branch == branch
             && record
@@ -686,7 +717,7 @@ pub(crate) fn finalize_interactive_pr(
             .map(|active| active.title.clone())
             .unwrap_or_else(|| id.into()),
         recorded_at: Utc::now(),
-        prd_file: None,
+        prd_file: Some(format!("docs/epics/{prd_file}")),
         budget_summary: None,
         checkpoint: Some(DeliveryCheckpoint {
             run_id: String::new(),
@@ -710,10 +741,10 @@ fn apply_completion(
 ) -> Result<(), AppError> {
     let links = DeliveryLinks {
         branch: Some(record.branch.clone()),
-        commit: match &record.checkpoint {
-            Some(checkpoint) => checkpoint.commit.clone(),
-            None => git::head_commit(&record.worktree),
-        },
+        commit: record
+            .checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.commit.clone()),
         pr_url: Some(url.to_string()),
         pr_provider: url.contains("github.com").then(|| "github".to_string()),
         rubric: record.rubric.clone(),
@@ -721,11 +752,7 @@ fn apply_completion(
     let loaded = execution::load(root)?;
     let mut next = loaded.state.clone();
     for id in &record.execution_ids {
-        let location = if record.checkpoint.is_some() {
-            crate::epic::unique_loop_location(root, id)?.1
-        } else {
-            crate::epic::complete_prd_loop_by_id(root, id)?
-        };
+        let location = delivery_location(root, record, id)?;
         next = next.record_verified_delivery(id, location, links.clone(), Utc::now())?;
     }
     if next.revision != loaded.state.revision {
@@ -768,6 +795,23 @@ fn apply_completion(
     }
     crate::handoff::record_delivery(root, &record.branch, &record.worktree, url)?;
     Ok(())
+}
+
+fn delivery_location(
+    root: &Path,
+    record: &DeliveryRetryRecord,
+    id: &str,
+) -> Result<crate::epic::LoopLocation, AppError> {
+    let (file, location) = crate::epic::unique_loop_location(root, id)?;
+    if let Some(expected) = &record.prd_file {
+        let current = format!("docs/epics/{file}");
+        if current != *expected {
+            return Err(AppError::Conflict(format!(
+                "verified delivery for {id} expected {expected}, but the checklist item is now in {current}"
+            )));
+        }
+    }
+    Ok(location)
 }
 
 #[cfg(test)]
@@ -928,7 +972,10 @@ mod tests {
                 worktree: self.worktree.clone(),
                 stage,
                 reason: "no draft PR URL was recorded".into(),
-                rubric: None,
+                rubric: crate::delivery::extract_rubric_result(
+                    "| 1 | Matches spec | PASS | local test |\n**Verdict:** PASS",
+                    Utc::now(),
+                ),
                 pr_title: "Do the thing".into(),
                 recorded_at: Utc::now(),
                 checkpoint: None,
@@ -1110,10 +1157,22 @@ mod tests {
         with_stub_gh(|| {
             let f = fixture("adopt");
             f.record_failure(DeliveryStage::Pushed, true);
-            std::env::set_var(
-                "GH_STUB_LIST",
-                r#"[{"url":"https://github.com/o/r/pull/7"}]"#,
-            );
+            let mut prs = serde_json::json!([{
+                "url": "https://github.com/o/r/pull/7",
+                "body": "",
+                "isDraft": true,
+                "isCrossRepository": false,
+                "headRefName": BRANCH,
+                "headRefOid": "wrong",
+            }]);
+            std::env::set_var("GH_STUB_LIST", prs.to_string());
+            assert!(matches!(
+                run_retry(&f.root, None).unwrap(),
+                RetryOutcome::StillBlocked { reason, .. } if reason.contains("does not match")
+            ));
+            assert_eq!(f.prd_checked(), Some(false));
+            prs[0]["headRefOid"] = git::head_commit(&f.worktree).unwrap().into();
+            std::env::set_var("GH_STUB_LIST", prs.to_string());
 
             let outcome = run_retry(&f.root, None).unwrap();
             assert_eq!(
@@ -1124,9 +1183,7 @@ mod tests {
                 }
             );
 
-            // Bookkeeping: checklist checked, phase completed, history record
-            // flipped Abandoned → Completed with full delivery links.
-            assert_eq!(f.prd_checked(), Some(true));
+            assert_eq!(f.prd_checked(), Some(false));
             assert_eq!(f.phase_status(), RunPhaseStatus::Completed);
             let (outcome, links) = f.history_outcome().unwrap();
             assert_eq!(outcome, crate::execution::Outcome::Completed);
@@ -1156,6 +1213,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let f = fixture("verified-commit");
             let mut record = f.record_failure(DeliveryStage::NothingMutated, false);
+            record.prd_file = Some("docs/epics/test-epic/prd-test.md".into());
             let original = git::head_commit(&f.worktree).unwrap();
             let marker = f.worktree.join("verified.md");
             std::fs::write(&marker, "verified work\n").unwrap();
@@ -1184,6 +1242,14 @@ mod tests {
             assert_eq!(f.prd_checked(), Some(false));
 
             std::fs::remove_file(pre_commit).unwrap();
+            let prd = f.root.join(record.prd_file.as_ref().unwrap());
+            let moved_prd = prd.with_file_name("prd-moved.md");
+            std::fs::rename(&prd, &moved_prd).unwrap();
+            assert!(matches!(
+                run_retry(&f.root, Some(BRANCH)).unwrap(),
+                RetryOutcome::StillBlocked { reason, .. } if reason.contains("prd-moved.md")
+            ));
+            std::fs::rename(&moved_prd, &prd).unwrap();
             std::fs::write(&marker, "edited after verification\n").unwrap();
             assert!(matches!(
                 run_retry(&f.root, Some(BRANCH)).unwrap(),
@@ -1339,7 +1405,7 @@ mod tests {
                     resumed_from: DeliveryStage::Pushed,
                 }
             );
-            assert_eq!(f.prd_checked(), Some(true));
+            assert_eq!(f.prd_checked(), Some(false));
             assert!(load_all(&f.root).unwrap().is_empty());
 
             std::fs::remove_dir_all(f.root.parent().unwrap()).ok();

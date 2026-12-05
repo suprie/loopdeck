@@ -1735,8 +1735,7 @@ pub(crate) fn spawn_fresh_with_config_resume(
             return Err(AppError::RunSessionUnavailable);
         }
     }
-    let mut session = match HarnessSession::spawn(path, agent_config, resume_session_id, policy)
-    {
+    let mut session = match HarnessSession::spawn(path, agent_config, resume_session_id, policy) {
         Ok(session) => session,
         Err(error) if resume_session_id.is_some() && native_resume_unavailable(&error) => {
             return Err(AppError::RunSessionUnavailable);

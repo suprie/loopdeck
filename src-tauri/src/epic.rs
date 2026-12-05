@@ -525,37 +525,6 @@ pub(crate) fn unique_loop_location(
     Ok((file.clone(), location.clone()))
 }
 
-pub(crate) fn complete_prd_loop_by_id(
-    repo_path: &Path,
-    loop_id: &str,
-) -> Result<LoopLocation, AppError> {
-    let (file, location) = unique_loop_location(repo_path, loop_id)?;
-    let root = repo_path.join("docs").join("epics").canonicalize()?;
-    let path = paths::resolve_within(&root, &file, true)?;
-    let mut content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
-    let mut occurrences = Vec::new();
-    scan_prd_loop_ids(&content, &file, &mut Vec::new(), &mut occurrences);
-    occurrences.retain(|(_, _, id)| id == loop_id);
-    let [(_, line, _)] = occurrences.as_slice() else {
-        return Err(AppError::Conflict(format!(
-            "PRD checklist changed for {loop_id}"
-        )));
-    };
-    let offset = content
-        .split_inclusive('\n')
-        .take(line - 1)
-        .map(str::len)
-        .sum::<usize>();
-    let row = &content[offset..].lines().next().unwrap_or_default();
-    let trimmed = row.trim_start();
-    if trimmed.starts_with("- [ ]") {
-        let marker = offset + row.len() - trimmed.len() + 3;
-        content.replace_range(marker..marker + 1, "x");
-        persist::atomic_write(&path, &content)?;
-    }
-    Ok(location)
-}
-
 /// Set a PRD's `status:` frontmatter field, rewriting only that line.
 ///
 /// Restricted to the [`PrdFrontmatter`] status vocabulary (`proposed`,

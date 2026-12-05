@@ -78,3 +78,13 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: Investigating a failed phase requires its earlier tool results and a clear explanation of what retry will reuse.
 - **Consequences**: The Run Queue reads redacted activity from per-attempt logs in app data. If the provider cannot resume the saved session, the phase pauses until the user confirms a new agent on the verified worktree.
+
+## 2026-12-05 — Relocate idle legacy run worktrees on request
+- **Status**: accepted
+- **Context**: Moving a worktree with a saved run or delivery checkpoint would invalidate its recorded path.
+- **Consequences**: The Delivery Report offers an explicit Git move for clean legacy run worktrees. Worktrees referenced by runs, retries, or the last handoff stay at their recorded paths.
+
+## 2026-12-05 — Apply current delivery gates to legacy retries
+- **Status**: accepted
+- **Context**: Older retry records could adopt a PR by branch name alone and edit the authored checklist before saving completion.
+- **Consequences**: Retry requires a passing rubric and matching PR head commit, then saves a finalization checkpoint before recording completion by stable ID.

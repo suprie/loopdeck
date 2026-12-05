@@ -1252,7 +1252,9 @@ pub async fn requeue_run_phase(
         "cannot retry a phase while the run is still active",
         |plan| {
             if expected_run_id.as_ref().is_some_and(|id| id != &plan.id) {
-                return Err(AppError::Conflict("Run has changed. Review the latest attempt.".into()));
+                return Err(AppError::Conflict(
+                    "Run has changed. Review the latest attempt.".into(),
+                ));
             }
             if let Some(attempt) = fresh_recovery_attempt {
                 let index = phase_index(plan, &execution_id)?;
@@ -1305,7 +1307,10 @@ fn saved_recovery(root: &Path, plan: &RunPlan, index: usize) -> Result<PhaseReco
     let (path, branch) = if phase.worktree_path.is_some() {
         (phase.worktree_path.as_ref(), phase.worktree_branch.as_ref())
     } else {
-        (plan.environment.worktree_path.as_ref(), plan.environment.worktree_branch.as_ref())
+        (
+            plan.environment.worktree_path.as_ref(),
+            plan.environment.worktree_branch.as_ref(),
+        )
     };
     let Some(path) = path.filter(|path| path.is_dir()) else {
         return Ok(PhaseRecovery::Missing);
@@ -1331,7 +1336,8 @@ pub async fn get_phase_recovery(
     state: State<'_, AppState>,
 ) -> Result<PhaseRecovery, AppError> {
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?.filter(|plan| plan.id == run_id)
+    let plan = runplan::load(&root)?
+        .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     saved_recovery(&root, &plan, phase_index(&plan, &execution_id)?)
 }
@@ -1346,7 +1352,8 @@ pub async fn get_phase_activity(
     state: State<'_, AppState>,
 ) -> Result<crate::phase_activity::Page, AppError> {
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?.filter(|plan| plan.id == run_id)
+    let plan = runplan::load(&root)?
+        .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     let index = phase_index(&plan, &execution_id)?;
     let path = crate::phase_activity::log_path(&root, &run_id, index, attempt)?;
@@ -2275,7 +2282,10 @@ fn record_phase_failure(root: &Path, plan: &RunPlan, index: usize, provider: Pro
         format!("{}:{index}:{}:phase-stop", plan.id, phase.attempt),
         Utc::now(),
         provider,
-        RunEventPayload::Terminal { outcome, message_redacted: message },
+        RunEventPayload::Terminal {
+            outcome,
+            message_redacted: message,
+        },
     );
     if let Err(error) = crate::phase_activity::log_path(root, &plan.id, index, phase.attempt)
         .and_then(|path| path.map_or(Ok(()), |path| crate::phase_activity::append(&path, &event)))
@@ -2385,6 +2395,21 @@ async fn apply_phase_outcome(
                     .map(|(_, rubric, _)| rubric.clone())
                     .or_else(|| delivery::extract_rubric_result(&report, Utc::now()));
                 let location = epic::unique_loop_location(root, &execution_id);
+                if let Some((file, _)) = location.as_ref().ok().filter(|(_, current)| {
+                    recovered_delivery.is_none()
+                        && (current.epic != outcome.loc.epic || current.prd != outcome.loc.prd)
+                }) {
+                    let prior = &outcome.loc;
+                    return park_phase(
+                        root,
+                        plan,
+                        index,
+                        format!(
+                            "delivery gate blocked: {execution_id} was verified for {}/{} and now resolves to {file}",
+                            prior.epic, prior.prd
+                        ),
+                    );
+                }
                 let checked = epic::loop_checked(root, &execution_id);
                 let blocks = delivery::evaluate_delivery_gates(
                     checked.map(|checked| !checked || recovered_delivery.is_some()),
@@ -2490,7 +2515,12 @@ async fn apply_phase_outcome(
             plan.phases[index].session_id = None;
             plan.phases[index].resume_session_id = None;
             let _ = terminate_session(state, &outcome.worktree);
-            park_phase(root, plan, index, AppError::RunSessionUnavailable.to_string())
+            park_phase(
+                root,
+                plan,
+                index,
+                AppError::RunSessionUnavailable.to_string(),
+            )
         }
         Err(AppError::TurnParked {
             detail,
@@ -2668,7 +2698,10 @@ async fn execute_run(
                     phase.allow_fresh_recovery = false;
                     phase.attempt = phase.attempt.saturating_add(1);
                     if phase.recovery_requested && phase.recovery_notes.is_none() {
-                        phase.recovery_notes = phase.park_payload.as_deref().map(crate::provider_normalize::redact_text);
+                        phase.recovery_notes = phase
+                            .park_payload
+                            .as_deref()
+                            .map(crate::provider_normalize::redact_text);
                     }
                     phase.park_payload = None;
                     runplan::save(root, &plan)?;
@@ -2877,7 +2910,9 @@ fn prepare_phase(
             .map_err(|error| PhasePrepareError::Parked(error.to_string()))?;
         match recovery {
             PhaseRecovery::Missing => {
-                return Err(PhasePrepareError::Parked("The phase’s saved worktree is missing.".into()));
+                return Err(PhasePrepareError::Parked(
+                    "The phase’s saved worktree is missing.".into(),
+                ));
             }
             PhaseRecovery::WrongBranch => {
                 return Err(PhasePrepareError::Parked(
@@ -3777,9 +3812,15 @@ mod unattended_tests {
         std::fs::write(first.join("existing.txt"), "unfinished changes").unwrap();
         plan.phases[0].attempt = 1;
         plan.phases[0].recovery_requested = true;
-        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::SavedFiles);
+        assert_eq!(
+            saved_recovery(&dir, &plan, 0).unwrap(),
+            PhaseRecovery::SavedFiles
+        );
         plan.phases[0].session_id = Some("saved-session".into());
-        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::Resume);
+        assert_eq!(
+            saved_recovery(&dir, &plan, 0).unwrap(),
+            PhaseRecovery::Resume
+        );
         let (second, second_branch, created) =
             ensure_phase_worktree(&dir, &plan, 0).expect("resume worktree");
 
@@ -3843,7 +3884,10 @@ mod unattended_tests {
         plan.phases[0].attempt = 1;
         git::worktree_remove(&dir, &path).unwrap();
         requeue_terminal_phase(&mut plan, "phase-1").unwrap();
-        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::Missing);
+        assert_eq!(
+            saved_recovery(&dir, &plan, 0).unwrap(),
+            PhaseRecovery::Missing
+        );
         let error = ensure_phase_worktree(&dir, &plan, 0)
             .unwrap_err()
             .to_string();

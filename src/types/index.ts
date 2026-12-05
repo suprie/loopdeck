@@ -499,7 +499,6 @@ export type WorktreeClass =
   | "claude_harness"
   | "user_manual";
 
-/** One detected external linked worktree (detect-only). */
 export interface ExternalWorktree {
   path: string;
   branch?: string;

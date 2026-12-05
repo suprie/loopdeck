@@ -69,7 +69,7 @@ fn report_for_loop(
         .and_then(|l| l.branch.clone())
         .filter(|b| !b.is_empty());
     let live = LiveDeliveryState {
-        current_branch: current_branch.clone(),
+        current_branch: current_branch.as_ref().filter(|_| in_progress).cloned(),
         branch_exists: branch
             .as_deref()
             .map(|b| git::branch_exists(root, b))
@@ -88,16 +88,19 @@ fn report_for_loop(
     // Gate view for the *next* delivery attempt: the loop is pending when its
     // checklist item exists and is unchecked; the branch matches when nothing
     // recorded disagrees with where the user stands.
-    let branch_matches = match (&branch, current_branch) {
-        (Some(b), Some(c)) => c == b,
-        _ => true,
+    let gate_blocks = if in_progress {
+        let branch_matches = branch
+            .as_ref()
+            .is_none_or(|expected| current_branch.as_ref() == Some(expected));
+        evaluate_delivery_gates(
+            live.checklist_checked.map(|checked| !checked),
+            branch_matches,
+            live.checklist_checked.is_some(),
+            links.and_then(|l| l.rubric.as_ref()),
+        )
+    } else {
+        Vec::new()
     };
-    let gate_blocks = evaluate_delivery_gates(
-        live.checklist_checked.map(|checked| !checked),
-        branch_matches,
-        live.checklist_checked.is_some(),
-        links.and_then(|l| l.rubric.as_ref()),
-    );
     LoopDeliveryReport {
         loop_id: loop_id.to_string(),
         title: title.to_string(),
@@ -194,10 +197,10 @@ pub async fn retry_delivery(
 /// agent verifier (`loopdeck-prd-verifier`) is the evaluator; the turn must
 /// close with the skill's own report so `extract_rubric_result` can retain
 /// the per-criterion rows.
-fn build_rubric_prompt(epic_slug: &str, prd_slug: &str, phase: &str, title: &str) -> String {
+fn build_rubric_prompt(prd_file: &str, phase: &str, title: &str) -> String {
     format!(
         "Run the `loopdeck-prd-verifier` skill against \
-         `docs/epics/{epic_slug}/{prd_slug}.md` for the loop \"{title}\".\n\n\
+         `docs/epics/{prd_file}` for the loop \"{title}\".\n\n\
          Scope: only the acceptance criteria of phase `{phase}` (this loop's \
          phase) plus the PRD's P0 goals those criteria serve — not the whole \
          PRD's phases. Read-only: do not edit any file.\n\n\
@@ -224,14 +227,30 @@ pub async fn run_delivery_rubric(
             "no loop is in progress; nothing to run a delivery rubric against".into(),
         )
     })?;
-    let loc = epic::find_loop_by_id(&root, &active.id).ok_or_else(|| {
-        AppError::ProjectNotFound(format!(
-            "loop \"{}\" no longer resolves to a PRD checklist item",
+    let (file, loc) = epic::unique_loop_location(&root, &active.id)?;
+    if active.origin.epic != loc.epic || active.origin.prd != loc.prd {
+        return Err(AppError::Conflict(format!(
+            "The active loop {} now resolves to a different PRD at {file}.",
             active.id
-        ))
+        )));
+    }
+    let branch = git::current_branch(&root).ok_or_else(|| {
+        AppError::Conflict("Check out the loop branch before verification.".into())
     })?;
+    if let Some(expected) = active
+        .delivery
+        .as_ref()
+        .and_then(|links| links.branch.as_ref())
+    {
+        if expected != &branch {
+            return Err(AppError::Conflict(format!(
+                "The active loop expects branch {expected}, but {branch} is checked out."
+            )));
+        }
+    }
+    let head = git::head_commit(&root);
 
-    let prompt = build_rubric_prompt(&loc.epic, &loc.prd, &loc.phase, &active.title);
+    let prompt = build_rubric_prompt(&file, &loc.phase, &active.title);
     // No-op sink channel: presence is what lets an AskUserQuestion park
     // instead of auto-denying (same trick as `run_phase_interview`).
     let channel: Channel<ClaudeEvent> = Channel::new(|_| Ok(()));
@@ -257,23 +276,27 @@ pub async fn run_delivery_rubric(
     let reloaded = execution::load(&root)?;
     let revision = reloaded.state.revision;
     let mut next = reloaded.state;
-    let branch = next
+    let current = next
         .current
-        .as_ref()
-        .and_then(|c| c.delivery.as_ref())
-        .and_then(|d| d.branch.clone())
-        .or_else(|| git::current_branch(&root));
-    let links = next
-        .current
-        .as_ref()
-        .and_then(|c| c.delivery.clone())
-        .unwrap_or_default();
-    let mut links = links;
-    links.branch = branch;
-    links.rubric = Some(rubric.clone());
-    if let Some(current) = next.current.as_mut() {
-        current.delivery = Some(links);
+        .as_mut()
+        .filter(|current| **current == active)
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "The active loop changed during verification. Run verification again.".into(),
+            )
+        })?;
+    if git::current_branch(&root).as_ref() != Some(&branch)
+        || git::head_commit(&root) != head
+        || epic::unique_loop_location(&root, &active.id)?.0 != file
+    {
+        return Err(AppError::Conflict(
+            "The branch, commit, or PRD changed during verification. Run verification again."
+                .into(),
+        ));
     }
+    let links = current.delivery.get_or_insert_with(DeliveryLinks::default);
+    links.branch = Some(branch);
+    links.rubric = Some(rubric.clone());
     execution::save(&root, &next, revision)?;
     Ok(rubric)
 }
@@ -312,9 +335,6 @@ impl WorktreeClass {
     }
 }
 
-/// One detected external worktree. Detect-only: no action is offered here by
-/// design (relocation/resume actions are a later, explicitly user-initiated
-/// surface).
 #[derive(Serialize)]
 pub struct ExternalWorktree {
     pub path: PathBuf,
@@ -353,7 +373,7 @@ fn classify_worktree(root: &Path, entry: &WorktreeEntry) -> Option<WorktreeClass
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with("run-"))
-        || path.starts_with(".loopdeck-runs")
+        || path.starts_with(root.with_file_name(".loopdeck-runs"))
     {
         return Some(WorktreeClass::LegacyRun);
     }
@@ -392,6 +412,108 @@ pub fn detect_external_worktrees(
         });
     }
     Ok(found)
+}
+
+#[tauri::command]
+pub fn relocate_legacy_run_worktree(
+    path: String,
+    worktree: PathBuf,
+    branch: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let root = resolve_root(&state, &path)?;
+    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let sessions = state
+        .claude_sessions
+        .lock()
+        .map_err(|_| AppError::LockError)?;
+    if handles.contains_key(&root) || sessions.contains_key(&worktree) {
+        return Err(AppError::Conflict(
+            "Finish the active run or close the worktree session before relocating.".into(),
+        ));
+    }
+    let plan_uses_branch = crate::runplan::load(&root)?.is_some_and(|plan| {
+        plan.environment.worktree_branch.as_ref() == Some(&branch)
+            || plan.environment.worktree_path.as_ref() == Some(&worktree)
+            || plan.phases.iter().any(|phase| {
+                phase.worktree_branch.as_ref() == Some(&branch)
+                    || phase.worktree_path.as_ref() == Some(&worktree)
+            })
+    });
+    if plan_uses_branch {
+        return Err(AppError::Conflict(
+            "The saved run still references this worktree. Continue it from Run Queue or use a different worktree.".into(),
+        ));
+    }
+    if crate::delivery_retry::load_all(&root)?
+        .iter()
+        .any(|retry| retry.branch == branch || retry.worktree == worktree)
+        || crate::handoff::load(&root)?.is_some_and(|handoff| handoff.worktree == worktree)
+    {
+        return Err(AppError::Conflict(
+            "The delivery report still references this worktree. Keep it at its recorded location."
+                .into(),
+        ));
+    }
+    move_legacy_run_worktree(&root, &worktree, &branch)
+}
+
+fn move_legacy_run_worktree(root: &Path, worktree: &Path, branch: &str) -> Result<(), AppError> {
+    let root = std::fs::canonicalize(root)?;
+    let reference = format!("refs/heads/{branch}");
+    let inventory = git::worktree_inventory(&root).map_err(AppError::RunPlan)?;
+    let source = inventory.iter().find(|entry| {
+        entry.path == worktree
+            && entry.branch.as_deref() == Some(reference.as_str())
+            && classify_worktree(&root, entry) == Some(WorktreeClass::LegacyRun)
+    });
+    if !branch.starts_with("run/") || source.is_none() {
+        return Err(AppError::Conflict(
+            "The legacy worktree or its branch changed. Refresh the delivery report.".into(),
+        ));
+    }
+    if !git::worktree_is_pristine(worktree) {
+        return Err(AppError::Conflict(
+            "Save or commit the worktree changes before relocating.".into(),
+        ));
+    }
+    let destination = crate::scheduler::phase_worktree_path(&root, branch);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| AppError::InvalidPath(destination.display().to_string()))?;
+    let mut directory = root.clone();
+    for component in parent
+        .strip_prefix(&root)
+        .map_err(|_| AppError::InvalidPath(destination.display().to_string()))?
+        .components()
+    {
+        directory.push(component);
+        match std::fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        if std::fs::canonicalize(&directory)? != directory {
+            return Err(AppError::InvalidPath(directory.display().to_string()));
+        }
+    }
+    let path_arg = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::InvalidPath(path.display().to_string()))
+    };
+    git::checked(
+        &root,
+        &[
+            "worktree",
+            "move",
+            "--",
+            &path_arg(worktree)?,
+            &path_arg(&destination)?,
+        ],
+    )
+    .map_err(AppError::RunPlan)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -486,7 +608,7 @@ mod tests {
     /// `../.loopdeck-runs/` location and one managed under `.loopdeck/runs/`,
     /// both classified through the same inventory the command reads.
     #[test]
-    fn real_git_worktrees_classify_by_location() {
+    fn real_git_worktrees_classify_by_location_and_only_move_when_clean() {
         let dir =
             std::env::temp_dir().join(format!("loopdeck-delivery-wt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -550,15 +672,24 @@ mod tests {
         assert_eq!(legacy_class, Some(WorktreeClass::LegacyRun));
         assert_eq!(managed_class, Some(WorktreeClass::Managed));
 
-        run_git(
-            &["worktree", "remove", "--force", legacy.to_str().unwrap()],
-            &dir,
+        let legacy = std::fs::canonicalize(legacy).unwrap();
+        let untracked = legacy.join("draft.txt");
+        std::fs::write(&untracked, "uncommitted work").unwrap();
+        assert!(move_legacy_run_worktree(&dir, &legacy, "run/legacy-abc").is_err());
+        assert!(untracked.exists());
+        std::fs::remove_file(&untracked).unwrap();
+        assert!(move_legacy_run_worktree(&dir, &legacy, "run/other").is_err());
+        move_legacy_run_worktree(&dir, &legacy, "run/legacy-abc").unwrap();
+        let destination = crate::scheduler::phase_worktree_path(&canonical, "run/legacy-abc");
+        assert!(!legacy.exists());
+        assert!(git::worktree_list(&dir).unwrap().contains(&destination));
+        assert_eq!(
+            git::current_branch(&destination).as_deref(),
+            Some("run/legacy-abc")
         );
-        run_git(
-            &["worktree", "remove", "--force", managed.to_str().unwrap()],
-            &dir,
-        );
+        run_git(&["worktree", "remove", destination.to_str().unwrap()], &dir);
+        run_git(&["worktree", "remove", managed.to_str().unwrap()], &dir);
         std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(legacy.parent().unwrap()).ok();
+        std::fs::remove_dir(legacy.parent().unwrap()).ok();
     }
 }

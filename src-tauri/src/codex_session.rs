@@ -1857,8 +1857,12 @@ mod tests {
             .unwrap();
         assert_eq!(session.thread_id.as_deref(), Some("recovery-thread"));
         assert_eq!(session.next_request_id, 6);
-        assert!(!missing_resume_thread(&AppError::Agent("connection timed out".into())));
-        assert!(!missing_resume_thread(&AppError::Agent("authentication failed".into())));
+        assert!(!missing_resume_thread(&AppError::Agent(
+            "connection timed out".into()
+        )));
+        assert!(!missing_resume_thread(&AppError::Agent(
+            "authentication failed".into()
+        )));
     }
 
     #[cfg(unix)]
