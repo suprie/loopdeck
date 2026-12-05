@@ -23,8 +23,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-// ── Frontmatter (strict; parsed via serde_yaml) ─────────────────────
-
 /// YAML frontmatter for an epic README.
 ///
 /// Required: `title`, `slug`, `milestone`, `status`, `description`.
@@ -64,8 +62,6 @@ pub struct PrdFrontmatter {
     #[serde(default)]
     pub order: Option<u32>,
 }
-
-// ── Public structs (returned to the UI) ─────────────────────────────
 
 /// A parsed epic from `docs/epics/<slug>/README.md`, with its PRDs attached.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -135,8 +131,6 @@ pub struct PrdLoop {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub id: Option<String>,
 }
-
-// ── Public API ──────────────────────────────────────────────────────
 
 /// Parse every epic under `<repo>/docs/epics/`, attaching each epic's PRDs.
 ///
@@ -309,8 +303,6 @@ pub fn find_replacement_loop_id(repo_path: &Path, prior: &LoopLocation) -> Optio
     (matches.len() == 1).then(|| matches.into_iter().next().expect("one match"))
 }
 
-// ── Promote-to-loop bridge (spec → runtime) ─────────────────────────
-
 /// Promote a PRD checklist item into `.loopdeck/loops.md ## Current`.
 ///
 /// The bridge between the spec layer (intention) and the runtime layer
@@ -460,7 +452,8 @@ pub fn toggle_prd_loop(
 /// checked. Delivery automation uses this idempotent form after a PR URL has
 /// been recorded; the interactive UI keeps `toggle_prd_loop` for deliberate
 /// manual corrections.
-pub fn complete_prd_loop(
+#[cfg(test)]
+fn complete_prd_loop(
     repo_path: &Path,
     epic_slug: &str,
     prd_filename: &str,
@@ -498,6 +491,69 @@ pub fn complete_prd_loop(
         toggle_prd_loop(repo_path, epic_slug, &prd.file, loop_title)?;
     }
     Ok(())
+}
+
+pub(crate) fn unique_loop_location(
+    repo_path: &Path,
+    loop_id: &str,
+) -> Result<(String, LoopLocation), AppError> {
+    let mut matches = Vec::new();
+    for epic in parse_epics(repo_path) {
+        for prd in epic.prds {
+            for phase in prd.phases {
+                for item in phase.loops {
+                    if item.id.as_deref() == Some(loop_id) {
+                        matches.push((
+                            format!("{}/{}", epic.slug, prd.file),
+                            LoopLocation {
+                                epic: epic.slug.clone(),
+                                prd: prd.slug.clone(),
+                                phase: phase.name.clone(),
+                                title: item.title,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let [(file, location)] = matches.as_slice() else {
+        return Err(AppError::Conflict(format!(
+            "expected one PRD checklist item for {loop_id}"
+        )));
+    };
+    Ok((file.clone(), location.clone()))
+}
+
+pub(crate) fn complete_prd_loop_by_id(
+    repo_path: &Path,
+    loop_id: &str,
+) -> Result<LoopLocation, AppError> {
+    let (file, location) = unique_loop_location(repo_path, loop_id)?;
+    let root = repo_path.join("docs").join("epics").canonicalize()?;
+    let path = paths::resolve_within(&root, &file, true)?;
+    let mut content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
+    let mut occurrences = Vec::new();
+    scan_prd_loop_ids(&content, &file, &mut Vec::new(), &mut occurrences);
+    occurrences.retain(|(_, _, id)| id == loop_id);
+    let [(_, line, _)] = occurrences.as_slice() else {
+        return Err(AppError::Conflict(format!(
+            "PRD checklist changed for {loop_id}"
+        )));
+    };
+    let offset = content
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(str::len)
+        .sum::<usize>();
+    let row = &content[offset..].lines().next().unwrap_or_default();
+    let trimmed = row.trim_start();
+    if trimmed.starts_with("- [ ]") {
+        let marker = offset + row.len() - trimmed.len() + 3;
+        content.replace_range(marker..marker + 1, "x");
+        persist::atomic_write(&path, &content)?;
+    }
+    Ok(location)
 }
 
 /// Set a PRD's `status:` frontmatter field, rewriting only that line.
@@ -669,8 +725,6 @@ pub fn assign_loop_id(
     Ok(new_id)
 }
 
-// ── Spec file read/write (sandboxed to docs/epics/) ──────────────────
-
 /// Resolve a relative path under `docs/epics/` to an absolute, sandbox-safe
 /// path. The traversal / absolute / symlink-escape checks are delegated to the
 /// shared [`crate::paths::resolve_within`] helper (PRD FR3); this wrapper only
@@ -790,8 +844,6 @@ fn replace_current_section(content: &str, new_current: &str) -> String {
 
     out
 }
-
-// ── Per-file parsing (strict frontmatter, lenient body) ─────────────
 
 /// Parse a single epic README into an `Epic` (no PRDs attached).
 ///
@@ -1061,8 +1113,6 @@ fn read_prd_index_order(readme_path: &Path) -> Vec<String> {
     order
 }
 
-// ── Body parsing internals ───────────────────────────────────────────
-
 /// Split a `---\n…\n---` YAML frontmatter block from the prose body.
 ///
 /// Returns `(frontmatter, body)`. The opening fence must be the first line;
@@ -1238,8 +1288,6 @@ fn is_id_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
 }
 
-// ── Loop-ID validation ──────────────────────────────────────────────
-
 /// One stable-loop-ID validation finding, with the source file + 1-based line
 /// for remediation. Produced by [`validate_loop_ids`]; surfaced as `warn!`
 /// from [`parse_epics`] and reserved for a future reconciliation UI (Phase 5).
@@ -1332,8 +1380,6 @@ pub fn validate_loop_ids(repo_path: &Path) -> Vec<LoopIdDiagnostic> {
 
     diags
 }
-
-// ── Loop-ID generation ────────────────────────────────────────────────
 
 /// Generate a collision-free stable loop ID for a new checklist item.
 ///
@@ -1464,8 +1510,6 @@ fn scan_prd_loop_ids(
     }
 }
 
-// ── Tests ────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1578,8 +1622,6 @@ Prose here.
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── Frontmatter extraction tests ─────────────────────────────
-
     #[test]
     fn test_split_frontmatter_present() {
         let content = "---\nfoo: bar\n---\n\n# Body\n";
@@ -1608,8 +1650,6 @@ Prose here.
         assert_eq!(fm, "foo: bar");
         assert_eq!(body, "");
     }
-
-    // ── Epic README parsing tests ────────────────────────────────
 
     #[test]
     fn test_parse_epic_readme_valid() {
@@ -1720,8 +1760,6 @@ another: 123
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── PRD parsing tests ────────────────────────────────────────
 
     #[test]
     fn test_parse_prd_valid_multi_phase() {
@@ -1838,8 +1876,6 @@ description: d
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── parse_epics (aggregate) tests ────────────────────────────
 
     #[test]
     fn test_parse_epics_missing_dir_returns_empty() {
@@ -2095,8 +2131,6 @@ description: d
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── epics_by_milestone tests ─────────────────────────────────
-
     #[test]
     fn test_epics_by_milestone_groups_and_orders() {
         let dir = create_temp_repo();
@@ -2156,8 +2190,6 @@ description: d
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── Dogfood: parse this repo's own epic ──────────────────────
 
     #[test]
     fn test_dogfood_parses_this_repos_epic() {
@@ -2228,8 +2260,6 @@ description: d
             }
         }
     }
-
-    // ── done_in_history enrichment tests ─────────────────────────
 
     #[test]
     fn test_done_in_history_marks_matching_loop() {
@@ -2304,8 +2334,6 @@ _No active loop._
             .all(|p| p.loops.iter().all(|l| !l.done_in_history)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── promote_epic_loop tests ──────────────────────────────────
 
     fn write_loops_md(dir: &Path, body: &str) {
         std::fs::create_dir_all(dir.join(".loopdeck")).unwrap();
@@ -2399,8 +2427,6 @@ _No active loop._
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── toggle_prd_loop tests ────────────────────────────────────
 
     #[test]
     fn test_toggle_prd_loop_unchecked_to_checked() {
@@ -2511,8 +2537,6 @@ _No active loop._
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── read_spec_file / write_spec_file tests ───────────────────
-
     #[test]
     fn test_read_spec_file_returns_raw_content() {
         let dir = create_temp_repo();
@@ -2574,8 +2598,6 @@ _No active loop._
         assert!(err.is_err());
     }
 
-    // ── Stable loop-ID parsing tests ───────────────────────────────
-
     #[test]
     fn test_is_valid_loop_id_shape() {
         for valid in ["a/b", "epics-view/promote-loop", "ns1/slug-2", "x/y"] {
@@ -2597,8 +2619,6 @@ _No active loop._
             );
         }
     }
-
-    // ── Stable loop-ID generation tests ────────────────────────────
 
     #[test]
     fn test_generate_loop_id_no_collision() {
@@ -2633,8 +2653,6 @@ _No active loop._
         );
         assert_eq!(id, "assign-loop-id/rewrite-the-checklist-line-locate-fix");
     }
-
-    // ── assign_loop_id tests ────────────────────────────────────────
 
     #[test]
     fn test_assign_loop_id_rewrites_line_preserving_rest_unchecked() {
@@ -2927,8 +2945,6 @@ description: >
         assert_eq!(phases[0].loops.len(), 1);
         assert_eq!(phases[0].loops[0].id.as_deref(), Some("ns/real-one"));
     }
-
-    // ── validate_loop_ids tests ────────────────────────────────────
 
     #[test]
     fn test_validate_loop_ids_clean() {

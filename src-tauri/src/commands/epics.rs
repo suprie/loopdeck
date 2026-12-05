@@ -39,7 +39,25 @@ pub async fn get_epics(path: String, state: State<'_, AppState>) -> Result<Vec<E
     debug!("get_epics called for path: {path}");
 
     let root = resolve_root(&state, &path)?;
-    Ok(epic::parse_epics(&root))
+    let mut epics = epic::parse_epics(&root);
+    if let Ok(loaded) = crate::execution::load(&root) {
+        let completed = loaded
+            .state
+            .history
+            .iter()
+            .filter(|entry| entry.outcome == crate::execution::Outcome::Completed)
+            .map(|entry| entry.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        for item in epics
+            .iter_mut()
+            .flat_map(|epic| &mut epic.prds)
+            .flat_map(|prd| &mut prd.phases)
+            .flat_map(|phase| &mut phase.loops)
+        {
+            item.done_in_history |= item.id.as_deref().is_some_and(|id| completed.contains(id));
+        }
+    }
+    Ok(epics)
 }
 
 /// Get epics grouped by milestone (ordered), for the cross-project `/epics` view.

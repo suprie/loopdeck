@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Remove all git worktrees under .claude/worktrees and their local branches.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"

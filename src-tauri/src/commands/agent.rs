@@ -25,8 +25,6 @@ use tauri::ipc::Channel;
 use tauri::State;
 use tracing::{debug, info, warn};
 
-// ── Agent commands ─────────────────────────────────────────────────────────
-
 /// Start the next development loop for a project.
 ///
 /// Builds the next-loop prompt from `.loopdeck/loops.md` (first unchecked
@@ -980,8 +978,6 @@ pub async fn list_pending_plans(
     collect_pending_plans(&state.pending_plans)
 }
 
-// ── Loop-prompt builder ─────────────────────────────────────────────────────
-
 /// Truncate a prompt for logging — shows the first 200 chars so the log line
 /// is useful (which step is being sent) without dumping the entire prompt.
 fn truncate_prompt(s: &str) -> String {
@@ -1733,15 +1729,23 @@ pub(crate) fn spawn_fresh_with_config_resume(
         resolve_permission_policy(state, policy_root)
     };
 
-    let session = match HarnessSession::spawn(path, agent_config, resume_session_id, policy.clone())
+    if let Some(id) = resume_session_id {
+        let codex = matches!(agent_config.harness, crate::config::AgentHarness::Codex);
+        if id.starts_with("codex:") != codex {
+            return Err(AppError::RunSessionUnavailable);
+        }
+    }
+    let mut session = match HarnessSession::spawn(path, agent_config, resume_session_id, policy)
     {
         Ok(session) => session,
         Err(error) if resume_session_id.is_some() && native_resume_unavailable(&error) => {
-            tracing::warn!("native session could not be resumed before dispatch; falling back to repository recovery prompt: {error}");
-            HarnessSession::spawn(path, agent_config, None, policy)?
+            return Err(AppError::RunSessionUnavailable);
         }
         Err(error) => return Err(error),
     };
+    if let HarnessSession::Codex(session) = &mut session {
+        session.require_native_resume = resume_session_id.is_some();
+    }
     let arc = Arc::new(tokio::sync::Mutex::new(session));
     state
         .claude_sessions
@@ -2027,7 +2031,7 @@ pub(crate) async fn start_fresh_and_record_streaming_in_root_with_config_resume(
     // exception and deliberately use interactive Plan mode.
     // No attachments — the loop prompt is text by construction (see the
     // non-streaming fresh-start path).
-    let mut outcome = send_streaming_with_retry(
+    let outcome = send_streaming_with_retry(
         &mut session,
         prompt,
         &[],
@@ -2040,33 +2044,16 @@ pub(crate) async fn start_fresh_and_record_streaming_in_root_with_config_resume(
     )
     .await;
     drop(session);
-    // Claude can reject --resume in its terminal response, after spawn.
-    // Only this explicit rejection with no tool activity is safe to replay.
-    if let (Some(config), Ok(response)) = (agent_config, &outcome) {
+    // The provider may reject a saved session after the process starts.
+    // Return control to the queue before starting a fresh agent.
+    if let Ok(response) = &outcome {
         if resume_session_id.is_some()
             && response.is_error
             && response.tool_calls.is_empty()
             && native_resume_unavailable(&AppError::Agent(response.result.clone()))
         {
-            drop(session_arc);
-            let fresh =
-                spawn_fresh_with_config(state, path, policy_root, config, force_autonomous)?;
-            let mut session = fresh.lock().await;
-            if let Some(events) = run_events.clone() {
-                session.attach_run_events(events);
-            }
-            outcome = send_streaming_with_retry(
-                &mut session,
-                prompt,
-                &[],
-                channel,
-                &slots,
-                &islot,
-                run_events.as_ref(),
-                plan_mode,
-                token_budget,
-            )
-            .await;
+            mark_turn_terminal(policy_root, &AppError::RunSessionUnavailable);
+            return Err(AppError::RunSessionUnavailable);
         }
     }
     let response = match outcome {

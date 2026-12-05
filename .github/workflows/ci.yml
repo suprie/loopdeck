@@ -1,18 +1,5 @@
 name: CI
 
-# CI for the overnight-orchestration epic's safety prerequisite (ADR-6):
-# un-eyeballed overnight PRs need an automated reviewer's net, so this gates
-# every PR — including agent-drafted ones — before Phase 2+ of that epic
-# starts. macOS + Ubuntu matrix (`prd-safety-prereqs` P1): macOS is the
-# alpha's primary target platform, Ubuntu is the second cheaply-available
-# runner and catches Linux-only build breaks (distinct system webkit2gtk/gtk
-# deps) early. Windows stays out of scope until a Windows alpha exists (the
-# P3 backlog line keeps it, per `docs/epics/overnight-orchestration/prd-safety-prereqs.md`
-# Non-Goals).
-#
-# This workflow supersedes the old `rust.yml` (ubuntu build+test only), which
-# it entirely covers plus fmt + clippy + the frontend build.
-
 on:
   push:
     branches: [main]
@@ -33,17 +20,25 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5        # v5 = Node.js 24 runtime (v4 = deprecated Node 20)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      # Tauri's Rust crates (gtk/webkit2gtk bindings) need these system
-      # headers to build on Linux; macOS ships the equivalent frameworks.
+      - name: Reject new source comments
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          COMMENT_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/comment-lint"
+          "$RUNNER_TEMP/comment-lint/bin/python" -m pip install -r scripts/comment-lint-requirements.txt
+          "$RUNNER_TEMP/comment-lint/bin/python" scripts/comment-lint.py --base "$COMMENT_LINT_BASE"
+
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      # ---------------- Rust ----------------
       - name: Install Rust stable (with rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -59,12 +54,6 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
 
-      # `cargo clippy -D warnings` — warnings are CI failures, not advice. The
-      # prior lint debt (6 clippy warnings) was cleared in the "Clear current
-      # lint debt" gate step; keep this strict so new debt can't slip in. The
-      # two intentional `#[allow]`s (`too_many_arguments` on the 9-field
-      # `ConversationTurn::assistant` constructor; `cfg(test)` on the test-only
-      # `parse_response`) are annotated at the call sites with their rationale.
       - name: cargo clippy (-D warnings)
         working-directory: src-tauri
         run: cargo clippy -- -D warnings
@@ -73,13 +62,6 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      # `prd-provider-contract` requires CI to detect Rust/TypeScript event
-      # contract drift. Rust owns the contract (`provider_event.rs`); the
-      # committed bindings in `src/types/generated/` are produced by
-      # `cargo test export_bindings` (ts-rs). Regenerating and then requiring a
-      # clean diff fails the build when one side changed without the other.
-      # Run from `src-tauri` so the default `./bindings` base resolves to
-      # `src/types/generated` via the per-type `export_to` attribute.
       - name: Regenerate TypeScript event bindings
         working-directory: src-tauri
         run: cargo test export_bindings
@@ -87,9 +69,8 @@ jobs:
       - name: Fail on Rust/TypeScript event contract drift
         run: git diff --exit-code -- src/types/generated
 
-      # ---------------- Frontend ----------------
       - name: Install Node.js
-        uses: actions/setup-node@v5        # v5 = Node.js 24 runtime
+        uses: actions/setup-node@v5
         with:
           node-version: lts/*
           cache: npm
@@ -97,7 +78,5 @@ jobs:
       - name: npm ci
         run: npm ci
 
-      # `npm run build` runs `tsc` (type-check) then `vite build`, so the
-      # frontend type-check is covered here — no separate `tsc --noEmit` step.
       - name: npm run build
         run: npm run build

@@ -81,7 +81,11 @@ export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
     setRetryingBranch(branch);
     try {
       const outcome = await api.retryDelivery(projectPath, branch);
-      toast.success(retryToast(outcome));
+      if (outcome.kind === "still_blocked") {
+        toast.error(retryToast(outcome));
+      } else {
+        toast.success(retryToast(outcome));
+      }
       await refresh();
     } catch (err) {
       toast.error(`Delivery retry failed: ${String(err)}`);
@@ -389,7 +393,7 @@ function RetryCard({
 function retryToast(outcome: RetryOutcome): string {
   switch (outcome.kind) {
     case "requeued":
-      return `Requeued ${outcome.execution_ids.length} phase(s) for a fresh run — nothing had been committed.`;
+      return `Requeued ${outcome.execution_ids.length} phase(s) to continue from the retained worktree.`;
     case "delivery_completed":
       return `Delivery completed — draft PR ready (resumed from ${outcome.resumed_from.replace("_", " ")}).`;
     case "still_blocked":

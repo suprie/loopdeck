@@ -4,7 +4,12 @@ import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Loader2, Play, Rot
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { AdjudicationRecords } from "./AdjudicationRecords";
 import { toast } from "sonner";
-import type { AppError, ContentBlock, RunBudgets, RunPhase, RunPlan, RunReport, StallPolicy } from "../../types";
+import type { AppError, RunBudgets, RunPhase, RunPlan, RunReport, StallPolicy } from "../../types";
+import { PhaseExecutionFeed } from "./PhaseExecutionFeed";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "../ui/alert-dialog";
 import * as api from "../../lib/tauri";
 import {
   parseParkedQuestions,
@@ -64,7 +69,13 @@ export function RunQueuePanel({
   const [replacementIds, setReplacementIds] = useState<Record<string, string>>({});
   const [runActive, setRunActive] = useState(false);
   const [report, setReport] = useState<RunReport | null>(null);
-  const live = useStreamingState((s) => s.byPath[projectPath] ?? null);
+  const [feedSelection, setFeedSelection] = useState<{ runId: string; executionId: string } | null>(null);
+  const [recoveryPrompt, setRecoveryPrompt] = useState<{
+    runId: string;
+    executionId: string;
+    attempt: number;
+    availability: "savedFiles" | "missing" | "wrongBranch";
+  } | null>(null);
 
   const loadPlan = useCallback(async () => {
     try {
@@ -150,19 +161,39 @@ export function RunQueuePanel({
     }
   };
 
-  const handleRetry = async (executionId: string) => {
+  const queuePhaseRetry = async (runId: string, executionId: string, freshRecoveryAttempt?: number) => {
     setRetryingId(executionId);
     try {
-      const updated = await api.requeueRunPhase(projectPath, executionId);
+      const updated = await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
       setPlan(updated);
       useStreamingState.getState().beginTurn(projectPath);
       await api.queueRun(projectPath);
-      toast.success("Unfinished phase continued unattended");
+      toast.success("Phase retry queued");
       await loadPlan();
     } catch (err) {
       useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
       toast.error("Failed to retry phase", { description: appErr.message ?? String(err) });
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleRetry = async (executionId: string) => {
+    const phase = plan?.phases.find((item) => item.execution_id === executionId);
+    if (!plan || !phase) return;
+    const runId = plan.id;
+    setFeedSelection({ runId, executionId });
+    setRetryingId(executionId);
+    try {
+      const availability = await api.getPhaseRecovery(projectPath, runId, executionId);
+      if (availability === "resume" || availability === "start") {
+        await queuePhaseRetry(runId, executionId);
+      } else {
+        setRecoveryPrompt({ runId, executionId, attempt: phase.attempt, availability });
+      }
+    } catch (err) {
+      toast.error("Couldn’t check phase recovery", { description: (err as AppError).message ?? String(err) });
     } finally {
       setRetryingId(null);
     }
@@ -175,7 +206,7 @@ export function RunQueuePanel({
       setPlan(updated);
       useStreamingState.getState().beginTurn(projectPath);
       await api.queueRun(projectPath);
-      toast.success("Unfinished phases continued");
+      toast.success("Unfinished phases queued");
       await loadPlan();
     } catch (err) {
       useStreamingState.getState().clear(projectPath);
@@ -297,6 +328,10 @@ export function RunQueuePanel({
   };
 
   const isRunning = runActive;
+  const feedPhase = plan?.phases.find((phase) => (
+    feedSelection?.runId === plan.id && feedSelection.executionId === phase.execution_id
+  )) ?? plan?.phases.find((phase) => phase.status === "running")
+    ?? plan?.phases.find((phase) => phase.attempt > 0 && ["failed", "parked", "interrupted", "killed"].includes(phase.status));
   const retryableCount =
     plan?.phases.filter((p) =>
       ["parked", "failed", "interrupted", "killed"].includes(p.status),
@@ -463,7 +498,7 @@ export function RunQueuePanel({
           )}
           {!isRunning && retryableCount > 0 && (
             <p className="mb-2 text-[11px] text-muted-foreground">
-              Continue from saved progress in the existing worktree. Completed phases stay complete.
+              Retry uses the saved session when available. Starting a new agent from saved files requires your confirmation.
             </p>
           )}
           <ul className="space-y-1">
@@ -482,6 +517,8 @@ export function RunQueuePanel({
                 onAnswer={() => handleAnswer(phase.execution_id)}
                 onSkip={() => handleSkip(phase.execution_id)}
                 onRetry={() => handleRetry(phase.execution_id)}
+                viewingActivity={feedPhase?.execution_id === phase.execution_id}
+                onViewActivity={() => setFeedSelection({ runId: plan.id, executionId: phase.execution_id })}
                 onReplacementChange={(replacementId) =>
                   setReplacementIds((previous) => ({ ...previous, [phase.execution_id]: replacementId }))
                 }
@@ -490,8 +527,14 @@ export function RunQueuePanel({
             ))}
           </ul>
 
-          {live?.streamingBlocks && live.streamingBlocks.length > 0 && (
-            <LiveRunActivity blocks={live.streamingBlocks} busy={runActive} />
+          {feedPhase && (
+            <PhaseExecutionFeed
+              key={JSON.stringify([projectPath, plan.id, feedPhase.execution_id])}
+              projectPath={projectPath}
+              runId={plan.id}
+              phase={feedPhase}
+              title={idToTitle[feedPhase.execution_id] ?? feedPhase.execution_id}
+            />
           )}
         </div>
       )}
@@ -507,6 +550,30 @@ export function RunQueuePanel({
           answeringId={answeringId}
         />
       )}
+      <AlertDialog open={recoveryPrompt !== null} onOpenChange={(open) => { if (!open) setRecoveryPrompt(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {recoveryPrompt?.availability === "missing" ? "The phase’s saved worktree is missing"
+                : recoveryPrompt?.availability === "wrongBranch" ? "The saved worktree is on a different branch"
+                : "The previous agent session can’t be resumed"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {recoveryPrompt?.availability === "savedFiles"
+                ? "Your files and commits are still in the phase’s worktree. Continuing starts a new agent with those files and the saved failure details. It may repeat some steps in this phase. Completed phases stay completed."
+                : "Restore the phase’s worktree and branch before retrying. You can still inspect the previous attempt in the execution feed."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay on this attempt</AlertDialogCancel>
+            {recoveryPrompt?.availability === "savedFiles" && (
+              <AlertDialogAction onClick={() => {
+                void queuePhaseRetry(recoveryPrompt.runId, recoveryPrompt.executionId, recoveryPrompt.attempt);
+              }}>Continue from saved files</AlertDialogAction>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
@@ -700,6 +767,8 @@ function RunPhaseRow({
   onAnswer,
   onSkip,
   onRetry,
+  onViewActivity,
+  viewingActivity,
   onReplacementChange,
   onRelink,
 }: {
@@ -715,6 +784,8 @@ function RunPhaseRow({
   onAnswer: () => void;
   onSkip: () => void;
   onRetry: () => void;
+  onViewActivity: () => void;
+  viewingActivity: boolean;
   onReplacementChange: (replacementId: string) => void;
   onRelink: () => void;
 }) {
@@ -723,7 +794,7 @@ function RunPhaseRow({
 
   return (
     <li className="rounded px-1.5 py-1 text-xs">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
       <span
         className="w-20 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-medium uppercase tracking-wider"
         style={{ color: STATUS_COLOR[phase.status] }}
@@ -737,6 +808,13 @@ function RunPhaseRow({
         <span className="shrink-0 text-[10px] text-muted-foreground">
           {phase.token_usage.toLocaleString()} tok · {phase.wall_clock_secs}s
         </span>
+      )}
+      {phase.attempt > 0 && (
+        <button type="button" onClick={onViewActivity} aria-pressed={viewingActivity}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent aria-pressed:text-foreground"
+        >
+          <Activity size={12} /> Activity
+        </button>
       )}
       {needsInterview ? (
         <span className="flex shrink-0 items-center gap-1">
@@ -762,7 +840,7 @@ function RunPhaseRow({
           className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)] transition-colors hover:bg-accent disabled:opacity-50"
         >
           {retrying ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}
-          {phase.status === "interrupted" ? "Continue unfinished loop" : "Continue unattended"}
+          {phase.park_payload?.startsWith("The previous agent session cannot be resumed") ? "Review recovery" : "Retry phase"}
         </button>
       ) : (
         phase.status === "queued" && (
@@ -807,38 +885,4 @@ function RunPhaseRow({
       )}
     </li>
   );
-}
-
-function LiveRunActivity({ blocks, busy }: { blocks: ContentBlock[]; busy: boolean }) {
-  const visible = blocks.slice(-8);
-  return (
-    <div className="mt-3 rounded-md border border-border bg-background/60 p-2.5">
-      <div className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-        {busy ? <Loader2 size={11} className="animate-spin" /> : <Activity size={11} />}
-        {busy ? "Agent running live" : "Latest agent activity"}
-      </div>
-      <div className="max-h-52 space-y-1.5 overflow-y-auto font-mono text-[11px] leading-relaxed">
-        {visible.map((block, index) => {
-          if (block.type === "tool_use") {
-            return (
-              <div key={index} className="text-violet-400">
-                › {block.name} <span className="text-muted-foreground">{summarize(block.input, 180)}</span>
-              </div>
-            );
-          }
-          const text = block.type === "text" ? block.text : block.thinking;
-          return (
-            <div key={index} className={block.type === "thinking" ? "text-muted-foreground italic" : "text-foreground"}>
-              {summarize(text, 500)}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function summarize(value: string, max: number) {
-  const compact = value.replace(/\s+/g, " ").trim();
-  return compact.length > max ? `${compact.slice(0, max)}…` : compact;
 }

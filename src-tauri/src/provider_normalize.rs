@@ -193,9 +193,23 @@ impl RunEventNormalizer {
     }
 
     pub fn tool(&mut self, name: impl Into<String>, input: &Value) -> RunEvent {
+        self.tool_with_id(name, input, None)
+    }
+
+    fn tool_with_id(&mut self, name: impl Into<String>, input: &Value, id: Option<&str>) -> RunEvent {
         self.next(RunEventPayload::Tool {
             name: name.into(),
             input_redacted: redact_value(input),
+            tool_call_id: id.map(str::to_owned),
+        })
+    }
+
+    fn tool_result(&mut self, item: &Value, id_key: &str, output: &str, exit_code: Option<i32>, failed: bool) -> RunEvent {
+        self.next(RunEventPayload::ToolResult {
+            tool_call_id: item.get(id_key).and_then(Value::as_str).map(str::to_owned),
+            output_redacted: truncate_chars(&redact_secrets(output), 64_000),
+            exit_code,
+            failed,
         })
     }
 
@@ -271,8 +285,6 @@ impl RunEventNormalizer {
         }))
     }
 
-    // ── Claude ─────────────────────────────────────────────────────────────
-
     /// Convert one Claude `stream-json` line. Unknown/unparseable lines yield
     /// no events (the adapter's own line parser skips them too).
     pub fn convert_claude_line(&mut self, line: &str) -> Vec<RunEvent> {
@@ -294,6 +306,10 @@ impl RunEventNormalizer {
                 .collect(),
             StreamEvent::Assistant { message, .. } => {
                 let mut events = Vec::new();
+                let mut tool_ids = value.pointer("/message/content").and_then(Value::as_array)
+                    .into_iter().flatten()
+                    .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_use"))
+                    .map(|item| item.get("id").and_then(Value::as_str));
                 for block in &message.content {
                     match block {
                         ContentBlock::Text { text } => {
@@ -307,13 +323,14 @@ impl RunEventNormalizer {
                             }
                         }
                         ContentBlock::ToolUse { name, input } => {
+                            let id = tool_ids.next().flatten();
                             // `AskUserQuestion` is a decision, not generic tool
                             // activity — the pending `control_request` carries
                             // the renderable payload.
                             if name == crate::claude_session::ASK_USER_QUESTION_TOOL {
                                 continue;
                             }
-                            events.push(self.tool(name.clone(), input));
+                            events.push(self.tool_with_id(name.clone(), input, id));
                         }
                     }
                 }
@@ -356,7 +373,27 @@ impl RunEventNormalizer {
                 request_id,
                 request,
             } => vec![self.claude_control_pending(&request_id, &request)],
-            StreamEvent::ToolResult { .. } | StreamEvent::ControlResponse { .. } => Vec::new(),
+            StreamEvent::ToolResult { .. } => {
+                let exit_code = value.pointer("/tool_use_result/exit_code")
+                    .or_else(|| value.pointer("/tool_use_result/exitCode"))
+                    .and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
+                let Some(items) = value.pointer("/message/content").and_then(Value::as_array) else {
+                    return Vec::new();
+                };
+                items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    .map(|item| {
+                        let output = item.get("content").map(|content| {
+                            if let Some(text) = content.as_str() {
+                                return text.to_owned();
+                            }
+                            content.as_array().into_iter().flatten()
+                                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                                .collect::<Vec<_>>().join("\n")
+                        }).unwrap_or_default();
+                        self.tool_result(item, "tool_use_id", &output, exit_code, exit_code.is_some_and(|code| code != 0) || item.get("is_error").and_then(Value::as_bool).unwrap_or(false))
+                    }).collect()
+            }
+            StreamEvent::ControlResponse { .. } => Vec::new(),
         }
     }
 
@@ -376,8 +413,6 @@ impl RunEventNormalizer {
         }
         self.approval_pending(request_id, &request.tool_name, &request.input)
     }
-
-    // ── Codex ──────────────────────────────────────────────────────────────
 
     /// Convert one Codex app-server message or notification.
     pub fn convert_codex_message(&mut self, message: &Value) -> Vec<RunEvent> {
@@ -432,12 +467,31 @@ impl RunEventNormalizer {
                 if !self.codex_tool_items.insert(id.to_owned()) {
                     return Vec::new();
                 }
-                vec![self.tool(name, &input)]
+                vec![self.tool_with_id(name, &input, Some(id))]
             }
             "item/completed" => {
                 let Some(item) = params.get("item") else {
                     return Vec::new();
                 };
+                let item_type = item.get("type").and_then(Value::as_str);
+                if matches!(item_type, Some("commandExecution" | "fileChange")) {
+                    if let Some(id) = item.get("id").and_then(Value::as_str) {
+                        if !self.codex_tool_items.insert(format!("result:{id}")) {
+                            return Vec::new();
+                        }
+                    }
+                    let exit_code = item.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
+                    let changes = if item_type == Some("fileChange") {
+                        item.get("changes").and_then(|changes| serde_json::to_string_pretty(changes).ok())
+                    } else {
+                        None
+                    };
+                    let output = item.get("aggregatedOutput").and_then(Value::as_str)
+                        .or(changes.as_deref()).unwrap_or_default();
+                    let failed = exit_code.is_some_and(|code| code != 0)
+                        || matches!(item.get("status").and_then(Value::as_str), Some("failed" | "declined"));
+                    return vec![self.tool_result(item, "id", output, exit_code, failed)];
+                }
                 if let Some((name, input)) = crate::codex_session::collab_tool_completion(item) {
                     let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
                     if !self.codex_tool_items.insert(format!("completed:{id}")) {
@@ -524,8 +578,6 @@ impl RunEventNormalizer {
             _ => Vec::new(),
         }
     }
-
-    // ── Provider-neutral decision helpers ──────────────────────────────────
 
     pub fn approval_pending(
         &mut self,
@@ -848,6 +900,27 @@ mod tests {
             }
         ));
         assert_eq!(payloads.len(), 5);
+    }
+
+    #[test]
+    fn tool_failures_keep_the_provider_call_id_and_output() {
+        let claude = claude_normalizer().convert_claude_line(
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"call-1","type":"tool_result","content":[{"type":"text","text":"check failed"}],"is_error":true}]}}"#,
+        );
+        assert!(matches!(&claude[0].payload, RunEventPayload::ToolResult {
+            tool_call_id: Some(id), output_redacted, failed: true, ..
+        } if id == "call-1" && output_redacted == "check failed"));
+
+        let codex = codex_normalizer().convert_codex_message(&serde_json::json!({
+            "method": "item/completed",
+            "params": { "item": {
+                "type": "commandExecution", "id": "call-2", "exitCode": 101,
+                "aggregatedOutput": "compile failed", "status": "failed"
+            }}
+        }));
+        assert!(matches!(&codex[0].payload, RunEventPayload::ToolResult {
+            tool_call_id: Some(id), output_redacted, exit_code: Some(101), failed: true
+        } if id == "call-2" && output_redacted == "compile failed"));
     }
 
     #[test]

@@ -3,7 +3,6 @@ import { Folder, File as FileIcon, ChevronRight, Loader2 } from "lucide-react";
 import type { DirEntry } from "../../types";
 import { listDirEntries, searchProjectFiles } from "../../lib/tauri";
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 /** Where the mention popup should anchor, in coordinates local to the
  *  textarea's offset parent (the relative-positioned wrapper around the
@@ -81,7 +80,6 @@ export interface UseFileMentionResult {
   setSelectedIndex: (i: number) => void;
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
  * Parse the draft at the caret for an active `@`-mention span.
@@ -218,7 +216,6 @@ export function caretCoords(
   return result;
 }
 
-// ── Hook ─────────────────────────────────────────────────────────────────────
 
 /**
  * Drives the `@`-mention autocomplete lifecycle: trigger detection, debounced
@@ -473,7 +470,6 @@ export function useFileMention({
   };
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export interface FileMentionMenuProps {
   open: boolean;

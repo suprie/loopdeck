@@ -79,6 +79,7 @@ fn variant(payload: &RunEventPayload) -> &'static str {
         RunEventPayload::Started { .. } => "started",
         RunEventPayload::Content { .. } => "content",
         RunEventPayload::Tool { .. } => "tool",
+        RunEventPayload::ToolResult { .. } => "tool_result",
         RunEventPayload::Decision { .. } => "decision",
         RunEventPayload::Usage { .. } => "usage",
         RunEventPayload::Retrying { .. } => "retrying",
@@ -192,6 +193,7 @@ fn tool_fixtures_preserve_redacted_input() {
                     RunEventPayload::Tool {
                         name,
                         input_redacted,
+                        ..
                     } => {
                         assert!(!name.is_empty(), "{provider} tool has no name");
                         assert!(

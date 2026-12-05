@@ -5,7 +5,7 @@ import type { DecisionKind } from "./DecisionKind";
 import type { DecisionState } from "./DecisionState";
 import type { TerminalOutcome } from "./TerminalOutcome";
 
-export type RunEventPayload = { "type": "started", session_id: string | null, capabilities: CapabilitySet, } | { "type": "content", kind: ContentKind, text: string, } | { "type": "tool", name: string, input_redacted: string, } | { "type": "decision", decision_id: string, kind: DecisionKind, state: DecisionState, 
+export type RunEventPayload = { "type": "started", session_id: string | null, capabilities: CapabilitySet, } | { "type": "content", kind: ContentKind, text: string, } | { "type": "tool", name: string, input_redacted: string, tool_call_id?: string, } | { "type": "tool_result", tool_call_id: string | null, output_redacted: string, exit_code: number | null, failed: boolean, } | { "type": "decision", decision_id: string, kind: DecisionKind, state: DecisionState, 
 /**
  * Short redacted narration (tool/question/plan). Automatic policy
  * approval is encoded here with the stable `auto-allow:` prefix.

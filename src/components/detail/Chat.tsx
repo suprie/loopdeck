@@ -52,9 +52,7 @@ import { PermissionApprovalCard, PlanApprovalCard } from "./ApprovalCards";
 export { buildAllowRule } from "./chatUtils";
 export { PermissionApprovalCard, PlanApprovalCard } from "./ApprovalCards";
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 export interface ChatProps {
   /** Canonical project root path — used to resolve `@`-mention file paths in
@@ -187,7 +185,6 @@ export interface ChatProps {
   onTogglePlanMode?: () => void;
 }
 
-// ── Sub-components ───────────────────────────────────────────────────────────
 
 /**
  * A collapsed row for one or more consecutive auto-built loop prompts.

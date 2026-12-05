@@ -142,7 +142,6 @@ export function Markdown({ children }: { children: string }) {
   );
 }
 
-// ── Code handling ────────────────────────────────────────────────────────────
 
 /**
  * Distinguish inline code from fenced code blocks and render each accordingly.

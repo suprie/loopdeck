@@ -276,7 +276,6 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
         "qa-report must end with PASS verdict:\n{qa_report}"
     );
 
-    // ── Report: per-role attribution. ──
     let report = crate::runplan::RunReport::from_plan(plan, crate::runplan::AuditSlice::default());
     assert_eq!(
         report.phases[0].assigned_agent.as_deref(),

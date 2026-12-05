@@ -131,10 +131,6 @@ pub struct AgentResponse {
     /// `thinking` / `tool_calls` above are kept as flattened conveniences and as
     /// a fallback for callers that don't yet consume `blocks`.
     pub blocks: Vec<ContentBlockRecord>,
-    /// Task lifecycle events (`tool_use_result.task`) observed during the turn,
-    /// in arrival order. Persisted on the transcript so task creates / updates
-    /// are recorded alongside the tool calls that produced them. Foundation for
-    /// a future live Tasks panel — kept as a flat list per turn for now.
     pub tasks: Vec<crate::conversation::TaskRecord>,
 }
 
@@ -144,8 +140,6 @@ pub struct UsageInfo {
     pub output_tokens: u64,
     pub total_cost_usd: f64,
 }
-
-// ── Streaming events (frontend-facing) ─────────────────────────────────────
 
 /// Events emitted to the frontend via `Channel<ClaudeEvent>` during a
 /// streaming turn. Each event maps to one content block from the NDJSON stream
@@ -647,12 +641,6 @@ fn user_content_item_text(content: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// Best-effort mine the task verb ("created"/"updated"/…) from a tool-result
-/// text like `"Task #10 created successfully: …"`. Falls back to `"updated"`
-/// when we can't classify — creating a task is the rarer, more notable event,
-/// so we only claim "created" when the text explicitly says so; everything else
-/// is conservatively an "update". Never returns empty so the UI always has a
-/// label.
 fn task_status_from(text: &str) -> &'static str {
     let lower = text.to_ascii_lowercase();
     if lower.contains("created") {
@@ -783,8 +771,6 @@ pub(crate) struct RawUsage {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
 }
-
-// ── Parsing ────────────────────────────────────────────────────────────────
 
 /// Incrementally accumulate stream events into an `AgentResponse`.
 ///
@@ -1051,8 +1037,6 @@ fn parse_response(ndjson: &str) -> Option<AgentResponse> {
     acc.finish()
 }
 
-// ── Agent runner ───────────────────────────────────────────────────────────
-
 /// Apply agent config as environment variables on a `Command`.
 ///
 /// Extracted for testability — allows verifying env vars without spawning.
@@ -1085,8 +1069,6 @@ pub(crate) fn apply_agent_config<C: CommandEnv>(cmd: &mut C, agent_config: &Agen
 /// Default model id used when `AgentConfig.model` is unset. Mirrors the
 /// documented default in `.env.example`.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
-
-// ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1211,8 +1193,6 @@ mod tests {
         assert!(parse_response("").is_none());
         assert!(parse_response("garbage\n").is_none());
     }
-
-    // ── control protocol (permission requests) ──────────────────────────
 
     /// Regression guard for the stall: a `control_request` line MUST parse into
     /// `StreamEvent::ControlRequest` (with its `request_id`), not fall through
@@ -1460,8 +1440,6 @@ mod tests {
         assert_eq!(specs[0].question, "ok");
     }
 
-    // ── ExitPlanMode parsing ─────────────────────────────────────────────
-
     #[test]
     fn test_parse_exit_plan_extracts_plan_text() {
         let input = serde_json::json!({ "plan": "1. Read the file\n2. Edit it" });
@@ -1484,8 +1462,6 @@ mod tests {
         assert!(parse_exit_plan(&serde_json::json!({"plan": "   "})).is_none());
         assert!(parse_exit_plan(&serde_json::json!({"plan": 42})).is_none());
     }
-
-    // ── tool-result task parsing ───────────────────────────────────────
 
     #[test]
     fn test_parse_tool_result_extracts_task_create() {
@@ -1684,8 +1660,6 @@ mod tests {
         assert_eq!(response.tool_calls.len(), 1);
     }
 
-    // ── accumulator resource budgets (PRD FR4) ──────────────────────────
-
     #[test]
     fn accumulator_caps_blocks_and_marks_truncation() {
         // Push well over the block cap (one tiny text block per assistant
@@ -1738,8 +1712,6 @@ mod tests {
         let partial = acc.clone_partial();
         assert!(partial.result.contains("truncated"));
     }
-
-    // ── apply_agent_config tests ─────────────────────────────────────────
 
     /// Helper: collect env vars from a Command as Vec<(String, String)>.
     fn get_envs(cmd: &Command) -> Vec<(String, String)> {

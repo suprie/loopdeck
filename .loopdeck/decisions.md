@@ -1,26 +1,6 @@
 # Decisions
 
-_Older decisions archived to [decisions-archive.md](./decisions-archive.md)._ 
-
-## 2026-10-28 — Dual-emit normalized provider events during migration
-- **Status**: accepted
-- **Context**: `prd-provider-contract` Phase 2 must normalize Claude and Codex output without breaking existing `ClaudeEvent` consumers before the replay migration.
-- **Consequences**: Both adapters keep their legacy `Channel<ClaudeEvent>` payload byte-compatible and additionally feed `provider_normalize::RunEventNormalizer`; the detached run queue re-broadcasts the normalized stream on the additive `run-event` topic. A per-segment terminal gate guarantees one durable terminal, retries are new segments with transient `retrying` signals, and capability gaps become explicit `unsupported` events. Interactive commands and multi-agent workers do not attach a normalized stream yet.
-
-## 2026-10-28 — ts-rs owns the run-event TypeScript bindings
-- **Status**: accepted
-- **Context**: P1 requires generated or mechanically validated TypeScript bindings, and hand-maintained event shapes drift from Rust.
-- **Consequences**: `provider_event.rs` derives `ts_rs::TS`; `cargo test export_bindings` writes `src/types/generated/`, and CI regenerates then requires a clean `git diff --exit-code`. Token counts and the sequence placeholder are generated as `number` (not `bigint`). Decision render details travel in an additive `detail_redacted` JSON field so approval/question/plan payloads are not lost; automatic approval stays `DecisionState::Allowed` with an `auto-allow: ` summary prefix rather than a new enum variant.
-
-## 2026-10-28 — Every Claude control_response allow must echo updatedInput
-- **Status**: accepted
-- **Context**: The unattended provider-contract run stalled because every mutating tool call failed before execution with `Tool permission request failed: ZodError ... updatedInput ... / behavior "deny"`. LoopDeck wrote a bare `{"behavior":"allow"}` for policy auto-approvals and plan approvals; the Claude CLI's response schema now requires a record `updatedInput` on every allow (and a string `message` on every deny).
-- **Consequences**: `ControlResponsePayload::allow` now takes the original tool input and always serializes `updatedInput`; permission, manual-approval, plan-approval, and AskUserQuestion paths all pass it through. `deny` always serializes a `message` string. Regression tests cover plain allow and rewritten-input allow. This unblocks unattended runs once the app is rebuilt and the parked run is re-queued.
-
-## 2026-10-28 — Provider fixtures are manifest-backed and synthetic until sanitized captures exist
-- **Status**: accepted
-- **Context**: `prd-provider-contract` Phase 1 needs both providers' wire shapes for text, tools, decisions, usage, error, interrupt, and completion before normalization can be tested, but no live account capture was available in this environment.
-- **Consequences**: Added hand-authored sanitized fixtures under `src-tauri/tests/fixtures/provider-events/` with a `manifest.json` mapping each scenario to both provider files, expected semantic payloads, and the terminal outcome. `provider_fixture_tests.rs` enforces JSON validity, Claude-parser compatibility, Codex envelope shape, payload coverage, exactly one terminal event per terminating fragment, and secret/home-path cleanliness. Replace them with sanitized live captures when available without changing the manifest shape.
+_Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 
 ## 2026-10-14 — Provider events use a versioned semantic envelope
 - **Status**: accepted
@@ -36,36 +16,6 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: Phase 2 needs one transition contract across interactive, queued, multi-agent, decision, and delivery state before persistence migration.
 - **Consequences**: `src-tauri/src/transition.rs` owns allowed edges and structured invalid-transition errors; restart reconciliation now routes `running → interrupted` through it, while retries create new attempts.
-
-## 2026-10-08 — Keep Codex integration fixtures aligned with Code Mode transport
-- **Status**: accepted
-- **Context**: PR CI failed because the charter-injection fixture still published the retired WebSocket endpoint after production Code Mode moved to local gRPC/HTTP endpoint validation; strict Clippy also caught an unnecessary borrow.
-- **Consequences**: The fixture now publishes a local gRPC endpoint and the launcher uses the clippy-clean `StdCommand::new(binary)` form. Full serialized Rust tests pass.
-
-## 2026-10-08 — Track Rust Atomic API renames
-- **Status**: accepted
-- **Context**: CI treats deprecations as errors, and the current Rust toolchain renamed `Atomic<u64>::fetch_update` to `try_update`.
-- **Consequences**: Token-budget accounting now uses `try_update` while preserving the existing saturating increment behavior.
-
-## 2026-10-08 — Keep Codex handshake fixtures current
-- **Status**: accepted
-- **Context**: The Codex charter-injection fixture stopped before `turn/start` because production now queries collaboration modes and models during initialization.
-- **Consequences**: The fake app-server answers `collaborationMode/list` and `model/list` alongside the existing handshake methods.
-
-## 2026-10-08 — Box provider sessions in the harness enum
-- **Status**: accepted
-- **Context**: Strict Clippy rejected `HarnessSession` because concrete Claude and Codex session variants have materially different sizes.
-- **Consequences**: Both provider sessions are heap-allocated inside `HarnessSession`, reducing enum size while preserving the existing provider delegation API.
-
-## 2026-10-08 — Separate orchestrator and worker language in run surfaces
-- **Status**: accepted
-- **Context**: The night-run UI labeled the orchestration card and the Codex worker transcript both as “Agent,” making a managed worktree worker look like the project’s interactive agent and making stale activity difficult to interpret.
-- **Consequences**: The detail tab is now “Worker activity”; the night-run card identifies orchestrator status, worker profile, managed-worktree isolation, and current phase; the transcript surface explicitly identifies itself as worker activity.
-
-## 2026-10-09 — Correlate Codex turn failures across the run watchdog
-- **Status**: accepted
-- **Context**: An unattended run ended with a generic “wedged app-server” message after the Codex rollout stopped during a patch call; the existing logs could not distinguish a tool hang, protocol failure, watchdog timeout, or cleanup failure.
-- **Consequences**: Codex sessions now log turn/request IDs, item start/completion, interrupt lifecycle, completion status, and terminal errors; the run queue logs watchdog budgets, worktree/run context, and whether a cached session existed when it was removed. Prompts and full tool arguments remain excluded from the new lifecycle logs.
 
 ## 2026-10-10 — Use write-capable Codex policy for unattended runs
 - **Status**: accepted
@@ -107,3 +57,24 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: A provider turn can time out after publishing its draft and before reporting the URL.
 - **Consequences**: The executor stops the turn, then checks the exact draft branch, commit, phase metadata, and passing rubric before completing delivery.
+
+## 2026-11-29 — Session heartbeat
+- **Status**: proposed
+- **Context**: AI session active on Selasar development.
+
+## 2026-12-02 — Ratchet source comments against the target revision
+- **Status**: accepted
+- **Context**: Existing comments need review and permanent removals.
+- **Consequences**: CI rejects additions and edits to in-scope source comments while preserving existing occurrences until reviewed.
+- **Detail**: docs/decisions/comment-lint-ratchet.md
+
+## 2026-12-03 — Preserve verified work across delivery retries
+- **Status**: accepted
+- **Context**: A commit failure could restart implementation and a successful PR could leave manual bookkeeping.
+- **Consequences**: Delivery retries use a saved Git checkpoint, and structured completion drives progress by stable PRD loop ID.
+- **Detail**: docs/epics/reliable-delivery-bookkeeping/prd-verified-delivery-reconciliation.md
+
+## 2026-12-03 — Replay Run Queue phase attempts and confirm fresh recovery
+- **Status**: accepted
+- **Context**: Investigating a failed phase requires its earlier tool results and a clear explanation of what retry will reuse.
+- **Consequences**: The Run Queue reads redacted activity from per-attempt logs in app data. If the provider cannot resume the saved session, the phase pauses until the user confirms a new agent on the verified worktree.

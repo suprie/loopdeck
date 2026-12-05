@@ -705,7 +705,6 @@ function StepPhases({
   );
 }
 
-// ── Step 2: live pre-flight interviews ───────────────────────────────────────
 
 const INTERVIEW_STATUS_LABEL: Record<string, string> = {
   pending: "interview pending",

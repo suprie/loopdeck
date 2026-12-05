@@ -68,6 +68,7 @@ pub struct CodexSession {
     model: Option<String>,
     effort: Option<String>,
     resume_thread_id: Option<String>,
+    pub(crate) require_native_resume: bool,
     thread_id: Option<String>,
     next_request_id: u64,
     initialized: bool,
@@ -189,6 +190,7 @@ impl CodexSession {
             model: config.model.clone().filter(|v| !v.is_empty()),
             effort: config.effort.clone().filter(|v| !v.is_empty()),
             resume_thread_id: resume_thread_id.map(ToOwned::to_owned),
+            require_native_resume: false,
             thread_id: None,
             next_request_id: 1,
             initialized: false,
@@ -321,6 +323,9 @@ impl CodexSession {
         let result = match self.wait_for_response(thread_id).await {
             Ok(result) => result,
             Err(error) if method == "thread/resume" && missing_resume_thread(&error) => {
+                if self.require_native_resume {
+                    return Err(AppError::RunSessionUnavailable);
+                }
                 // No task has been sent yet. A missing provider-local thread
                 // can safely fall back to a new thread with the recovery prompt.
                 tracing::warn!(
@@ -1836,7 +1841,28 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn missing_saved_thread_falls_back_before_task_dispatch() {
+    async fn missing_saved_thread_requires_confirmation_in_run_queue() {
+        let mut strict = expired_thread_session(true);
+        let result = tokio::time::timeout(Duration::from_secs(3), strict.ensure_initialized())
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(AppError::RunSessionUnavailable)));
+        assert!(strict.thread_id.is_none());
+        assert_eq!(strict.next_request_id, 5);
+
+        let mut session = expired_thread_session(false);
+        tokio::time::timeout(Duration::from_secs(3), session.ensure_initialized())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.thread_id.as_deref(), Some("recovery-thread"));
+        assert_eq!(session.next_request_id, 6);
+        assert!(!missing_resume_thread(&AppError::Agent("connection timed out".into())));
+        assert!(!missing_resume_thread(&AppError::Agent("authentication failed".into())));
+    }
+
+    #[cfg(unix)]
+    fn expired_thread_session(require_native_resume: bool) -> CodexSession {
         let script = r#"
 while IFS= read -r request; do
   case "$request" in
@@ -1859,7 +1885,7 @@ done
             .unwrap();
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut session = CodexSession {
+        CodexSession {
             child: Some(child),
             code_mode_host: None,
             stdin,
@@ -1869,6 +1895,7 @@ done
             model: None,
             effort: None,
             resume_thread_id: Some("expired-thread".into()),
+            require_native_resume,
             thread_id: None,
             next_request_id: 1,
             initialized: false,
@@ -1877,19 +1904,7 @@ done
             charter_prompt: None,
             run_event_channel: None,
             run_events: None,
-        };
-        tokio::time::timeout(Duration::from_secs(3), session.ensure_initialized())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.thread_id.as_deref(), Some("recovery-thread"));
-        assert_eq!(session.next_request_id, 6);
-        assert!(!missing_resume_thread(&AppError::Agent(
-            "connection timed out".into()
-        )));
-        assert!(!missing_resume_thread(&AppError::Agent(
-            "authentication failed".into()
-        )));
+        }
     }
 
     #[test]

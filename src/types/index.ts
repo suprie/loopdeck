@@ -465,7 +465,7 @@ export interface HandoffRecord {
 }
 
 /** serde `rename_all = "snake_case"`. */
-export type DeliveryStage = "nothing_mutated" | "committed" | "pushed";
+export type DeliveryStage = "nothing_mutated" | "ready_to_commit" | "committed" | "pushed" | "finalizing";
 
 /** The recoverable-delivery slice the report renders. */
 export interface RetryState {
@@ -681,7 +681,6 @@ export interface RunQueueStatus {
   active: boolean;
 }
 
-// ── Morning report (prd-wake-up Phase 2) ────────────────────────────────────
 
 /** Derived per-phase verdict label. Mirrors Rust `PhaseVerdict` (lowercase). */
 export type PhaseVerdict =
@@ -1045,15 +1044,6 @@ export interface ToolCall {
   input: string;
 }
 
-/**
- * One task lifecycle event captured from a `tool_use_result.task` line.
- *
- * Claude's Task/TodoWrite tool returns structured task state as a tool result;
- * we persist one `TaskRecord` per event so the transcript records task creates
- * / updates alongside the tool calls that produced them. Mirrors Rust
- * `conversation::TaskRecord`. Foundation for a future live Tasks panel — kept
- * as a flat per-turn list for now.
- */
 export interface TaskRecord {
   /** Claude's stable task identifier, e.g. `"10"`. Correlates updates to creates. */
   id: string;

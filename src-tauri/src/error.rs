@@ -30,6 +30,9 @@ pub enum AppError {
     #[error("Run plan error: {0}")]
     RunPlan(String),
 
+    #[error("The previous agent session cannot be resumed")]
+    RunSessionUnavailable,
+
     #[error("Operational store error: {0}")]
     OperationalStore(String),
 
@@ -97,6 +100,7 @@ impl Serialize for AppError {
                 AppError::Config(_) => "config",
                 AppError::ExecutionState(_) => "executionState",
                 AppError::RunPlan(_) => "runPlan",
+                AppError::RunSessionUnavailable => "runSessionUnavailable",
                 AppError::OperationalStore(_) => "operationalStore",
                 AppError::LockError => "lockError",
                 AppError::ProjectAlreadyExists(_) => "projectAlreadyExists",

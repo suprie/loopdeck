@@ -12,8 +12,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-// ── Rubric result ───────────────────────────────────────────────────
-
 /// One per-criterion row of a `loopdeck-prd-verifier` report. Statuses mirror
 /// the skill's own vocabulary (PASS / PARTIAL / FAIL).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,8 +73,6 @@ impl RubricResult {
     }
 }
 
-// ── Delivery links ──────────────────────────────────────────────────
-
 /// The persisted delivery links for one loop — everything the reconciliation
 /// compares. Lives on `ActiveLoop` while in flight (branch + rubric can exist
 /// pre-completion) and on `HistoryLoop` as the terminal delivery record
@@ -96,8 +92,6 @@ pub struct DeliveryLinks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rubric: Option<RubricResult>,
 }
-
-// ── Mismatch model + evaluator ──────────────────────────────────────
 
 /// A disagreement between persisted delivery links and live state. Each kind
 /// names the two records that conflict, per the PRD's "report the exact
@@ -201,8 +195,6 @@ pub fn reconcile_delivery(
     mismatches
 }
 
-// ── Delivery gates (Phase 3) ────────────────────────────────────────
-
 /// Why a delivery was blocked before any completion mutation. Evaluated fresh
 /// at delivery time — never from a stale persisted verdict.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,8 +255,6 @@ pub fn evaluate_delivery_gates(
     }
     blocks
 }
-
-// ── Rubric extraction ───────────────────────────────────────────────
 
 /// Parse the `loopdeck-prd-verifier` report out of a turn's final response:
 /// the per-criterion table rows (`| n | criterion | STATUS | evidence |`)

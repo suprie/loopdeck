@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use tracing::debug;
 use uuid::Uuid;
 
-// ── Public response types ──────────────────────────────────────────────────
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentHarness {
@@ -894,8 +893,6 @@ pub fn update_project_status(project: &mut ProjectEntry) {
 mod tests {
     use super::{RoleCharter, RoleRules};
 
-    // ── Role charter model (prd-role-foundations) ──────────────────────
-
     fn qa_charter() -> RoleCharter {
         RoleCharter {
             persona_prompt: Some("You are the QA agent.".into()),
@@ -1087,8 +1084,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ── update_project_status tests ──
-
     fn make_entry(last_commit_date: Option<String>, last_modified: Option<String>) -> ProjectEntry {
         ProjectEntry {
             path: PathBuf::from("/tmp/test-status"),
@@ -1184,8 +1179,6 @@ mod tests {
         update_project_status(&mut entry);
         assert_eq!(entry.status, ProjectStatus::NonActive);
     }
-
-    // ── AgentConfig tests ─────────────────────────────────────────────────
 
     #[test]
     fn test_config_with_agent_block() {
@@ -1536,8 +1529,6 @@ agent:
         assert_eq!(config.default_agent_id.as_deref(), Some(first.id.as_str()));
     }
 
-    // ── Role charter tests (prd-role-foundations Phase 1) ──
-
     #[test]
     fn legacy_roster_without_charter_keys_loads_with_empty_charter() {
         // A config.yaml written before charters existed must load unchanged:
@@ -1643,8 +1634,6 @@ agents:
         assert!(config.update_agent_charter("not-a-uuid", charter).is_err());
     }
 
-    // ── RunState / UncommittedStats tests ──
-
     #[test]
     fn test_run_state_idle_not_serialized() {
         // Idle run_state should be skipped in YAML so ephemeral state never
@@ -1702,8 +1691,6 @@ created_at: "2025-01-01T00:00:00Z"
         assert_eq!(entry.uncommitted, UncommittedStats::default());
         assert_eq!(entry.run_state, RunState::Idle);
     }
-
-    // ── Phase 2: atomic-write + backup recovery ──────────────────────────
 
     /// Unique test dir keyed by name + PID + nanos so parallel tests can't
     /// race on shared parents.

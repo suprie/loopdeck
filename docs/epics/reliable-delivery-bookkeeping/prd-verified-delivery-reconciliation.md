@@ -4,10 +4,9 @@ epic: reliable-delivery-bookkeeping
 milestone: "unassigned"
 status: proposed
 description: >
-  Make the loop checklist the delivery-state single source of truth by
-  reconciling the active branch, PRD rubric result, and pull-request result;
-  automate verified commit, push, pull-request creation, completion, and a
-  clean worktree handoff without ever merging a PR or rewriting Git history.
+  Reconcile the active branch, PRD rubric, and pull request by stable loop ID.
+  Resume verified delivery after failure and derive progress from recorded
+  completion.
 ---
 
 # PRD — Verified Delivery and Reconciliation
@@ -17,8 +16,7 @@ description: >
 LoopDeck should close the gap between an implementation branch and the
 project's declared plan. A successful delivery run verifies the branch against
 the active PRD, records the rubric in the delivery message, commits and pushes
-the branch, opens a PR, marks the matching checklist item complete, and leaves
-the user with a clean worktree for subsequent work.
+the branch, opens a PR, and records completion for the matching checklist item.
 
 ## Problem Statement
 
@@ -33,13 +31,13 @@ commit bookkeeping, push, create branches, and write a PR summary.
 
 | Priority | Goal |
 |---|---|
-| P0 | Treat the active loop checklist item as the authoritative delivery record and complete it only after the verified PR creation succeeds. |
+| P0 | Record structured completion for the stable checklist ID after verified PR creation succeeds. |
 | P0 | Compare the active loop, current branch, PRD rubric verdict, and existing PR state before any completion mutation; report a mismatch and stop when they disagree. |
 | P0 | Keep managed run worktrees under `<project>/.loopdeck/runs/`, with safe discovery/resume behavior for existing runs. |
 | P0 | On a passing rubric result, create a normal commit, push it, and create a PR automatically. Include a concise rubric verdict in the commit and PR body. |
-| P0 | After PR creation, update the matching loop checklist item and delivery state atomically enough to avoid visible drift, then prepare a clean next-work branch/worktree. |
+| P0 | After PR creation, make completion replayable and derive PRD and epic progress from the completion record. |
 | P0 | Make every successful and blocked delivery outcome understandable in the UI, including the reason and the next safe action. |
-| P1 | Preserve a recoverable delivery record after a failed verify, commit, push, or PR operation so the user can retry without losing the branch. |
+| P1 | Preserve the worktree on verification failure and a delivery checkpoint after verification so Retry can resume commit, push, PR creation, or bookkeeping. |
 
 ## Non-Goals
 
@@ -58,19 +56,21 @@ performs the following ordered gates:
 
 1. Confirm that the active loop and its checklist item are still pending.
 2. Confirm the current worktree/branch is the one recorded for that loop.
-3. Run the PRD rubric and retain its per-criterion report.
+3. Run the PRD rubric and retain its per-criterion report and verified Git tree.
 4. Refuse completion on a non-passing rubric result or when a PRD/branch/loop
    link is missing or conflicts. Report the exact conflicting records.
 5. Create a normal commit whose message includes the rubric summary, push the
    branch, and create the PR with the same evidence.
-6. Only after the PR is successfully created, mark the matching checklist item
-   and loop complete. PR merge remains a manual user action.
+6. Confirm the PR matches the branch and commit. Record loop completion with
+   the PR and verification evidence. PR merge remains a manual user action.
 7. Persist a handoff record, retain the delivered branch for review, and create
    or switch to a clean worktree/branch for the next loop.
 
-Failures leave the current worktree intact. The UI reports whether nothing was
-mutated, a local commit was made but push failed, or a branch was pushed but PR
-creation failed, and offers the idempotent next action.
+Failures leave the current worktree intact. Retry continues from the saved
+delivery stage. If the changes drift after verification, phase continuation
+can reverify the retained work. Phase continuation checks the original
+checkout before dispatch and supplies existing changes and prior results to a
+replacement agent when the previous session is unavailable.
 
 ### Worktree location
 
@@ -82,10 +82,12 @@ or explicitly relocate them when safe.
 
 ### Checklist ownership
 
-The checklist remains the only source that declares a loop completed. Delivery
-metadata may reference a PR URL, branch, commit SHA, and rubric report, but it
-must not independently imply completion. Any mismatch blocks automation and is
-shown as a repairable discrepancy rather than silently rewritten.
+PRD Markdown supplies scope, acceptance criteria, and stable checklist IDs.
+Structured execution records supply completion. LoopDeck derives the
+checklist display and PRD and epic progress from those records, with authored
+checkboxes and legacy history as fallbacks. A verified PR with local
+bookkeeping still pending remains in the delivery report until completion
+can be recorded for the stable ID.
 
 ## Phases
 

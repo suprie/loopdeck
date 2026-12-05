@@ -22,6 +22,7 @@ mod multi_agent;
 mod operational_store;
 mod paths;
 mod permission;
+mod phase_activity;
 mod persist;
 mod progress;
 mod project;
@@ -237,6 +238,9 @@ pub fn run() {
             commands::run_queue::answer_parked_question,
             commands::run_queue::update_run_budgets,
             commands::run_queue::requeue_run_phase,
+            commands::run_queue::get_phase_recovery,
+            commands::run_queue::get_phase_activity,
+            commands::run_queue::get_phase_recovery,
             commands::run_queue::relink_delivered_phase,
             commands::run_queue::requeue_failed_run_phases,
             // Delivery reconciliation (prd-verified-delivery-reconciliation)

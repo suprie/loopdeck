@@ -81,7 +81,6 @@ interface PendingInteractionState {
   /** Per-project pending plan approval, keyed by absolute project path. */
   plans: Record<string, PendingPlan>;
 
-  // ── Actions ──
   setPermission: (path: string, pending: PendingPermission) => void;
   clearPermission: (path: string) => void;
   setQuestion: (path: string, pending: PendingQuestion) => void;

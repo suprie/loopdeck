@@ -384,8 +384,22 @@ export async function updateRunBudgets(path: string, budgets: RunBudgets): Promi
 export async function requeueRunPhase(
   path: string,
   executionId: string,
+  expectedRunId?: string,
+  freshRecoveryAttempt?: number,
 ): Promise<RunPlan> {
-  return invoke<RunPlan>("requeue_run_phase", { path, executionId });
+  return invoke<RunPlan>("requeue_run_phase", { path, executionId, expectedRunId, freshRecoveryAttempt });
+}
+
+export function getPhaseRecovery(path: string, runId: string, executionId: string) {
+  return invoke<"start" | "resume" | "savedFiles" | "missing" | "wrongBranch">(
+    "get_phase_recovery", { path, runId, executionId },
+  );
+}
+
+export function getPhaseActivity(path: string, runId: string, executionId: string, attempt: number, offset: number) {
+  return invoke<{ events: import("../types/runEvent").RunEvent[]; next_offset: number; has_more: boolean }>(
+    "get_phase_activity", { path, runId, executionId, attempt, offset },
+  );
 }
 
 /** Repair the PRD link for delivered work without rerunning the agent. */
@@ -446,7 +460,6 @@ export async function skipPhaseInterview(
   return invoke<RunPlan>("skip_phase_interview", { path, executionId });
 }
 
-// ── Delivery reconciliation (prd-verified-delivery-reconciliation) ────
 
 /**
  * Build the pre-mutation verification and discrepancy report: the active
@@ -670,7 +683,6 @@ export async function clearAuthToken(): Promise<void> {
   return invoke<void>("clear_auth_token");
 }
 
-// ── Named agent roster ────────────────────────────────────────────────────
 
 const agentRosterClient = createAgentRosterClient((command, args) =>
   invoke(command, args),
@@ -741,7 +753,6 @@ export async function revealLogDir(): Promise<void> {
   return invoke<void>("reveal_log_dir");
 }
 
-// ── Agent session commands ─────────────────────────────────────────────────
 
 /**
  * Start the next development loop for a project.
@@ -809,7 +820,6 @@ export async function agentStartLoopStreaming(
   return invoke<void>("agent_start_loop_streaming", { path, onEvent });
 }
 
-// ── Multi-agent loop commands ─────────────────────────────────────────────
 
 /**
  * Start one logical loop as independently isolated sub-runs, one per assigned

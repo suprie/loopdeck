@@ -241,8 +241,6 @@ pub fn log_dir() -> Option<&'static std::path::Path> {
     LOG_DIR.get().map(std::path::Path::new)
 }
 
-// ── Diagnostics surface ─────────────────────────────────────────────────────
-
 /// One retained log file, surfaced in the Settings → Diagnostics panel.
 /// Mirrors the TS `LogFileInfo`.
 #[derive(Debug, Clone, Serialize)]

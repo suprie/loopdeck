@@ -34,8 +34,6 @@ fn default_attempt() -> u32 {
     1
 }
 
-// ── Types ───────────────────────────────────────────────────────────
-
 /// Where a loop originated: the epic / PRD / phase it was promoted from.
 /// A navigation back-reference; the stable loop ID is the join key.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -140,8 +138,6 @@ impl Default for ExecutionState {
         }
     }
 }
-
-// ── Validation ──────────────────────────────────────────────────────
 
 /// One structural problem found in an [`ExecutionState`]. Non-fatal on load
 /// (surfaced as a warning so data is never lost); fatal on write.
@@ -435,51 +431,73 @@ impl ExecutionState {
         Ok(next)
     }
 
-    /// Retry-recovery completion (`prd-verified-delivery-reconciliation`
-    /// Phase 4, `retry-recovery`): a delivery that previously ended
-    /// `Abandoned` finished after an idempotent retry once its PR existed.
-    /// For each ID: a still-`current` loop gets its in-flight links enriched
-    /// (the success-path shape); the newest matching history record flips
-    /// `Abandoned` → `Completed` with its reason cleared and the full links
-    /// attached; a record already `Completed` only gains missing links.
-    /// Idempotent — a second call finds nothing left to change except the
-    /// revision, which is only bumped on an actual mutation.
-    pub fn record_recovered_delivery(
+    pub(crate) fn record_verified_delivery(
         &self,
-        loop_ids: &[String],
+        id: &str,
+        location: crate::epic::LoopLocation,
         links: crate::delivery::DeliveryLinks,
         now: DateTime<Utc>,
     ) -> Result<ExecutionState, AppError> {
         let mut next = self.clone();
-        let mut changed = false;
-        for id in loop_ids {
-            if let Some(active) = next.current.as_mut().filter(|current| current.id == *id) {
-                active.delivery = Some(links.clone());
-                changed = true;
-                continue;
-            }
-            if let Some(record) = next
-                .history
-                .iter_mut()
-                .rev()
-                .find(|record| record.id == *id)
-            {
-                if record.outcome == Outcome::Abandoned {
-                    record.outcome = Outcome::Completed;
-                    record.reason = None;
-                    record.completed_at = now;
-                    changed = true;
-                }
-                if record.delivery.is_none() {
-                    record.delivery = Some(links.clone());
-                    changed = true;
-                }
-            }
+        let git = links.commit.clone().map(|commit| GitEvidence { commit });
+        if next.history.iter().any(|record| {
+            record.id == id
+                && record.outcome == Outcome::Completed
+                && record.delivery.as_ref().is_some_and(|prior| {
+                    prior.pr_url == links.pr_url && prior.commit == links.commit
+                })
+        }) {
+            return Ok(next);
         }
-        if changed {
+        if let Some(record) = next.history.iter_mut().rev().find(|record| {
+            record.id == id
+                && record.outcome == Outcome::Completed
+                && record.delivery.is_none()
+                && record
+                    .git
+                    .as_ref()
+                    .is_some_and(|prior| Some(&prior.commit) == links.commit.as_ref())
+        }) {
+            record.delivery = Some(links);
             bump_revision(&mut next)?;
             next.validate()?;
+            return Ok(next);
         }
+        let origin = LoopOrigin {
+            epic: location.epic,
+            prd: location.prd,
+            phase: location.phase,
+        };
+        if let Some(active) = next.current.as_mut().filter(|active| active.id == id) {
+            active.title = location.title;
+            active.origin = origin;
+            active.delivery = Some(links);
+            return next.complete_current(now, git, false);
+        }
+        let attempt = next
+            .history
+            .iter()
+            .filter(|record| record.id == id)
+            .map(|record| record.attempt)
+            .max()
+            .unwrap_or_default()
+            .checked_add(1)
+            .ok_or_else(|| AppError::ExecutionState("execution attempt overflowed".into()))?;
+        next.queue.retain(|queued| queued.id != id);
+        next.history.push(HistoryLoop {
+            id: id.into(),
+            title: location.title,
+            origin,
+            outcome: Outcome::Completed,
+            started_at: now,
+            completed_at: now,
+            attempt,
+            git,
+            delivery: Some(links),
+            reason: None,
+        });
+        bump_revision(&mut next)?;
+        next.validate()?;
         Ok(next)
     }
 }
@@ -509,8 +527,6 @@ fn bump_revision(state: &mut ExecutionState) -> Result<(), AppError> {
     Ok(())
 }
 
-// ── Paths ───────────────────────────────────────────────────────────
-
 /// Path to a project's structured execution state.
 pub fn execution_path(repo_path: &Path) -> PathBuf {
     repo_path.join(".loopdeck").join("execution.yaml")
@@ -526,8 +542,6 @@ fn backup_path(primary: &Path) -> PathBuf {
     name.push(".bak");
     primary.with_file_name(name)
 }
-
-// ── Load (non-destructive recovery) ─────────────────────────────────
 
 /// Where a loaded [`ExecutionState`] came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -843,8 +857,6 @@ mod tests {
         }
     }
 
-    // ── types / default ──
-
     #[test]
     fn default_state_is_empty_v1() {
         let s = ExecutionState::default();
@@ -875,8 +887,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── OCC ──
-
     #[test]
     fn stale_writer_is_rejected_by_revision_check() {
         let dir = temp_dir("occ");
@@ -902,8 +912,6 @@ mod tests {
         );
         fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── validation ──
 
     #[test]
     fn duplicate_queue_id_is_invalid() {
@@ -985,8 +993,6 @@ mod tests {
         assert!(s.validate().is_err());
     }
 
-    // ── version compatibility ──
-
     #[test]
     fn newer_schema_version_loads_read_only_and_preserves_file() {
         let dir = temp_dir("newer_version");
@@ -1016,8 +1022,6 @@ mod tests {
         assert!(msg.contains("older") || msg.contains("migration"));
         fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── recovery ──
 
     #[test]
     fn malformed_primary_recovers_from_backup_and_preserves_primary() {
@@ -1108,8 +1112,6 @@ mod tests {
         assert!(loaded.warnings.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── transitions ──
 
     #[test]
     fn complete_current_is_atomic_clear_append_bump() {
@@ -1224,8 +1226,6 @@ mod tests {
         assert_eq!(retried.current.as_ref().unwrap().attempt, 2);
         assert!(retried.validate().is_ok());
     }
-
-    // ── save guards ──
 
     #[test]
     fn save_refuses_invalid_state_and_writes_nothing() {

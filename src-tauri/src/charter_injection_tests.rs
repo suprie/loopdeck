@@ -33,8 +33,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-// ── Fixtures ────────────────────────────────────────────────────────────────
-
 /// The charter every injection test asserts against. Distinctive strings so a
 /// capture file can never match by accident.
 fn qa_charter() -> RoleCharter {
@@ -221,8 +219,6 @@ fn assert_claude_charter_argv(project_dir: &Path) {
         );
     }
 }
-
-// ── Path 1: interactive (with_session) ─────────────────────────────────────
 
 #[tokio::test]
 async fn interactive_path_injects_charter_into_claude_argv() {

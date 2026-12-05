@@ -529,8 +529,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    // ── search walk resource budgets (PRD FR4) ─────────────────────────
-
     /// Build a temp project root with `depth` nested dirs, each containing a
     /// file whose basename matches `query` — so the walk would visit every
     /// level without the budget.
@@ -598,8 +596,6 @@ mod tests {
 
         std::fs::remove_dir_all(&root).unwrap();
     }
-
-    // ── parse_skill_frontmatter ──
 
     #[test]
     fn parse_frontmatter_extracts_name_and_description() {
@@ -674,8 +670,6 @@ mod tests {
         let (name, _, _) = parse_skill_frontmatter(content);
         assert_eq!(name, "a");
     }
-
-    // ── list_skills ──
 
     #[tokio::test]
     async fn list_skills_reads_installed_claude_skills() {

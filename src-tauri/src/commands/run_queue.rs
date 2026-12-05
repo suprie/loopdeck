@@ -34,8 +34,8 @@ use crate::provider_normalize::RunEventChannel;
 use crate::run_executor::{
     self, build_batch_interview_prompt, build_codex_batch_interview_prompt,
     build_codex_interview_prompt, build_combined_phase_prompt, build_interview_prompt,
-    extract_batch_interview_answers, extract_draft_pr_url, extract_interview_answers,
-    extract_verdict, ResolvedBudgets, RunHandle, RunVerdict,
+    extract_batch_interview_answers, extract_interview_answers, extract_verdict, ResolvedBudgets,
+    RunHandle, RunVerdict,
 };
 use crate::runplan::{self, InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
 use crate::scheduler;
@@ -70,6 +70,7 @@ fn normalized_run_channel(
     project_path: String,
     execution_id: String,
     control_path: String,
+    activity_path: Option<PathBuf>,
     on_session_started: impl Fn(String) + Send + Sync + 'static,
 ) -> Channel<RunEvent> {
     Channel::new(move |event| {
@@ -90,6 +91,11 @@ fn normalized_run_channel(
                     Provider::Codex if !id.starts_with("codex:") => format!("codex:{id}"),
                     _ => id.clone(),
                 });
+            }
+        }
+        if let Some(path) = &activity_path {
+            if let Err(error) = crate::phase_activity::append(path, &event) {
+                warn!("could not record phase activity: {error}");
             }
         }
         if let Err(error) = app.emit(
@@ -273,10 +279,30 @@ pub(crate) fn ensure_phase_worktree(
     };
 
     let known = git::worktree_list(root).map_err(AppError::RunPlan)?;
-    if known.iter().any(|candidate| candidate == &path) {
+    if known.iter().any(|candidate| candidate == &path) && path.is_dir() {
+        if git::current_branch(&path).as_ref() != Some(&branch) {
+            return Err(AppError::Conflict(format!(
+                "saved worktree {} is no longer on branch {branch}",
+                path.display()
+            )));
+        }
         return Ok((path, branch, false));
     }
-    if git::branch_exists(root, &branch) {
+    let branch_survives = git::branch_exists(root, &branch);
+    if (phase.recovery_requested || phase.resume_session_id.is_some())
+        && (phase.attempt > 0 || phase.worktree_path.is_some() || legacy_path.is_some())
+    {
+        let detail = if branch_survives {
+            format!("branch {branch} still has its commits, but the missing worktree may contain uncommitted changes")
+        } else {
+            format!("branch {branch} is also missing")
+        };
+        return Err(AppError::Conflict(format!(
+            "cannot continue from {}: {detail}. Restore the prior worktree or start a new run explicitly.",
+            path.display()
+        )));
+    }
+    if branch_survives {
         let worktree =
             git::worktree_add_existing(root, &path, &branch).map_err(AppError::RunPlan)?;
         info!(
@@ -297,24 +323,6 @@ pub(crate) fn ensure_phase_worktree(
     let worktree =
         git::worktree_add_from(root, &path, &branch, &base).map_err(AppError::RunPlan)?;
     Ok((worktree.path, worktree.branch, true))
-}
-
-/// Persist the clean-handoff record at delivery (Phase 4, `clean-handoff`).
-/// Lazy by design: this records *what was delivered and where the next run
-/// starts from* — the `.loopdeck/runs/<next-branch>/` worktree is only created
-/// when the next loop actually starts. Best-effort: a failed write parks a
-/// note on the last phase, it never fails the delivery itself.
-fn record_handoff(root: &Path, branch: &str, worktree: &Path, pr_url: &str) {
-    let record = handoff::HandoffRecord {
-        delivered_branch: branch.to_string(),
-        pr_url: pr_url.to_string(),
-        worktree: worktree.to_path_buf(),
-        next_base: git::default_branch(root).unwrap_or_else(|| "main".to_string()),
-        delivered_at: chrono::Utc::now(),
-    };
-    if let Err(error) = handoff::save(root, &record) {
-        warn!("could not persist delivery handoff record: {error}");
-    }
 }
 
 /// Promote one phase's agent-authored artifact from its worktree into the
@@ -700,12 +708,18 @@ pub async fn create_run_plan(
         ));
     }
 
+    let execution = execution::load(&root)?.state;
     for id in &execution_ids {
-        epic::find_loop_by_id(&root, id).ok_or_else(|| {
-            AppError::RunPlan(format!(
-                "no PRD checklist loop with id \"{id}\" found under docs/epics/"
-            ))
-        })?;
+        epic::unique_loop_location(&root, id)?;
+        if execution
+            .history
+            .iter()
+            .any(|entry| &entry.id == id && entry.outcome == execution::Outcome::Completed)
+        {
+            return Err(AppError::Conflict(format!(
+                "loop {id} is already completed"
+            )));
+        }
     }
 
     // Resolve staffing against the roster before persisting: an unknown
@@ -1022,6 +1036,7 @@ pub async fn answer_parked_question(
     }
     phase.interview_status = InterviewStatus::Answered;
     phase.status = RunPhaseStatus::Queued;
+    phase.recovery_requested = phase.attempt > 0 || phase.worktree_path.is_some();
     // Clear the park payload now that the question has been answered.
     phase.park_payload = None;
 
@@ -1029,9 +1044,6 @@ pub async fn answer_parked_question(
     Ok(plan)
 }
 
-/// Build the overnight audit slice from the project's tracing logs.
-/// Scans log lines within the run window for `permission decision` events
-/// emitted by the autonomous policy layer. Log-format dependent — best-effort.
 fn build_audit_slice(
     _repo_path: &Path,
     plan: &crate::runplan::RunPlan,
@@ -1049,7 +1061,6 @@ fn build_audit_slice(
     let mut auto_allow_count: u64 = 0;
     let mut floor_denials: Vec<String> = Vec::new();
 
-    // Walk each date from run_start to run_end, reading that day's log file.
     let mut day = run_start.date_naive();
     let end_day = run_end.date_naive();
     while day <= end_day {
@@ -1061,8 +1072,6 @@ fn build_audit_slice(
                     if !line.contains("permission decision") {
                         continue;
                     }
-                    // Parse the ISO timestamp at the start of the line to filter
-                    // by the run window. Format: "2026-08-04T01:23:45.678Z"
                     if let Some(ts_end) = line.find("Z ") {
                         let ts_str = &line[..=ts_end];
                         if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(ts_str) {
@@ -1072,13 +1081,10 @@ fn build_audit_slice(
                             }
                         }
                     }
-                    // Count autonomous auto-allows.
                     if line.contains("autonomous=true") {
                         auto_allow_count += 1;
                     }
-                    // Collect floor denials.
                     if line.contains("behavior=deny") {
-                        // Extract tool name and reason for the itemized list.
                         let tool = extract_field(line, "tool").unwrap_or_else(|| "unknown".into());
                         let reason = extract_field(line, "reason").unwrap_or_else(|| "".into());
                         let input = extract_field(line, "input").unwrap_or_else(|| "".into());
@@ -1101,7 +1107,6 @@ fn build_audit_slice(
     })
 }
 
-/// Extract a `key="value"` or `key=value` field from a tracing log line.
 fn extract_field(line: &str, key: &str) -> Option<String> {
     let needle = format!("{key}=");
     let start = line.find(&needle)? + needle.len();
@@ -1236,6 +1241,8 @@ pub async fn update_run_budgets(
 pub async fn requeue_run_phase(
     path: String,
     execution_id: String,
+    fresh_recovery_attempt: Option<u32>,
+    expected_run_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
@@ -1243,8 +1250,107 @@ pub async fn requeue_run_phase(
         &state,
         &root,
         "cannot retry a phase while the run is still active",
-        |plan| requeue_terminal_phase(plan, &execution_id),
+        |plan| {
+            if expected_run_id.as_ref().is_some_and(|id| id != &plan.id) {
+                return Err(AppError::Conflict("Run has changed. Review the latest attempt.".into()));
+            }
+            if let Some(attempt) = fresh_recovery_attempt {
+                let index = phase_index(plan, &execution_id)?;
+                let phase = &plan.phases[index];
+                if expected_run_id.is_none()
+                    || phase.attempt != attempt
+                    || saved_recovery(&root, plan, index)? != PhaseRecovery::SavedFiles
+                {
+                    return Err(AppError::Conflict(
+                        "Phase recovery changed. Review the latest attempt.".into(),
+                    ));
+                }
+                requeue_terminal_phase(plan, &execution_id)?;
+                plan.phases[index].allow_fresh_recovery = true;
+                Ok(())
+            } else {
+                requeue_terminal_phase(plan, &execution_id)
+            }
+        },
     )
+}
+
+fn phase_index(plan: &RunPlan, execution_id: &str) -> Result<usize, AppError> {
+    plan.phases
+        .iter()
+        .position(|phase| phase.execution_id == execution_id)
+        .ok_or_else(|| AppError::RunPlan("Phase is no longer in this run".into()))
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PhaseRecovery {
+    Start,
+    Resume,
+    SavedFiles,
+    Missing,
+    WrongBranch,
+}
+
+fn saved_recovery(root: &Path, plan: &RunPlan, index: usize) -> Result<PhaseRecovery, AppError> {
+    let phase = &plan.phases[index];
+    if phase.attempt == 0
+        && phase.worktree_path.is_none()
+        && plan.environment.worktree_path.is_none()
+        && phase.session_id.is_none()
+        && phase.resume_session_id.is_none()
+    {
+        return Ok(PhaseRecovery::Start);
+    }
+    let (path, branch) = if phase.worktree_path.is_some() {
+        (phase.worktree_path.as_ref(), phase.worktree_branch.as_ref())
+    } else {
+        (plan.environment.worktree_path.as_ref(), plan.environment.worktree_branch.as_ref())
+    };
+    let Some(path) = path.filter(|path| path.is_dir()) else {
+        return Ok(PhaseRecovery::Missing);
+    };
+    let worktrees = git::worktree_list(root).map_err(AppError::RunPlan)?;
+    if !worktrees.contains(path) {
+        return Ok(PhaseRecovery::Missing);
+    }
+    if branch.is_none() || git::current_branch(path).as_ref() != branch {
+        return Ok(PhaseRecovery::WrongBranch);
+    }
+    if phase.session_id.is_some() || phase.resume_session_id.is_some() {
+        return Ok(PhaseRecovery::Resume);
+    }
+    Ok(PhaseRecovery::SavedFiles)
+}
+
+#[tauri::command]
+pub async fn get_phase_recovery(
+    path: String,
+    run_id: String,
+    execution_id: String,
+    state: State<'_, AppState>,
+) -> Result<PhaseRecovery, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let plan = runplan::load(&root)?.filter(|plan| plan.id == run_id)
+        .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
+    saved_recovery(&root, &plan, phase_index(&plan, &execution_id)?)
+}
+
+#[tauri::command]
+pub async fn get_phase_activity(
+    path: String,
+    run_id: String,
+    execution_id: String,
+    attempt: u32,
+    offset: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::phase_activity::Page, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let plan = runplan::load(&root)?.filter(|plan| plan.id == run_id)
+        .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
+    let index = phase_index(&plan, &execution_id)?;
+    let path = crate::phase_activity::log_path(&root, &run_id, index, attempt)?;
+    crate::phase_activity::read(path, offset)
 }
 
 #[tauri::command]
@@ -1430,6 +1536,7 @@ pub(crate) fn requeue_terminal_phase(
     }
     phase.status = RunPhaseStatus::Queued;
     phase.recovery_requested = true;
+    phase.allow_fresh_recovery = false;
 
     let mut requeued = HashSet::from([execution_id.to_string()]);
     loop {
@@ -1448,7 +1555,7 @@ pub(crate) fn requeue_terminal_phase(
             if blocked_by_requeued_phase {
                 phase.status = RunPhaseStatus::Queued;
                 phase.park_payload = None;
-                phase.recovery_requested = false;
+                phase.recovery_requested = phase.attempt > 0;
                 requeued.insert(phase.execution_id.clone());
                 changed = true;
             }
@@ -1476,6 +1583,7 @@ fn requeue_all_terminal_phases(plan: &mut RunPlan) -> usize {
         ) {
             phase.status = RunPhaseStatus::Queued;
             phase.recovery_requested = true;
+            phase.allow_fresh_recovery = false;
             requeued += 1;
         }
     }
@@ -1864,6 +1972,7 @@ struct PhaseTurnOutcome {
     exceeded: bool,
     exceeded_message: String,
     result: Result<AgentResponse, AppError>,
+    provider: Provider,
     recovered_draft: Option<RecoveredDraft>,
     injections: HashMap<String, Vec<handoff::InjectedArtifact>>,
 }
@@ -1994,6 +2103,10 @@ async fn run_phase_turn(
         exceeded_message: token_budget.exceeded_message(),
         injections: task.injections,
         result,
+        provider: match task.agent_config.harness {
+            AgentHarness::Claude => Provider::Claude,
+            AgentHarness::Codex => Provider::Codex,
+        },
         recovered_draft,
     }
 }
@@ -2027,12 +2140,15 @@ fn build_phase_prompt(
         "\n\nThis phase runs in its own worktree on branch `{branch}`, cut from the repository's default branch. Do not merge or rebase onto another phase's branch."
     ));
     if phase.recovery_requested || phase.resume_session_id.is_some() {
-        prompt.push_str("\n\nRECOVERY CONTINUATION: Inspect the existing worktree, branch, diff, and completed artifacts. Preserve the existing changes and complete the remaining work. Do not reset, clean, or recreate the worktree.");
+        prompt.insert_str(0, "Continue from the first unfinished step in this phase. Review prior tool results when available, then inspect the current diff, commits, and artifacts. Preserve completed work and use the phase instructions below as acceptance criteria. Verify existing results before deciding whether to repeat a command. Do not reset, clean, or recreate the worktree.\n\n");
         if let Some(reason) = &phase.park_payload {
             prompt.push_str(&format!(
                 "\nPrevious outcome: {}",
                 reason.chars().take(4000).collect::<String>()
             ));
+        }
+        if let Some(notes) = &phase.recovery_notes {
+            prompt.push_str(&format!("\nLast worker report (context):\n{notes}"));
         }
     }
     if let Some(topic) = phase.handoff_topic.as_deref() {
@@ -2120,54 +2236,6 @@ fn end_phase_execution(root: &Path, execution_id: &str, reason: String) -> Resul
     Ok(())
 }
 
-/// Green-phase bookkeeping: relink or complete the current loop and attach
-/// the delivery evidence, but only when this phase owns `current`.
-#[allow(clippy::too_many_arguments)]
-fn complete_phase_execution(
-    root: &Path,
-    execution_id: &str,
-    final_id: &str,
-    replacement: Option<&epic::LoopLocation>,
-    branch: &str,
-    worktree: &Path,
-    url: &str,
-    rubric: Option<delivery::RubricResult>,
-) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
-    let owns_current = loaded
-        .state
-        .current
-        .as_ref()
-        .map(|current| current.id == execution_id)
-        .unwrap_or(false);
-    if !owns_current {
-        return Ok(());
-    }
-    let revision = loaded.state.revision;
-    let mut state = loaded.state;
-    if let Some(current) = state.current.as_mut() {
-        current.id = final_id.to_string();
-        if let Some(location) = replacement {
-            current.title = location.title.clone();
-            current.origin = LoopOrigin {
-                epic: location.epic.clone(),
-                prd: location.prd.clone(),
-                phase: location.phase.clone(),
-            };
-        }
-        current.delivery = Some(delivery::DeliveryLinks {
-            branch: Some(branch.to_string()),
-            commit: git::head_commit(worktree),
-            pr_url: Some(url.to_string()),
-            pr_provider: url.contains("github.com").then(|| "github".to_string()),
-            rubric,
-        });
-    }
-    let completed = state.complete_current(Utc::now(), None, false)?;
-    execution::save(root, &completed, revision)?;
-    Ok(())
-}
-
 /// Park one phase with a reason, fail its not-yet-started dependents, and
 /// persist. Independent in-flight phases keep running (approved gated-start
 /// answer).
@@ -2187,15 +2255,45 @@ fn park_phase(
     Ok(())
 }
 
+fn record_phase_failure(root: &Path, plan: &RunPlan, index: usize, provider: Provider) {
+    let phase = &plan.phases[index];
+    let outcome = match phase.status {
+        RunPhaseStatus::Failed | RunPhaseStatus::Parked => TerminalOutcome::Error,
+        RunPhaseStatus::Killed => TerminalOutcome::Killed,
+        RunPhaseStatus::Interrupted => TerminalOutcome::Interrupted,
+        _ => return,
+    };
+    let message = phase.park_payload.as_deref().map(|reason| {
+        if reason.starts_with("__QUESTIONS__") {
+            "The phase paused for a response.".into()
+        } else {
+            crate::provider_normalize::redact_text(reason)
+        }
+    });
+    let event = RunEvent::new(
+        plan.id.clone(),
+        format!("{}:{index}:{}:phase-stop", plan.id, phase.attempt),
+        Utc::now(),
+        provider,
+        RunEventPayload::Terminal { outcome, message_redacted: message },
+    );
+    if let Err(error) = crate::phase_activity::log_path(root, &plan.id, index, phase.attempt)
+        .and_then(|path| path.map_or(Ok(()), |path| crate::phase_activity::append(&path, &event)))
+    {
+        warn!("could not record phase outcome: {error}");
+    }
+}
+
 /// Apply one finished phase turn to the plan. Runs **only** in the scheduler
 /// loop, which serializes every durable write; phase tasks themselves never
 /// touch the plan.
-fn apply_phase_outcome(
+async fn apply_phase_outcome(
     app: &AppHandle,
     state: &AppState,
     root: &Path,
     plan: &mut RunPlan,
     clock: &RunClock,
+    cancel: &Arc<AtomicBool>,
     outcome: PhaseTurnOutcome,
 ) -> Result<(), AppError> {
     let index = outcome.index;
@@ -2234,7 +2332,11 @@ fn apply_phase_outcome(
             );
             Ok((
                 recovery.draft.body,
-                Some((recovery.draft.url, recovery.rubric)),
+                Some((
+                    recovery.draft.url,
+                    recovery.rubric,
+                    recovery.draft.head_ref_oid,
+                )),
             ))
         }
         None => outcome.result.map(|response| {
@@ -2246,6 +2348,8 @@ fn apply_phase_outcome(
     };
     match report {
         Ok((report, recovered_delivery)) => {
+            let notes = crate::secret_scan::redact_secrets(&report);
+            plan.phases[index].recovery_notes = Some(notes.chars().take(6000).collect());
             let verdict = if recovered_delivery.is_some() {
                 Some(RunVerdict::Pass)
             } else {
@@ -2276,133 +2380,102 @@ fn apply_phase_outcome(
                 );
             }
             if verdict == Some(RunVerdict::Pass) && plan.consent.draft_pr_authorized {
-                let (url, rubric) = match recovered_delivery {
-                    Some((url, rubric)) => (Some(url), Some(rubric)),
-                    None => (
-                        extract_draft_pr_url(&report).or_else(|| {
-                            git::open_pr_for_branch(&outcome.worktree, &outcome.branch)
-                        }),
-                        delivery::extract_rubric_result(&report, Utc::now()),
-                    ),
-                };
-                let Some(url) = url else {
-                    let reason =
-                        "green verification passed, but no unattended draft PR URL was recorded";
-                    // Recoverable delivery record (Phase 4, `retry-recovery`):
-                    // how far delivery got in Git and why it stopped, so one
-                    // idempotent retry command can resume from that stage. No
-                    // automatic retry.
-                    if let Err(error) = delivery_retry::save(
-                        root,
-                        &delivery_retry::DeliveryRetryRecord {
-                            execution_ids: vec![execution_id.clone()],
-                            branch: outcome.branch.clone(),
-                            worktree: outcome.worktree.clone(),
-                            stage: delivery_retry::detect_stage(&outcome.worktree),
-                            reason: reason.to_string(),
-                            rubric: rubric.clone(),
-                            pr_title: outcome.loc.title.clone(),
-                            recorded_at: chrono::Utc::now(),
-                        },
-                    ) {
-                        warn!("could not persist the recoverable delivery record: {error}");
-                    }
-                    return park_phase(root, plan, index, reason.to_string());
-                };
-
-                // Evaluate the delivery gates with the current phase's
-                // verifier report, from the completed turn or its draft.
-                // Idempotent finish is exempt: when the checklist item is
-                // already checked and an open PR claims the branch, this is a
-                // retry completing bookkeeping, not a new delivery.
-                let already_delivered = epic::loop_checked(root, &execution_id) == Some(true);
-                if !already_delivered {
-                    let branch_matches = git::current_branch(&outcome.worktree)
-                        .map(|live| live == outcome.branch)
-                        .unwrap_or(false);
-                    let checked = epic::loop_checked(root, &execution_id);
-                    let blocks = delivery::evaluate_delivery_gates(
-                        checked.map(|checked| !checked),
-                        branch_matches,
-                        checked.is_some(),
-                        rubric.as_ref(),
-                    );
-                    if !blocks.is_empty() {
-                        let reason = format!(
-                            "delivery gate blocked: {}",
-                            blocks
-                                .iter()
-                                .map(std::string::ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        );
+                let rubric = recovered_delivery
+                    .as_ref()
+                    .map(|(_, rubric, _)| rubric.clone())
+                    .or_else(|| delivery::extract_rubric_result(&report, Utc::now()));
+                let location = epic::unique_loop_location(root, &execution_id);
+                let checked = epic::loop_checked(root, &execution_id);
+                let blocks = delivery::evaluate_delivery_gates(
+                    checked.map(|checked| !checked || recovered_delivery.is_some()),
+                    git::current_branch(&outcome.worktree).as_ref() == Some(&outcome.branch),
+                    checked.is_some(),
+                    rubric.as_ref().filter(|rubric| !rubric.criteria.is_empty()),
+                );
+                if recovered_delivery.is_none() && (!blocks.is_empty() || location.is_err()) {
+                    if let Err(error) = location {
+                        let reason = match epic::find_replacement_loop_id(root, &outcome.loc) {
+                            Some(id) => format!(
+                                "{error}. The matching PRD item now has ID {id}; restore {execution_id} before continuing."
+                            ),
+                            None => error.to_string(),
+                        };
                         return park_phase(root, plan, index, reason);
                     }
+                    let reason = blocks
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return park_phase(
+                        root,
+                        plan,
+                        index,
+                        format!("delivery gate blocked: {reason}"),
+                    );
                 }
-
-                let replacement_id = if epic::find_loop_by_id(root, &execution_id).is_some() {
-                    None
-                } else {
-                    epic::find_replacement_loop_id(root, &outcome.loc)
-                };
-                let final_id = replacement_id
-                    .clone()
-                    .unwrap_or_else(|| execution_id.clone());
-                let replacement_loc = replacement_id
-                    .as_deref()
-                    .and_then(|id| epic::find_loop_by_id(root, id));
-                let final_status = if epic::find_loop_by_id(root, &final_id).is_some() {
-                    RunPhaseStatus::Completed
-                } else {
-                    RunPhaseStatus::Delivered
-                };
-                plan.phases[index].execution_id = final_id.clone();
-                plan.phases[index].status = final_status;
-                plan.phases[index].park_payload = Some(
-                    if final_status == RunPhaseStatus::Completed {
-                        format!("draft PR: {url}")
-                    } else {
-                        format!(
-                        "draft PR: {url}\ndelivered — PRD link needs repair before this can appear in progress"
-                    )
-                    },
-                );
-                if replacement_id.is_some() {
-                    // Keep downstream edges pointing at the surviving id.
-                    for phase in &mut plan.phases {
-                        for dependency in &mut phase.depends_on {
-                            if dependency == &execution_id {
-                                *dependency = final_id.clone();
-                            }
-                        }
-                    }
-                }
-                // The PR URL is the delivery boundary: only now may the
-                // checklist declare the loop done. Idempotent.
-                epic::complete_prd_loop(
-                    root,
-                    &outcome.loc.epic,
-                    &outcome.loc.prd,
-                    &outcome.loc.title,
-                )?;
-                runplan::save(root, plan)?;
-                complete_phase_execution(
-                    root,
-                    &execution_id,
-                    &final_id,
-                    replacement_loc.as_ref(),
-                    &outcome.branch,
-                    &outcome.worktree,
-                    &url,
+                let mut record = delivery_retry::DeliveryRetryRecord {
+                    execution_ids: vec![execution_id.clone()],
+                    branch: outcome.branch,
+                    worktree: outcome.worktree,
+                    stage: delivery_retry::DeliveryStage::ReadyToCommit,
+                    reason: "verified changes are pending delivery".into(),
                     rubric,
-                )?;
-                // Clean handoff: this branch, PR, and worktree stay for
-                // review; the next phase/run starts from the default branch.
-                record_handoff(root, &outcome.branch, &outcome.worktree, &url);
-                if let Err(error) = delivery_retry::clear_branch(root, &outcome.branch) {
-                    warn!("could not clear the completed delivery retry: {error}");
+                    pr_title: outcome.loc.title,
+                    recorded_at: Utc::now(),
+                    checkpoint: None,
+                    prd_file: location.ok().map(|(file, _)| format!("docs/epics/{file}")),
+                    budget_summary: Some(format!(
+                        "{} tokens total · {}s phase wall-clock cap · {}s total-run wall-clock cap",
+                        resolved_phase_token_cap(plan),
+                        resolved_phase_timeout(plan).as_secs(),
+                        resolved_run_timeout(plan).as_secs(),
+                    )),
+                };
+                let delivery_root = root.to_owned();
+                let run_id = plan.id.clone();
+                let time_left = clock.remaining(resolved_run_timeout(plan));
+                let started = Instant::now();
+                let cancel = Arc::clone(cancel);
+                let delivery = tokio::task::spawn_blocking(move || {
+                    if let Some((url, _, commit)) = recovered_delivery {
+                        record.stage = delivery_retry::DeliveryStage::Finalizing;
+                        record.checkpoint = Some(delivery_retry::DeliveryCheckpoint {
+                            run_id,
+                            head: commit.clone(),
+                            tree: String::new(),
+                            base: String::new(),
+                            commit: Some(commit),
+                            pr_url: Some(url.clone()),
+                        });
+                        delivery_retry::save(&delivery_root, &record)
+                            .map_err(|error| error.to_string())?;
+                        return Ok((record, url));
+                    }
+                    delivery_retry::checkpoint(&delivery_root, &mut record, &run_id)
+                        .map_err(|error| error.to_string())?;
+                    let url = delivery_retry::publish(&delivery_root, &mut record, || {
+                        cancel.load(Ordering::SeqCst) || started.elapsed() >= time_left
+                    })?;
+                    Ok::<_, String>((record, url))
+                })
+                .await
+                .map_err(|error| AppError::RunPlan(format!("delivery task failed: {error}")))?;
+                match delivery {
+                    Ok((record, url)) => {
+                        if let Err(error) = delivery_retry::finish(root, &record, &url, Some(plan))
+                        {
+                            return park_phase(
+                                root,
+                                plan,
+                                index,
+                                format!("draft PR: {url}\nBookkeeping pending: {error}"),
+                            );
+                        }
+                        return Ok(());
+                    }
+                    Err(reason) => return park_phase(root, plan, index, reason),
                 }
-                return Ok(());
             }
 
             let reason = match verdict {
@@ -2412,6 +2485,12 @@ fn apply_phase_outcome(
                 _ => "no verify verdict found in the turn's final response".to_string(),
             };
             park_phase(root, plan, index, reason)
+        }
+        Err(AppError::RunSessionUnavailable) => {
+            plan.phases[index].session_id = None;
+            plan.phases[index].resume_session_id = None;
+            let _ = terminate_session(state, &outcome.worktree);
+            park_phase(root, plan, index, AppError::RunSessionUnavailable.to_string())
         }
         Err(AppError::TurnParked {
             detail,
@@ -2586,7 +2665,11 @@ async fn execute_run(
                     let phase = &mut plan.phases[index];
                     phase.session_id.clone_from(&task.resume_session_id);
                     phase.status = RunPhaseStatus::Running;
+                    phase.allow_fresh_recovery = false;
                     phase.attempt = phase.attempt.saturating_add(1);
+                    if phase.recovery_requested && phase.recovery_notes.is_none() {
+                        phase.recovery_notes = phase.park_payload.as_deref().map(crate::provider_normalize::redact_text);
+                    }
                     phase.park_payload = None;
                     runplan::save(root, &plan)?;
                     let task = tasks.spawn(async move {
@@ -2658,8 +2741,10 @@ async fn execute_run(
                 match joined {
                     Some(Ok((task_id, outcome))) => {
                         running.remove(&task_id);
+                        let index = outcome.index;
+                        let provider = outcome.provider;
                         if let Err(error) =
-                            apply_phase_outcome(app, state, root, &mut plan, &clock, outcome)
+                            apply_phase_outcome(app, state, root, &mut plan, &clock, cancel, outcome).await
                         {
                             // Bookkeeping failure is fatal for the run, but
                             // sibling turns must not be left orphaned.
@@ -2670,6 +2755,7 @@ async fn execute_run(
                             while tasks.join_next().await.is_some() {}
                             return Err(error);
                         }
+                        record_phase_failure(root, &plan, index, provider);
                     }
                     Some(Err(join_error)) => {
                         if let Some((index, worktree)) = running.remove(&join_error.id()) {
@@ -2752,6 +2838,23 @@ fn prepare_phase(
     on_session_started: impl Fn(String) + Send + Sync + 'static,
 ) -> Result<PhaseTask, PhasePrepareError> {
     let execution_id = plan.phases[index].execution_id.clone();
+    if plan.phases[index].recovery_requested {
+        let pending = delivery_retry::load_all(root)
+            .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+        if pending.iter().any(|record| {
+            record.execution_ids.contains(&execution_id)
+                && record
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|checkpoint| checkpoint.run_id == plan.id)
+                && delivery_retry::awaiting_delivery(record)
+        }) {
+            return Err(PhasePrepareError::Parked(
+                "Verified work is waiting for delivery. Use Retry delivery in the Delivery report."
+                    .into(),
+            ));
+        }
+    }
     let Some(loc) = epic::find_loop_by_id(root, &execution_id) else {
         return Err(PhasePrepareError::Failed(format!(
             "queued phase \"{execution_id}\" no longer exists in docs/epics/"
@@ -2768,8 +2871,32 @@ fn prepare_phase(
             .map_err(|error| PhasePrepareError::Failed(error.to_string()))?,
     };
 
-    let (worktree, branch, _created) = ensure_phase_worktree(root, plan, index)
-        .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+    let phase = &plan.phases[index];
+    if phase.recovery_requested || phase.resume_session_id.is_some() {
+        let recovery = saved_recovery(root, plan, index)
+            .map_err(|error| PhasePrepareError::Parked(error.to_string()))?;
+        match recovery {
+            PhaseRecovery::Missing => {
+                return Err(PhasePrepareError::Parked("The phase’s saved worktree is missing.".into()));
+            }
+            PhaseRecovery::WrongBranch => {
+                return Err(PhasePrepareError::Parked(
+                    "The phase’s saved worktree is on a different branch.".into(),
+                ));
+            }
+            PhaseRecovery::SavedFiles if !phase.allow_fresh_recovery => {
+                return Err(PhasePrepareError::Parked(
+                    "The previous agent session cannot be resumed. Review the phase before continuing from saved files.".into(),
+                ));
+            }
+            PhaseRecovery::Start | PhaseRecovery::Resume | PhaseRecovery::SavedFiles => {}
+        }
+    }
+    let (worktree, branch, _created) =
+        ensure_phase_worktree(root, plan, index).map_err(|error| match error {
+            AppError::Conflict(reason) => PhasePrepareError::Parked(reason),
+            other => PhasePrepareError::Failed(other.to_string()),
+        })?;
     plan.phases[index].worktree_path = Some(worktree.clone());
     plan.phases[index].worktree_branch = Some(branch.clone());
     if let Err(error) = handoff::seed_worktree_store(root, &worktree) {
@@ -2791,6 +2918,27 @@ fn prepare_phase(
         PhasePrepareError::Parked(format!("handoff artifact injection failed: {error}"))
     })?;
     let mut prompt = build_phase_prompt(plan, index, &loc, &branch);
+    if plan.phases[index].recovery_requested || plan.phases[index].resume_session_id.is_some() {
+        for (label, args) in [
+            (
+                "Retained worktree changes",
+                vec!["status", "--short", "--untracked-files=all"],
+            ),
+            (
+                "Recent commits on this branch",
+                vec!["log", "-5", "--format=%h %s"],
+            ),
+        ] {
+            let text = git::checked(&worktree, &args).map_err(PhasePrepareError::Parked)?;
+            if !text.trim().is_empty() {
+                let text = crate::secret_scan::redact_secrets(&text);
+                prompt.push_str(&format!(
+                    "\n{label}:\n{}",
+                    text.chars().take(4000).collect::<String>()
+                ));
+            }
+        }
+    }
     if let Some(artifacts) = injections.get(&execution_id) {
         prompt.push_str(&handoff::render_injection(&execution_id, artifacts));
     }
@@ -2835,6 +2983,11 @@ fn prepare_phase(
             root.to_string_lossy().into_owned(),
             execution_id.clone(),
             worktree.to_string_lossy().into_owned(),
+            crate::phase_activity::log_path(root, &plan.id, index, phase.attempt.saturating_add(1))
+                .unwrap_or_else(|error| {
+                    warn!("could not locate phase activity: {error}");
+                    None
+                }),
             on_session_started,
         ),
     ));
@@ -3188,8 +3341,6 @@ mod unattended_tests {
 
         std::fs::remove_dir_all(dir).ok();
     }
-
-    // ── Handoff topics (`prd-agent-handoff` Phase 1) ─────────────────────
 
     fn topic(execution_id: &str, topic: &str) -> runplan::PhaseHandoffTopic {
         runplan::PhaseHandoffTopic {
@@ -3590,7 +3741,8 @@ mod unattended_tests {
         let plan = plan_with_phases(&dir, vec![completed_phase("phase-1")]);
         let (worktree, branch, _) = ensure_phase_worktree(&dir, &plan, 0).expect("create worktree");
 
-        record_handoff(&dir, &branch, &worktree, "https://github.com/o/r/pull/42");
+        handoff::record_delivery(&dir, &branch, &worktree, "https://github.com/o/r/pull/42")
+            .unwrap();
 
         let record = handoff::load(&dir)
             .unwrap()
@@ -3622,12 +3774,22 @@ mod unattended_tests {
         plan.phases[0].worktree_path = Some(first.clone());
         plan.phases[0].worktree_branch = Some(first_branch.clone());
 
+        std::fs::write(first.join("existing.txt"), "unfinished changes").unwrap();
+        plan.phases[0].attempt = 1;
+        plan.phases[0].recovery_requested = true;
+        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::SavedFiles);
+        plan.phases[0].session_id = Some("saved-session".into());
+        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::Resume);
         let (second, second_branch, created) =
             ensure_phase_worktree(&dir, &plan, 0).expect("resume worktree");
 
         assert_eq!(first, second);
         assert_eq!(first_branch, second_branch);
         assert!(!created);
+        assert_eq!(
+            std::fs::read_to_string(second.join("existing.txt")).unwrap(),
+            "unfinished changes"
+        );
         assert_eq!(
             git::worktree_list(&dir)
                 .unwrap()
@@ -3638,6 +3800,7 @@ mod unattended_tests {
             "resuming must not create a second linked worktree"
         );
 
+        std::fs::remove_file(first.join("existing.txt")).unwrap();
         git::worktree_remove(&dir, &first).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -3668,6 +3831,26 @@ mod unattended_tests {
 
         git::worktree_remove(&dir, &second).ok();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn phase_retry_parks_if_the_previous_checkout_is_missing() {
+        let dir = temp_git_repo("retry-missing-worktree");
+        let mut plan = plan_with_phases(&dir, vec![failed_phase("phase-1")]);
+        let (path, branch, _) = ensure_phase_worktree(&dir, &plan, 0).unwrap();
+        plan.phases[0].worktree_path = Some(path.clone());
+        plan.phases[0].worktree_branch = Some(branch.clone());
+        plan.phases[0].attempt = 1;
+        git::worktree_remove(&dir, &path).unwrap();
+        requeue_terminal_phase(&mut plan, "phase-1").unwrap();
+        assert_eq!(saved_recovery(&dir, &plan, 0).unwrap(), PhaseRecovery::Missing);
+        let error = ensure_phase_worktree(&dir, &plan, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("still has its commits"));
+        assert!(!path.exists());
+        assert!(git::branch_exists(&dir, &branch));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Every phase worktree lives under `.loopdeck/runs/`, and the ignore

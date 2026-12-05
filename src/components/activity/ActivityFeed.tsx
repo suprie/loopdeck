@@ -11,17 +11,14 @@ import {
 } from "../../hooks/useActivityEvents";
 import { PageHeader } from "../layout/AppShell";
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function ActivityFeed() {
   const { events, loading, error } = useActivityEvents();
 
-  // ── Group by date ──────────────────────────────────────────────────────
 
   const grouped = groupByDate(events);
   const hasData = events.length > 0;
 
-  // ── Render ─────────────────────────────────────────────────────────────
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -105,7 +102,6 @@ export function ActivityFeed() {
   );
 }
 
-// ── Event row ────────────────────────────────────────────────────────────────
 
 function EventRow({ event }: { event: ActivityEvent }) {
   const colorClass = EVENT_COLOR[event.kind];
@@ -163,7 +159,6 @@ function EventRow({ event }: { event: ActivityEvent }) {
   );
 }
 
-// ── Date grouping ────────────────────────────────────────────────────────────
 
 /** Group sorted events by date bucket, preserving descending order within each group. */
 function groupByDate(events: ActivityEvent[]): [string, ActivityEvent[]][] {

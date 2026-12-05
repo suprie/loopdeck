@@ -19,7 +19,7 @@ use chrono::Utc;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 /// One loop's reconciliation slice: its persisted links, the mismatches those
 /// links create against live state, and the delivery-gate verdict the
@@ -78,7 +78,11 @@ fn report_for_loop(
             (Some(b), Some(c)) => git::commit_on_branch(root, b, &c),
             _ => false,
         },
-        checklist_checked: epic::loop_checked(root, loop_id),
+        checklist_checked: epic::loop_checked(root, loop_id).map(|checked| {
+            checked
+                || (!in_progress
+                    && links.is_some_and(|links| links.commit.is_some() && links.pr_url.is_some()))
+        }),
     };
     let mismatches = delivery::reconcile_delivery(links, &live);
     // Gate view for the *next* delivery attempt: the loop is pending when its
@@ -168,16 +172,22 @@ pub fn get_delivery_report(
 pub async fn retry_delivery(
     path: String,
     branch: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::delivery_retry::RetryOutcome, AppError> {
     let root = resolve_root(&state, &path)?;
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-    if handles.contains_key(&root) {
-        return Err(AppError::Conflict(
-            "wait for the run to finish before retrying delivery".into(),
-        ));
-    }
-    crate::delivery_retry::run_retry(&root, branch.as_deref())
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        if handles.contains_key(&root) {
+            return Err(AppError::Conflict(
+                "wait for the run to finish before retrying delivery".into(),
+            ));
+        }
+        crate::delivery_retry::run_retry(&root, branch.as_deref())
+    })
+    .await
+    .map_err(|error| AppError::RunPlan(format!("delivery retry task failed: {error}")))?
 }
 
 /// Prompt for a fresh, user-initiated PRD-rubric run on the active loop. The
@@ -267,8 +277,6 @@ pub async fn run_delivery_rubric(
     execution::save(&root, &next, revision)?;
     Ok(rubric)
 }
-
-// ── External worktree detection (Phase 2) ───────────────────────────
 
 /// How a linked worktree relates to LoopDeck's managed locations. Everything
 /// except `Managed` is "external": discovered and reported, never moved or

@@ -23,15 +23,14 @@ conflict, and leave the user on a clean worktree for the next loop.
 
 ## Scope
 
-- Keep the loop todo/checklist as the single source of truth for delivery state.
+- Link authored PRD checklist items to delivery and execution by stable loop ID.
 - Store LoopDeck worktrees beneath the project at `.loopdeck/runs/` rather than
   a sibling `../.loopdeck-runs` directory.
 - Verify the current branch against its PRD using the rubric and report the
   verdict to the user before delivery actions.
 - Reconcile branch, PR, and checklist state; surface conflicts instead of
   silently treating a failed branch as complete because a fix exists elsewhere.
-- Commit the approved bookkeeping and implementation changes, then push the
-  branch automatically.
+- Commit and push verified implementation changes after delivery authorization.
 - Create a pull request with rubric evidence included in the commit/PR message.
 - Clean up delivery state and prepare a clean branch/worktree for the next loop.
 
@@ -43,18 +42,18 @@ conflict, and leave the user on a clean worktree for the next loop.
 
 ## PRD Index
 
-| PRD | Status | Description |
-|---|---|---|
-| [Verified delivery and reconciliation](prd-verified-delivery-reconciliation.md) | proposed | Reconcile loop state with branch and PR evidence, then automate a verified handoff. |
+| PRD | Description |
+|---|---|
+| [Verified delivery and reconciliation](prd-verified-delivery-reconciliation.md) | Reconcile loop state with branch and PR evidence, then automate a verified handoff. |
 
 ## Architecture Decisions
 
-### ADR-1: Reconciliation authority — fill in
+See [checklist ownership](prd-verified-delivery-reconciliation.md#checklist-ownership).
 
 ## Success Criteria
 
 - After delivery, the user has a clean branch ready for the next loop.
-- The loop status and checklist update automatically, remaining the single source of truth.
+- The app derives loop, PRD, and epic progress from structured completion and legacy checklist evidence.
 - A verification report explains the branch's rubric result before it is committed, pushed, or proposed for review.
 - When the branch, PRD, and checklist disagree, LoopDeck reports the conflict and does not falsely record the loop as complete.
 

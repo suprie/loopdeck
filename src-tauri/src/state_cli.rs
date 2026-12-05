@@ -35,6 +35,7 @@ usage:
   loopdeck state show    [--path <dir>]
   loopdeck state promote <loop-id> [--path <dir>]
   loopdeck state complete [--commit <sha>] [--no-promote-next] [--path <dir>]
+  loopdeck state finalize-pr <loop-id> [--rubric <file>] [--path <dir>]
   loopdeck state abandon --reason <text> [--no-promote-next] [--path <dir>]
   loopdeck state migrate [--yes] [--path <dir>]
 
@@ -75,6 +76,11 @@ enum StateCli {
         promote_next: bool,
         path: PathBuf,
     },
+    FinalizePr {
+        id: String,
+        rubric: Option<PathBuf>,
+        path: PathBuf,
+    },
     Abandon {
         reason: String,
         promote_next: bool,
@@ -94,10 +100,11 @@ enum StateCli {
 fn parse_state_cli(args: &[String]) -> Result<StateCli, String> {
     let sub = args
         .first()
-        .ok_or("missing subcommand (show|promote|complete|abandon|migrate)")?;
+        .ok_or("missing subcommand (show|promote|complete|finalize-pr|abandon|migrate)")?;
     let mut path: Option<PathBuf> = None;
     let mut commit: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut rubric = None;
     let mut promote_next = true;
     let mut yes = false;
     let mut positionals: Vec<String> = Vec::new();
@@ -113,6 +120,7 @@ fn parse_state_cli(args: &[String]) -> Result<StateCli, String> {
             "--path" => path = Some(PathBuf::from(take_value(name, inline, args, &mut i)?)),
             "--commit" => commit = Some(take_value(name, inline, args, &mut i)?),
             "--reason" => reason = Some(take_value(name, inline, args, &mut i)?),
+            "--rubric" => rubric = Some(PathBuf::from(take_value(name, inline, args, &mut i)?)),
             "--no-promote-next" => promote_next = false,
             "--promote-next" => promote_next = true,
             "--yes" | "-y" => yes = true,
@@ -136,6 +144,12 @@ fn parse_state_cli(args: &[String]) -> Result<StateCli, String> {
             promote_next,
             path,
         }),
+        "finalize-pr" => {
+            let [id] = positionals.as_slice() else {
+                return Err("finalize-pr requires one <loop-id>".into());
+            };
+            Ok(StateCli::FinalizePr { id: id.clone(), rubric, path })
+        }
         "abandon" => {
             let reason = reason.ok_or("abandon requires --reason <text>")?;
             Ok(StateCli::Abandon {
@@ -146,7 +160,7 @@ fn parse_state_cli(args: &[String]) -> Result<StateCli, String> {
         }
         "migrate" => Ok(StateCli::Migrate { yes, path }),
         other => Err(format!(
-            "unknown subcommand \"{other}\" (expected show|promote|complete|abandon|migrate)"
+            "unknown subcommand \"{other}\" (expected show|promote|complete|finalize-pr|abandon|migrate)"
         )),
     }
 }
@@ -219,6 +233,23 @@ fn execute(cmd: &StateCli) -> Result<(), String> {
                 .map_err(fmt_err)?;
             execution::save(path, &next, loaded.state.revision).map_err(fmt_err)?;
             println!("completed current loop (revision {})", next.revision);
+            Ok(())
+        }
+        StateCli::FinalizePr { id, rubric, path } => {
+            let rubric = rubric
+                .as_ref()
+                .map(|file| {
+                    let report =
+                        crate::limits::read_bounded_to_string(file, crate::limits::SPEC_MAX_BYTES)
+                            .map_err(|error| error.to_string())?;
+                    crate::delivery::extract_rubric_result(&report, Utc::now())
+                        .filter(|rubric| rubric.all_pass() && !rubric.criteria.is_empty())
+                        .ok_or_else(|| "finalize-pr requires a full passing rubric".to_string())
+                })
+                .transpose()?;
+            let url = crate::delivery_retry::finalize_interactive_pr(path, id, rubric)
+                .map_err(fmt_err)?;
+            println!("verified pull request recorded for {id}: {url}");
             Ok(())
         }
         StateCli::Abandon {

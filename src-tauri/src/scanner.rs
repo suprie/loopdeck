@@ -570,8 +570,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── resource budgets (PRD FR4) ─────────────────────────────────────
-
     #[test]
     fn test_entry_budget_returns_partial_results() {
         // Three repos, but an entry budget of 4 (root + first repo's .git dir +

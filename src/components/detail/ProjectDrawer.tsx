@@ -371,7 +371,6 @@ function DecisionsTabContent({
   );
 }
 
-// ── Stuck-question callout ───────────────────────────────────────────────────
 
 /**
  * Tab-agnostic banner that surfaces a pending `AskUserQuestion` for this
@@ -549,7 +548,6 @@ function StuckPlanCallout({ projectPath }: { projectPath: string }) {
   );
 }
 
-// ── Plan-tonight entry point ─────────────────────────────────────────────────
 
 /**
  * "Plan tonight" button in the drawer header (prd-night-run-surfaces Phase 2
@@ -620,7 +618,6 @@ function PlanTonightButton({
   );
 }
 
-// ── Overview tab ─────────────────────────────────────────────────────────────
 
 function OverviewTab({
   project,

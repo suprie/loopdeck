@@ -28,7 +28,6 @@ function accentsFor(name: string): [string, string] {
   return ACCENT_PAIRS[Math.abs(hash) % ACCENT_PAIRS.length];
 }
 
-// ── State pill + focus-line derivation ──────────────────────────────────────
 
 type PillTone = "waiting" | "working" | "ready" | "idle";
 
@@ -69,7 +68,6 @@ function focusMeta(p: ProjectEntry): string {
   return p.last_opened ? `Opened ${relativeTime(p.last_opened)}` : "Never opened";
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function ProjectList({ projects, onSelect }: ProjectListProps) {
   return (

@@ -28,8 +28,6 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
 
-// ── Wire types (returned over IPC) ──────────────────────────────────
-
 /// One legacy record from `loops.md` (Current or History), parsed richly enough
 /// to carry the spec back-references the lenient `memory::Loop` parser drops.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -115,8 +113,6 @@ impl MigrationPreview {
     }
 }
 
-// ── Internal matching types ─────────────────────────────────────────
-
 /// Outcome of matching one legacy record against the spec index.
 #[derive(Debug, Clone, PartialEq)]
 enum MatchOutcome {
@@ -148,8 +144,6 @@ struct SpecEntry {
     origin: LoopOrigin,
     title: String,
 }
-
-// ── Rich legacy parse ───────────────────────────────────────────────
 
 /// Parse `loops.md` content into the rich [`LegacyLoops`] shape (capturing the
 /// Epic/PRD back-references `memory::Loop` drops). The legacy read path
@@ -322,8 +316,6 @@ fn parse_history_entry(entry: &str) -> Option<LegacyLoopRecord> {
     })
 }
 
-// ── Spec index ──────────────────────────────────────────────────────
-
 /// Build the spec index: every PRD checklist loop that carries a stable ID,
 /// with its origin and title. Loops without an ID are skipped (they can't be a
 /// migration target). Mirrors `epic::find_loop_by_id`'s walk but collects all.
@@ -350,8 +342,6 @@ fn build_spec_index(repo_path: &Path) -> Vec<SpecEntry> {
     }
     out
 }
-
-// ── Matching ────────────────────────────────────────────────────────
 
 /// Match a legacy record against the spec index. Exact only — epic+prd+title
 /// when the record has a back-ref, else title-only; "exactly one" wins.
@@ -401,8 +391,6 @@ fn leading_backtick_token(text: &str) -> Option<String> {
     }
     None
 }
-
-// ── Preview (pure) ──────────────────────────────────────────────────
 
 /// Assemble the migration preview from parsed legacy content + the spec index.
 /// Pure — performs no I/O and writes nothing (so a cancelled preview leaves the
@@ -571,8 +559,6 @@ fn parse_legacy_dt(s: &str, fallback: DateTime<Utc>) -> DateTime<Utc> {
     }
     fallback
 }
-
-// ── Preview + apply (I/O) ───────────────────────────────────────────
 
 /// Compute the migration preview for a project. Read-only — writes nothing.
 ///

@@ -55,7 +55,6 @@ interface AppState {
    *  the badge legitimately returns until the report is opened again. */
   morningReportSeen: Record<string, string>;
 
-  // ── Actions ──
   setProjects: (projects: ProjectEntry[]) => void;
   setSelectedProjectPath: (path: string | null) => void;
   setDiscoveredRepos: (repos: DiscoveredRepo[]) => void;

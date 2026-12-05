@@ -57,7 +57,7 @@ and opens the PR.
 │  6. gh pr create --title … --body-file … --web          │
 │     (or --draft, no --web, when pre-authorized)         │
 ├──────────────────────────────────────────────────────┤
-│  7. Append PR URL to .loopdeck/loops.md ## Next Steps  │
+│  7. Verify the PR and record loop completion          │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -325,7 +325,7 @@ branch tip.
 
 ```bash
 # Stage the whole feature — the body the user just confirmed lists this scope.
-git add -A
+git add -A || exit $?
 
 # Unattended pre-authorized runs only (Phase 4a). Scan the STAGED diff for
 # credential-shaped content now, before it is committed or pushed — this is
@@ -348,7 +348,7 @@ fi
 
 # Commit only if something is staged; skip cleanly if the tree was already clean.
 if ! git diff --cached --quiet; then
-  git commit -m "<derived title>" -m "<Summary paragraph verbatim>"
+  git commit -m "<derived title>" -m "<Summary paragraph verbatim>" || exit $?
 fi
 ```
 
@@ -402,15 +402,9 @@ exit $status
 `--web` opens the browser with the title and body **pre-filled** (passed as query
 params), so the human has a final review click before the PR is actually created.
 
-> **Note on `--web` and the URL:** with `--web`, GitHub does **not** create the
-> PR until the human clicks *Create pull request* in the browser, and `gh`
-> prints the pre-filled compare URL rather than a final `…/pull/N` URL — that
-> compare URL is what Phase 7 records. If the user prefers the PR created
-> headlessly with a real `…/pull/N` URL captured automatically, drop `--web`
-> (`gh pr create --title … --body-file "$tmpfile"` returns the PR URL on stdout)
-> and optionally open it with `gh pr view --web`.
-
-Report the URL `gh` returned to the user.
+Report the compare link as a browser step. After the user creates the PR,
+resume at Phase 7. If the user explicitly authorizes headless creation, run
+the same command without `--web` and continue after it returns a PR URL.
 
 ### 6a. Unattended variant (`--draft`, no `--web`)
 
@@ -442,29 +436,24 @@ it** — that stays a manual human action regardless of consent.
 Report the URL `gh` returned (in an unattended run it flows into Phase 7
 exactly like the interactive path).
 
-## Phase 7: Record the PR URL in `.loopdeck/loops.md`
+## Phase 7: Verify the PR and record completion
 
-Append a review/merge checklist item to the `## Next Steps` section. The skill
-has no `Edit`/`Write` tool by design, so this is a Bash insert — place the new
-line immediately under the `## Next Steps` heading so it is the most visible next
-step. This `awk` form is portable across macOS/BSD and GNU:
+For a structured loop handed off with a stable ID, save the passing verifier
+report to a temporary file and run from the feature worktree:
 
 ```bash
-url="<the URL gh returned>"
-line="- [ ] Review & merge: $url"
-awk -v l="$line" '/^## Next Steps/ { print; print l; next } { print }' \
-  .loopdeck/loops.md > .loopdeck/loops.md.tmp \
-  && mv .loopdeck/loops.md.tmp .loopdeck/loops.md
+loopdeck state finalize-pr "<loop-id>" --rubric "<report file>"
 ```
 
-If `.loopdeck/loops.md` has no `## Next Steps` section, append one:
+This checks the pull request against the worktree branch and commit and
+records completion. If PR creation is still pending, keep the loop open.
+When a prior attempt already created the PR, run this step again using the
+same worktree and loop ID. A standalone ship without a loop ID reports the
+actual PR URL without changing the project's active loop.
 
-```bash
-printf '\n## Next Steps\n%s\n' "$line" >> .loopdeck/loops.md
-```
-
-If `.loopdeck/` does not exist, skip this phase silently — the PR was still
-created and reported in Phase 6.
+For a legacy project with only `.loopdeck/loops.md`, confirm the PR exists
+and its head matches the feature branch and commit. Then use
+`loopdeck:memory` to record completion for the explicitly linked loop.
 
 ## Important Rules
 
@@ -510,5 +499,6 @@ created and reported in Phase 6.
   Summary the user confirmed — never an invented or generic "WIP" message.
 - **No sub-agents.** The skill runs synchronously and confirms directly with the
   user. Do not spawn agents.
-- **Aborts are clean.** Every pre-flight failure prints one actionable hint and
-  stops — no partial side effects, no commits or pushes left behind.
+- **Resume from Git state.** A failed commit leaves the staged changes in the
+  same worktree. Report the error and retry shipping after it is fixed. If a
+  commit already exists, continue at push or PR verification as appropriate.

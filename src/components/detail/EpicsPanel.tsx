@@ -29,7 +29,7 @@ import type {
   DeliveryStatus,
 } from "../../types";
 import * as api from "../../lib/tauri";
-import { sortEpics } from "../../lib/utils";
+import { loopIsComplete, sortEpics, statusFromProgress } from "../../lib/utils";
 import { LoadingSpinner } from "../shared/LoadingSpinner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import { Progress } from "../ui/progress";
@@ -38,7 +38,6 @@ import { RunQueuePanel } from "./RunQueuePanel";
 import { CreateSpecDialog } from "./CreateSpecDialog";
 import { PrdReorderDialog } from "./PrdReorderDialog";
 
-// ── Derived progress helpers ─────────────────────────────────────────────────
 
 const EXECUTION_STATUS_LABEL: Record<ExecutionStatus, string> = {
   planned: "planned",
@@ -136,7 +135,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   const [toggling, setToggling] = useState<string | null>(null);
   const [assigningId, setAssigningId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [markingComplete, setMarkingComplete] = useState<string | null>(null);
   /** Relative path of the PRD expanded into Content/Checklist tabs, or null. */
   const [expandedSpec, setExpandedSpec] = useState<string | null>(null);
   /** Stable execution IDs checked in the overnight-run phase picker, in
@@ -154,7 +152,13 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   };
 
   // Active status first, completed last; milestone ascending within status.
-  const sortedEpics = useMemo(() => sortEpics(epics), [epics]);
+  const sortedEpics = useMemo(
+    () => sortEpics(epics.map((epic) => ({
+      ...epic,
+      status: statusFromProgress(epic.status, progress?.epics[epic.slug]),
+    }))),
+    [epics, progress],
+  );
 
   // Stable ID -> title, so the run-queue view can show human-readable phase
   // names instead of raw execution IDs.
@@ -166,7 +170,7 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   const loadProgress = useCallback(async () => {
     try {
       const snapshot = await api.getProgressSnapshot(projectPath);
-      setProgress(snapshot.execution_file_present ? snapshot : null);
+      setProgress(snapshot);
     } catch {
       setProgress(null);
     }
@@ -311,23 +315,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
       toast.error("Failed to toggle", { description: appErr.message ?? String(err) });
     } finally {
       setToggling(null);
-    }
-  };
-
-  const handleMarkComplete = async (epicSlug: string, prdFile: string) => {
-    const key = `${epicSlug}/${prdFile}`;
-    setMarkingComplete(key);
-    try {
-      await api.setPrdStatus(projectPath, epicSlug, prdFile, "completed");
-      toast.success("PRD marked completed", { description: prdFile });
-      await load();
-    } catch (err) {
-      const appErr = err as AppError;
-      toast.error("Failed to update status", {
-        description: appErr.message ?? String(err),
-      });
-    } finally {
-      setMarkingComplete(null);
     }
   };
 
@@ -558,7 +545,7 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                 />
                 <span
                   className="shrink-0 text-[10px] font-mono text-muted-foreground"
-                  title="Completed loops / total loops with a stable ID, derived from execution.yaml"
+                  title="Completed loops / total checklist items"
                 >
                   {epicFraction}
                 </span>
@@ -576,13 +563,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                   prd.phases.some((p) => p.loops.some((l) => l.title === currentGoal));
                 const prdCount = progress?.prds[`${epic.slug}/${prd.slug}`];
                 const prdFraction = fraction(prdCount);
-                const allLoopsDone =
-                  loopCount > 0 &&
-                  prd.phases.every((p) =>
-                    p.loops.every((l) => l.checked || l.done_in_history),
-                  );
-                const prdKeyForComplete = `${epic.slug}/${prd.file}`;
-                const isMarkingComplete = markingComplete === prdKeyForComplete;
                 return (
                 <div key={prd.file} className="rounded-lg border border-border/60 p-3">
                   <div className="flex items-center justify-between">
@@ -620,23 +600,8 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                         <Pencil className="size-3" />
                       </button>
                       <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                        {prd.status}
+                        {statusFromProgress(prd.status, prdCount).replace("_", " ")}
                       </span>
-                      {allLoopsDone && prd.status !== "completed" && (
-                        <button
-                          onClick={() => handleMarkComplete(epic.slug, prd.file)}
-                          disabled={isMarkingComplete}
-                          title="All checklist items are done — set status to completed"
-                          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)] transition-colors hover:bg-accent disabled:opacity-50"
-                        >
-                          {isMarkingComplete ? (
-                            <Loader2 size={10} className="animate-spin" />
-                          ) : (
-                            <CheckCircle2 size={10} />
-                          )}
-                          Mark completed
-                        </button>
-                      )}
                     </div>
                   </div>
 
@@ -667,7 +632,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                               <ul className="space-y-1">
                                 {phase.loops.map((loop, i) => {
                                   const key = `${epic.slug}/${prd.file}/${loop.title}`;
-                                  const done = loop.checked || loop.done_in_history;
                                   const isCurrent =
                                     hasActiveLoop && currentGoal === loop.title;
                                   const disabled =
@@ -679,6 +643,8 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                                   // the stable ID is the spec→execution join key.
                                   const noId = !loop.id;
                                   const derived = loop.id ? progress?.loops[loop.id] : undefined;
+                                  const done = loopIsComplete(loop, derived);
+                                  const delivered = derived?.delivery === "in_review" || derived?.delivery === "shipped";
                                   return (
                                     <li
                                       key={i}
@@ -690,8 +656,8 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                                     >
                                       <button
                                         onClick={() => handleToggle(epic.slug, prd.file, loop)}
-                                        disabled={isToggling}
-                                        title={loop.checked ? "Mark as not done" : "Mark as done"}
+                                        disabled={isToggling || delivered}
+                                        title={delivered ? "Completed by verified delivery" : loop.checked ? "Clear PRD checkbox" : "Check PRD checkbox"}
                                         className="mt-0.5 shrink-0 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                                       >
                                         {isToggling ? (

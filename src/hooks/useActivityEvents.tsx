@@ -32,7 +32,6 @@ export interface ActivityEvent {
   detail: string | null;
 }
 
-// ── Icons + colours per event kind ──────────────────────────────────────────
 
 export const EVENT_ICON: Record<ActivityEvent["kind"], React.ReactNode> = {
   turn_user: <User className="size-3.5" />,
@@ -52,7 +51,6 @@ export const EVENT_COLOR: Record<ActivityEvent["kind"], string> = {
   loop_completed: "text-[var(--success)]",
 };
 
-// ── Formatting helpers ───────────────────────────────────────────────────────
 
 /** Strip ANSI escape codes. */
 export function sanitise(text: string): string {
@@ -125,7 +123,6 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-// ── Event collectors ─────────────────────────────────────────────────────────
 
 /** Extract conversation turns into ActivityEvents. */
 function turnsToEvents(
@@ -200,7 +197,6 @@ function loopsToEvents(
     }));
 }
 
-// ── Hook ─────────────────────────────────────────────────────────────────────
 
 /**
  * Collects a unified, newest-first activity timeline across every registered
