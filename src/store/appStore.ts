@@ -68,9 +68,8 @@ interface AppState {
   markMorningReportSeen: (path: string, planId: string) => void;
   /** Select a project and open the drawer in one call — the common path for
    *  rail doors, corridor cards, the attention panel, and the command
-   *  palette. Callers that need a specific starting tab call `setDetailTab`
-   *  alongside this. */
-  openDrawer: (path: string) => void;
+   *  palette. Callers can request a specific starting tab. */
+  openDrawer: (path: string, tab?: DetailTab) => void;
   addProject: (project: ProjectEntry) => void;
   removeProjectByPath: (path: string) => void;
   updateProject: (project: ProjectEntry) => void;
@@ -119,7 +118,7 @@ export const useAppStore = create<AppState>()(
       setDrawerOpen: (open) => set({ drawerOpen: open }),
       markMorningReportSeen: (path, planId) =>
         set((state) => ({ morningReportSeen: { ...state.morningReportSeen, [path]: planId } })),
-      openDrawer: (path) => set({ selectedProjectPath: path, drawerOpen: true }),
+      openDrawer: (path, detailTab = "overview") => set({ selectedProjectPath: path, drawerOpen: true, detailTab }),
 
       // Mutations — only ever touch `projects`; the selected project is derived.
       addProject: (project) =>

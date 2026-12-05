@@ -35,7 +35,12 @@ export function PermissionApprovalCard({
         <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-0.5">
           {toolName}
         </div>
-        <div className="font-mono text-xs text-foreground/90 break-all leading-relaxed">
+        <div
+          role="region"
+          aria-label={`${toolName} request details`}
+          tabIndex={0}
+          className="max-h-[min(16rem,30dvh)] overflow-y-auto overscroll-contain whitespace-pre-wrap wrap-anywhere font-mono text-xs text-foreground/90 leading-relaxed focus-visible:outline-2 focus-visible:outline-primary"
+        >
           {sanitise(summary)}
         </div>
       </div>
@@ -52,7 +57,7 @@ export function PermissionApprovalCard({
           className="mt-2 w-full resize-none rounded-md border border-border bg-input px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
         />
       </details>
-      <div className="flex justify-end gap-2 pt-1">
+      <div className="flex flex-wrap justify-end gap-2 pt-1">
         <button
           type="button"
           disabled={disabled}

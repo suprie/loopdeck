@@ -776,16 +776,22 @@ fn apply_completion(
             }
         }
         let mut changed = false;
+        let payload = format!("draft PR: {url}");
         for phase in &mut plan.phases {
             if record.execution_ids.contains(&phase.execution_id)
                 && phase
                     .worktree_branch
                     .as_ref()
                     .is_none_or(|branch| branch == &record.branch)
-                && phase.status != RunPhaseStatus::Completed
+                && (phase.status != RunPhaseStatus::Completed
+                    || phase.resume_session_id.is_some()
+                    || phase.recovery_requested
+                    || phase.park_payload.as_ref() != Some(&payload))
             {
                 phase.status = RunPhaseStatus::Completed;
-                phase.park_payload = Some(format!("draft PR: {url}"));
+                phase.resume_session_id = None;
+                phase.recovery_requested = false;
+                phase.park_payload = Some(payload.clone());
                 changed = true;
             }
         }

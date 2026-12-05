@@ -58,6 +58,26 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: A provider turn can time out after publishing its draft and before reporting the URL.
 - **Consequences**: The executor stops the turn, then checks the exact draft branch, commit, phase metadata, and passing rubric before completing delivery.
 
+## 2026-11-27 — Prototype the project workspace in Iced
+- **Status**: accepted
+- **Context**: Compare Iced's desktop interaction with the existing LoopDeck workspace using real projects and chat.
+- **Consequences**: A standalone macOS crate reads the project registry and runs read-only Codex turns with CLI session resumption.
+
+## 2026-11-27 — Stream Iced replies through the Codex app server
+- **Status**: accepted
+- **Context**: Codex chat needs to display text before a turn completes.
+- **Consequences**: The Iced prototype subscribes to read-only app-server turns and reconciles streamed text with completed message items.
+
+## 2026-11-27 — Show Codex tool calls in the Iced transcript
+- **Status**: accepted
+- **Context**: The prototype should show which tools Codex is using during a chat turn.
+- **Consequences**: The transcript interleaves tool activity with reply text and updates tool status in place by Codex item ID.
+
+## 2026-11-28 — Scope Codex turn events to the active thread
+- **Status**: accepted
+- **Context**: A child completion ended an unattended parent turn before it returned a verification verdict.
+- **Consequences**: Route turn notifications by thread and turn ID. Retain child tool context for approval requests.
+
 ## 2026-11-29 — Session heartbeat
 - **Status**: proposed
 - **Context**: AI session active on Selasar development.
@@ -87,4 +107,4 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 ## 2026-12-05 — Apply current delivery gates to legacy retries
 - **Status**: accepted
 - **Context**: Older retry records could adopt a PR by branch name alone and edit the authored checklist before saving completion.
-- **Consequences**: Retry requires a passing rubric and matching PR head commit, then saves a finalization checkpoint before recording completion by stable ID.
+- **Consequences**: Retry and Project Overview recovery require passing evidence and a matching PR head. They save a finalization checkpoint before recording completion by stable ID. An unlinked recovered PR stays Delivered pending relinking.

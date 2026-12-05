@@ -1383,26 +1383,6 @@
 - **Context**: The overnight pre-flight path queries `collaborationMode/list` and `model/list`, but the Codex initialize handshake still advertised `experimentalApi: false`, causing the app-server to reject collaboration-mode listing before the run could start. The separately supervised Code Mode host now covers the earlier reason for opting out.
 - **Consequences**: Codex sessions advertise `experimentalApi: true`, allowing the existing collaboration-mode discovery and Plan interview flow to proceed.
 
-## 2026-10-28 — Dual-emit normalized provider events during migration
-- **Status**: accepted
-- **Context**: `prd-provider-contract` Phase 2 must normalize Claude and Codex output without breaking existing `ClaudeEvent` consumers before the replay migration.
-- **Consequences**: Both adapters keep their legacy `Channel<ClaudeEvent>` payload byte-compatible and additionally feed `provider_normalize::RunEventNormalizer`; the detached run queue re-broadcasts the normalized stream on the additive `run-event` topic. A per-segment terminal gate guarantees one durable terminal, retries are new segments with transient `retrying` signals, and capability gaps become explicit `unsupported` events. Interactive commands and multi-agent workers do not attach a normalized stream yet.
-
-## 2026-10-28 — ts-rs owns the run-event TypeScript bindings
-- **Status**: accepted
-- **Context**: P1 requires generated or mechanically validated TypeScript bindings, and hand-maintained event shapes drift from Rust.
-- **Consequences**: `provider_event.rs` derives `ts_rs::TS`; `cargo test export_bindings` writes `src/types/generated/`, and CI regenerates then requires a clean `git diff --exit-code`. Token counts and the sequence placeholder are generated as `number` (not `bigint`). Decision render details travel in an additive `detail_redacted` JSON field so approval/question/plan payloads are not lost; automatic approval stays `DecisionState::Allowed` with an `auto-allow: ` summary prefix rather than a new enum variant.
-
-## 2026-10-28 — Every Claude control_response allow must echo updatedInput
-- **Status**: accepted
-- **Context**: The unattended provider-contract run stalled because every mutating tool call failed before execution with `Tool permission request failed: ZodError ... updatedInput ... / behavior "deny"`. LoopDeck wrote a bare `{"behavior":"allow"}` for policy auto-approvals and plan approvals; the Claude CLI's response schema now requires a record `updatedInput` on every allow (and a string `message` on every deny).
-- **Consequences**: `ControlResponsePayload::allow` now takes the original tool input and always serializes `updatedInput`; permission, manual-approval, plan-approval, and AskUserQuestion paths all pass it through. `deny` always serializes a `message` string. Regression tests cover plain allow and rewritten-input allow. This unblocks unattended runs once the app is rebuilt and the parked run is re-queued.
-
-## 2026-10-28 — Provider fixtures are manifest-backed and synthetic until sanitized captures exist
-- **Status**: accepted
-- **Context**: `prd-provider-contract` Phase 1 needs both providers' wire shapes for text, tools, decisions, usage, error, interrupt, and completion before normalization can be tested, but no live account capture was available in this environment.
-- **Consequences**: Added hand-authored sanitized fixtures under `src-tauri/tests/fixtures/provider-events/` with a `manifest.json` mapping each scenario to both provider files, expected semantic payloads, and the terminal outcome. `provider_fixture_tests.rs` enforces JSON validity, Claude-parser compatibility, Codex envelope shape, payload coverage, exactly one terminal event per terminating fragment, and secret/home-path cleanliness. Replace them with sanitized live captures when available without changing the manifest shape.
-
 ## 2026-10-08 — Keep Codex integration fixtures aligned with Code Mode transport
 - **Status**: accepted
 - **Context**: PR CI failed because the charter-injection fixture still published the retired WebSocket endpoint after production Code Mode moved to local gRPC/HTTP endpoint validation; strict Clippy also caught an unnecessary borrow.
@@ -1432,3 +1412,23 @@
 - **Status**: accepted
 - **Context**: An unattended run ended with a generic “wedged app-server” message after the Codex rollout stopped during a patch call; the existing logs could not distinguish a tool hang, protocol failure, watchdog timeout, or cleanup failure.
 - **Consequences**: Codex sessions now log turn/request IDs, item start/completion, interrupt lifecycle, completion status, and terminal errors; the run queue logs watchdog budgets, worktree/run context, and whether a cached session existed when it was removed. Prompts and full tool arguments remain excluded from the new lifecycle logs.
+
+## 2026-10-28 — Dual-emit normalized provider events during migration
+- **Status**: accepted
+- **Context**: `prd-provider-contract` Phase 2 must normalize Claude and Codex output without breaking existing `ClaudeEvent` consumers before the replay migration.
+- **Consequences**: Both adapters keep their legacy `Channel<ClaudeEvent>` payload byte-compatible and additionally feed `provider_normalize::RunEventNormalizer`; the detached run queue re-broadcasts the normalized stream on the additive `run-event` topic. A per-segment terminal gate guarantees one durable terminal, retries are new segments with transient `retrying` signals, and capability gaps become explicit `unsupported` events. Interactive commands and multi-agent workers do not attach a normalized stream yet.
+
+## 2026-10-28 — ts-rs owns the run-event TypeScript bindings
+- **Status**: accepted
+- **Context**: P1 requires generated or mechanically validated TypeScript bindings, and hand-maintained event shapes drift from Rust.
+- **Consequences**: `provider_event.rs` derives `ts_rs::TS`; `cargo test export_bindings` writes `src/types/generated/`, and CI regenerates then requires a clean `git diff --exit-code`. Token counts and the sequence placeholder are generated as `number` (not `bigint`). Decision render details travel in an additive `detail_redacted` JSON field so approval/question/plan payloads are not lost; automatic approval stays `DecisionState::Allowed` with an `auto-allow: ` summary prefix rather than a new enum variant.
+
+## 2026-10-28 — Every Claude control_response allow must echo updatedInput
+- **Status**: accepted
+- **Context**: The unattended provider-contract run stalled because every mutating tool call failed before execution with `Tool permission request failed: ZodError ... updatedInput ... / behavior "deny"`. LoopDeck wrote a bare `{"behavior":"allow"}` for policy auto-approvals and plan approvals; the Claude CLI's response schema now requires a record `updatedInput` on every allow (and a string `message` on every deny).
+- **Consequences**: `ControlResponsePayload::allow` now takes the original tool input and always serializes `updatedInput`; permission, manual-approval, plan-approval, and AskUserQuestion paths all pass it through. `deny` always serializes a `message` string. Regression tests cover plain allow and rewritten-input allow. This unblocks unattended runs once the app is rebuilt and the parked run is re-queued.
+
+## 2026-10-28 — Provider fixtures are manifest-backed and synthetic until sanitized captures exist
+- **Status**: accepted
+- **Context**: `prd-provider-contract` Phase 1 needs both providers' wire shapes for text, tools, decisions, usage, error, interrupt, and completion before normalization can be tested, but no live account capture was available in this environment.
+- **Consequences**: Added hand-authored sanitized fixtures under `src-tauri/tests/fixtures/provider-events/` with a `manifest.json` mapping each scenario to both provider files, expected semantic payloads, and the terminal outcome. `provider_fixture_tests.rs` enforces JSON validity, Claude-parser compatibility, Codex envelope shape, payload coverage, exactly one terminal event per terminating fragment, and secret/home-path cleanliness. Replace them with sanitized live captures when available without changing the manifest shape.

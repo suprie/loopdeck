@@ -37,6 +37,7 @@ use crate::run_executor::{
     extract_batch_interview_answers, extract_interview_answers, extract_verdict, ResolvedBudgets,
     RunHandle, RunVerdict,
 };
+use crate::run_recovery;
 use crate::runplan::{self, InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
 use crate::scheduler;
 use chrono::Utc;
@@ -976,6 +977,230 @@ pub async fn get_run_status(
     Ok(RunQueueStatus { plan, active })
 }
 
+#[derive(Serialize)]
+pub struct RunRecoveryReview {
+    worktrees: Vec<run_recovery::WorktreeReview>,
+    recovered: bool,
+    reconciliation_error: Option<String>,
+}
+
+/// Inspect only the plan shown in the open project. Remote evidence is looked
+/// up outside the run lock, then applied only if that exact plan is still idle.
+#[tauri::command]
+pub async fn inspect_run_recovery(
+    path: String,
+    plan_id: String,
+    state: State<'_, AppState>,
+) -> Result<RunRecoveryReview, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let key = operational_store::project_root(&root);
+    let (plan, active) = {
+        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let plan = runplan::load(&root)?
+            .filter(|plan| plan.id == plan_id)
+            .ok_or_else(|| {
+                AppError::Conflict("The run has changed. Refresh to review it.".into())
+            })?;
+        (plan, handles.contains_key(&key))
+    };
+
+    let drafts = if active {
+        Vec::new()
+    } else {
+        run_recovery::find_verified_deliveries(&root, &plan).await
+    };
+    let mut recovered = false;
+    let mut reconciliation_error = None;
+    if !drafts.is_empty() {
+        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        if !handles.contains_key(&key) && runplan::load(&root)?.as_ref() == Some(&plan) {
+            for (index, draft) in drafts {
+                match adopt_verified_delivery(&root, &plan, index, draft) {
+                    Ok(did_recover) => recovered |= did_recover,
+                    Err(error) => reconciliation_error = Some(error.to_string()),
+                }
+            }
+            if recovered {
+                if let Some(latest) = runplan::load(&root)? {
+                    if let Err(error) = reconcile_inactive_execution(&root, &latest) {
+                        reconciliation_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(RunRecoveryReview {
+        worktrees: run_recovery::inspect_worktrees(&root, &plan),
+        recovered,
+        reconciliation_error,
+    })
+}
+
+fn adopt_verified_delivery(
+    root: &Path,
+    plan: &RunPlan,
+    index: usize,
+    draft: run_recovery::VerifiedDelivery,
+) -> Result<bool, AppError> {
+    let phase = &plan.phases[index];
+    let (Some(worktree), Some(branch)) = run_recovery::phase_checkout(plan, phase) else {
+        return Ok(false);
+    };
+    if git::linked_main_checkout(worktree).as_deref() != Some(root)
+        || git::current_branch(worktree).as_deref() != Some(branch)
+        || git::head_commit(worktree).as_deref() != Some(draft.commit.as_str())
+    {
+        return Ok(false);
+    }
+    let execution = execution::load(root)?.state;
+    let history = execution
+        .history
+        .iter()
+        .rev()
+        .find(|record| record.id == phase.execution_id);
+    let history_links = history.and_then(|record| record.delivery.as_ref());
+    let current = execution
+        .current
+        .as_ref()
+        .filter(|current| current.id == phase.execution_id);
+    let current_links = current.and_then(|current| current.delivery.as_ref());
+    if current.is_some_and(|current| current.started_at < plan.created)
+        || current_links.or(history_links).is_some_and(|links| {
+            links.branch.as_deref().is_some_and(|value| value != branch)
+                || links
+                    .pr_url
+                    .as_deref()
+                    .is_some_and(|value| value != draft.url)
+                || links
+                    .commit
+                    .as_deref()
+                    .is_some_and(|value| value != draft.commit)
+        })
+    {
+        return Ok(false);
+    }
+    let terminal = matches!(
+        phase.status,
+        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
+    );
+    let recorded_pr = phase
+        .park_payload
+        .as_deref()
+        .and_then(|payload| payload.strip_prefix("draft PR: "))
+        .and_then(|payload| payload.lines().next());
+    if terminal && recorded_pr.is_some_and(|url| url != draft.url) {
+        return Ok(false);
+    }
+    let retries = delivery_retry::load_all(root)?;
+    let matching_retry = retries.iter().find(|record| {
+        record.branch == branch && record.execution_ids.as_slice() == [phase.execution_id.as_str()]
+    });
+    if matching_retry
+        .and_then(|record| record.checkpoint.as_ref())
+        .is_some_and(|checkpoint| {
+            checkpoint
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit != &draft.commit)
+                || checkpoint
+                    .pr_url
+                    .as_ref()
+                    .is_some_and(|url| url != &draft.url)
+        })
+    {
+        return Ok(false);
+    }
+    let expected_prd = matching_retry.and_then(|record| record.prd_file.clone());
+    let has_prd = epic::find_loop_by_id(root, &phase.execution_id).is_some();
+    let has_bookkeeping = terminal
+        && recorded_pr == Some(draft.url.as_str())
+        && current.is_none()
+        && if has_prd {
+            history.is_some_and(|record| {
+                record.outcome == execution::Outcome::Completed
+                    && history_links.is_some_and(|links| {
+                        links.branch.as_deref() == Some(branch)
+                            && links.commit.as_deref() == Some(draft.commit.as_str())
+                            && links.pr_url.as_deref() == Some(draft.url.as_str())
+                    })
+            })
+        } else {
+            phase.status == RunPhaseStatus::Delivered && expected_prd.is_none()
+        };
+    if has_bookkeeping {
+        if matching_retry.is_some() {
+            delivery_retry::clear_branch(root, branch)?;
+        }
+        return Ok(matching_retry.is_some());
+    }
+    if !matches!(
+        phase.status,
+        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
+    ) {
+        emit_phase_artifact(
+            root,
+            worktree,
+            &phase.execution_id,
+            phase.handoff_topic.as_deref(),
+        )?;
+    }
+    let mut latest = runplan::load(root)?
+        .filter(|latest| latest.id == plan.id)
+        .ok_or_else(|| AppError::Conflict("The run changed while recovering delivery.".into()))?;
+    if !has_prd && expected_prd.is_none() {
+        let phase = &mut latest.phases[index];
+        phase.status = RunPhaseStatus::Delivered;
+        phase.resume_session_id = None;
+        phase.recovery_requested = false;
+        phase.park_payload = Some(format!("draft PR: {}", draft.url));
+        runplan::save(root, &latest)?;
+        if handoff::load(root)?.is_none() {
+            handoff::record_delivery(root, branch, worktree, &draft.url)?;
+        }
+        if matching_retry.is_some() {
+            delivery_retry::clear_branch(root, branch)?;
+        }
+        return Ok(true);
+    }
+    let record = delivery_retry::DeliveryRetryRecord {
+        execution_ids: vec![phase.execution_id.clone()],
+        branch: branch.to_owned(),
+        worktree: worktree.to_path_buf(),
+        stage: delivery_retry::DeliveryStage::Finalizing,
+        reason: "verified pull request is pending local bookkeeping".into(),
+        rubric: Some(draft.rubric),
+        pr_title: String::new(),
+        recorded_at: Utc::now(),
+        prd_file: expected_prd,
+        budget_summary: None,
+        checkpoint: Some(delivery_retry::DeliveryCheckpoint {
+            run_id: latest.id.clone(),
+            head: draft.commit.clone(),
+            tree: String::new(),
+            base: String::new(),
+            commit: Some(draft.commit),
+            pr_url: Some(draft.url.clone()),
+        }),
+    };
+    delivery_retry::save(root, &record)?;
+    delivery_retry::finish(root, &record, &draft.url, Some(&mut latest))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_run_worktree_diff(
+    path: String,
+    plan_id: String,
+    worktree: PathBuf,
+    state: State<'_, AppState>,
+) -> Result<git::WorktreeDiff, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let plan = runplan::load(&root)?
+        .filter(|plan| plan.id == plan_id)
+        .ok_or_else(|| AppError::Conflict("The run has changed. Refresh to review it.".into()))?;
+    run_recovery::review_diff(&root, &plan, &worktree)
+}
+
 /// Morning report read model — joins the on-disk run plan with derived
 /// per-phase verdict labels and the overnight audit slice (prd-wake-up Phase 2).
 /// Pure read: no side effects, no new storage.
@@ -1153,8 +1378,9 @@ fn reconcile_inactive_execution_state(
     };
 
     let next = match phase.status {
-        RunPhaseStatus::Completed | RunPhaseStatus::Delivered => {
-            state.complete_current(now, None, false)?
+        RunPhaseStatus::Completed => state.complete_current(now, None, false)?,
+        RunPhaseStatus::Delivered => {
+            state.abandon_current("verified PR is awaiting its PRD checklist link", now, false)?
         }
         RunPhaseStatus::Parked
         | RunPhaseStatus::Failed
@@ -3675,6 +3901,87 @@ mod unattended_tests {
         p.project = project.to_path_buf();
         p.phases = phases;
         p
+    }
+
+    #[test]
+    fn verified_existing_delivery_closes_run_once_and_preserves_worktree_edits() {
+        let dir = temp_git_repo("adopt-delivery").canonicalize().unwrap();
+        let execution_id = "sample/recovered";
+        let mut plan = plan_with_phases(&dir, vec![failed_phase(execution_id)]);
+        let (worktree, branch, _) = ensure_phase_worktree(&dir, &plan, 0).unwrap();
+        plan.phases[0].worktree_path = Some(worktree.clone());
+        plan.phases[0].worktree_branch = Some(branch.clone());
+        plan.phases[0].status = RunPhaseStatus::Queued;
+        plan.phases[0].resume_session_id = Some("codex:saved".into());
+        runplan::save(&dir, &plan).unwrap();
+        std::fs::write(worktree.join("local.txt"), "keep me").unwrap();
+
+        let make_evidence = |commit: String| {
+            let rubric = delivery::rubric_from_phase_draft(
+                "## Verify Verdict\n**Verdict:** PASS\n| 1 | Check | PASS | README.md |\n## Run metadata\n- `sample/recovered` — Recovered",
+                execution_id,
+                Utc::now(),
+            ).unwrap();
+            run_recovery::VerifiedDelivery {
+                url: "https://github.com/sample/project/pull/42".into(),
+                commit,
+                rubric,
+            }
+        };
+        assert!(
+            !adopt_verified_delivery(&dir, &plan, 0, make_evidence("stale-head".into())).unwrap()
+        );
+        let mut retry = delivery_retry::DeliveryRetryRecord {
+            execution_ids: vec![execution_id.into()],
+            branch,
+            worktree: worktree.clone(),
+            stage: delivery_retry::DeliveryStage::Pushed,
+            reason: "delivery stopped before bookkeeping".into(),
+            rubric: None,
+            pr_title: "Recovered".into(),
+            recorded_at: Utc::now(),
+            prd_file: None,
+            budget_summary: None,
+            checkpoint: None,
+        };
+        delivery_retry::save(&dir, &retry).unwrap();
+        retry.branch = "run/unrelated".into();
+        delivery_retry::save(&dir, &retry).unwrap();
+
+        let commit = git::head_commit(&worktree).unwrap();
+        assert!(adopt_verified_delivery(&dir, &plan, 0, make_evidence(commit.clone())).unwrap());
+        assert_eq!(delivery_retry::load_all(&dir).unwrap(), vec![retry]);
+        let updated = runplan::load(&dir).unwrap().unwrap();
+        assert_eq!(updated.phases[0].status, RunPhaseStatus::Delivered);
+        assert!(updated.phases[0].resume_session_id.is_none());
+        assert!(
+            !adopt_verified_delivery(&dir, &updated, 0, make_evidence(commit.clone())).unwrap()
+        );
+        let prd_dir = dir.join("docs/epics/sample");
+        std::fs::create_dir_all(&prd_dir).unwrap();
+        std::fs::write(
+            prd_dir.join("README.md"),
+            "---\ntitle: Sample\nslug: sample\nmilestone: unassigned\nstatus: proposed\ndescription: Sample\n---\n\n# Sample\n",
+        )
+        .unwrap();
+        std::fs::write(
+            prd_dir.join("prd-recovered.md"),
+            "---\nprd: prd-recovered\nepic: sample\nstatus: proposed\ndescription: Recovery\n---\n\n# Recovery\n\n## Phases\n\n### Phase 1 — Recover\n\n- [ ] `sample/recovered` Recovered\n",
+        )
+        .unwrap();
+        assert!(adopt_verified_delivery(&dir, &updated, 0, make_evidence(commit.clone())).unwrap());
+        let completed = runplan::load(&dir).unwrap().unwrap();
+        assert_eq!(completed.phases[0].status, RunPhaseStatus::Completed);
+        assert_eq!(epic::loop_checked(&dir, execution_id), Some(false));
+        let history = execution::load(&dir).unwrap().state.history;
+        let links = history.last().unwrap().delivery.as_ref().unwrap();
+        assert_eq!(links.commit.as_ref(), Some(&commit));
+        assert!(!adopt_verified_delivery(&dir, &completed, 0, make_evidence(commit)).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("local.txt")).unwrap(),
+            "keep me"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn completed_phase(id: &str) -> runplan::RunPhase {

@@ -1,39 +1,45 @@
-id: run-13b7727c-f405-491b-bf4a-63794a939dfc
+id: run-56e5a0aa-dae7-4824-b27a-9b97e5f3a95f
 project: /Users/suprie/Workspace/others/loopdeck
-created: 2026-10-09T13:24:24.189848Z
+created: 2026-10-28T22:09:37.102502Z
 consent:
   draft_pr_authorized: true
 budgets:
-  per_phase_token_cap: 5000000
+  per_phase_token_cap: 500000
   per_phase_wall_clock_secs: 5400
   total_run_wall_clock_secs: 28800
 environment:
-  worktree_path: /Users/suprie/Workspace/others/loopdeck/.loopdeck/runs/run/agent-handoff-store-model-plus1-63794a939dfc
-  worktree_branch: run/agent-handoff-store-model-plus1-63794a939dfc
-  worktree_kept: true
-wall_clock_secs: 172
+  worktree_kept: false
+wall_clock_secs: 0
 stall_policy: continue_independent
 phases:
-- execution_id: agent-handoff/store-model
-  status: parked
-  interview:
-  - question: Should `.loopdeck/handoffs/` persist artifacts across runs, or should each run have an isolated/clean handoff store?
-    answer: Persist across runs.
-  interview_status: answered
+- execution_id: agent-handoff/downstream-injection
+  status: queued
+  interview: []
+  interview_status: pending
   depends_on: []
-  park_payload: green verification passed, but no unattended draft PR URL was recorded
-  token_usage: 992583
-  wall_clock_secs: 85
-- execution_id: agent-handoff/artifact-write
-  status: parked
-  interview:
-  - question: What should the executor treat as the authoritative artifact source?
-    answer: Agent-written file; executor locates, validates, and records/copies it.
-  - question: If a retry emits the same topic again, what should happen?
-    answer: Fail and preserve the original.
-  interview_status: answered
+  token_usage: 0
+  wall_clock_secs: 0
+- execution_id: agent-handoff/waiting-status
+  status: queued
+  interview: []
+  interview_status: pending
   depends_on:
-  - agent-handoff/store-model
-  park_payload: green verification passed, but no unattended draft PR URL was recorded
-  token_usage: 992583
-  wall_clock_secs: 85
+  - agent-handoff/downstream-injection
+  token_usage: 0
+  wall_clock_secs: 0
+- execution_id: agent-handoff/report-attribution
+  status: queued
+  interview: []
+  interview_status: pending
+  depends_on:
+  - agent-handoff/waiting-status
+  token_usage: 0
+  wall_clock_secs: 0
+- execution_id: agent-handoff/tests
+  status: queued
+  interview: []
+  interview_status: pending
+  depends_on:
+  - agent-handoff/report-attribution
+  token_usage: 0
+  wall_clock_secs: 0
