@@ -102,7 +102,6 @@ interface StreamingStateMap {
 
   get: (path: string) => StreamingState;
 
-  // ── Mutations (per-path) ──
   /** Begin a new turn: busy=true, blocks=[], result=null, error=null, tasks={}. */
   beginTurn: (path: string) => void;
   /** Patch arbitrary fields (used for result, error, busy). */

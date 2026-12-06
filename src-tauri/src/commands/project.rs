@@ -82,7 +82,6 @@ async fn register_directory(
         .await
         .map_err(blocking_task_failed)??;
 
-    // Build project entry and add to config
     let entry = ProjectEntry {
         path: canonical,
         name: project_meta.name,
@@ -339,10 +338,8 @@ pub async fn update_description(
         paths::resolve_registered_root(&config, &path)?
     };
 
-    // Update the project.yaml file
     let meta = project::update_description(&root, &description)?;
 
-    // Update in config registry
     {
         let mut config = state.config.lock().map_err(|_| AppError::LockError)?;
         if let Some(entry) = config.find_by_path_mut(&root) {
@@ -702,7 +699,6 @@ pub async fn regenerate_description(
     let (name, markers, has_readme) = scanner::quick_scan_directory(&root_for_scan);
     let desc = project::regenerate_description(&root_for_scan, &name, &markers, has_readme)?;
 
-    // Update in config registry
     {
         let mut config = state.config.lock().map_err(|_| AppError::LockError)?;
         if let Some(entry) = config.find_by_path_mut(&root) {

@@ -170,7 +170,6 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
         multi_agent_manifest_locks: Mutex::new(HashMap::new()),
     };
 
-    // ── Plan: two phases, dev then QA (authored chain), each assigned. ──
     let execution_ids = vec![
         "role-demo/dev-build".to_string(),
         "role-demo/qa-verify".to_string(),
@@ -192,7 +191,6 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
         .expect("plan present");
     let batch_count_before = plan.phases.len();
 
-    // ── Execute: one scheduler-selected phase turn at a time. ──
     let mut executed = 0usize;
     loop {
         crate::scheduler::mark_waiting(&mut plan);
@@ -215,7 +213,6 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
         let execution_id = plan.phases[index].execution_id.clone();
         let loc: epic::LoopLocation =
             epic::find_loop_by_id(&repo, &execution_id).expect("fixture loop resolves");
-        // One turn per phase — the scheduler never combines phases.
         assert_eq!(
             plan.phases
                 .iter()
@@ -262,7 +259,6 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
     }
     assert_eq!(executed, batch_count_before, "both demo phases ran");
 
-    // ── Assert the work really happened: dev built, QA verified. ──
     let math = std::fs::read_to_string(repo.join("math.js")).expect("dev turn wrote math.js");
     assert!(math.contains("add"), "math.js exports add: {math}");
     assert!(

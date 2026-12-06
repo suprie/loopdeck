@@ -21,7 +21,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>("auto");
   const [resolved, setResolved] = useState<"light" | "dark">("dark");
 
-  // Load persisted choice on mount.
   useEffect(() => {
     const stored = (localStorage.getItem(STORAGE_KEY) as Theme | null) ?? "auto";
     setThemeState(stored);

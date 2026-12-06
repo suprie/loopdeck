@@ -1,18 +1,9 @@
 //! Persisted run-queue plan — central SQLite, with one-time legacy YAML import.
 //!
-//! Phase 1 of `prd-run-queue.md` (milestone 0.4.0, epic `overnight-orchestration`).
-//! Captures *what* an unattended run executes, *with which pre-flight
-//! answers*, and *under which consent and budgets* — the sequential executor
-//! (Phase 2) turns this into one orchestrated `claude_session` per phase.
-//!
 //! This module is the **data layer only**: types, serde defaults, and atomic
 //! persistence. No executor, no IPC commands, and no enforcement of the
 //! budgets it records — budget enforcement belongs to `prd-unattended-ship`,
 //! per this PRD's Non-Goals.
-//!
-//! Unlike [`crate::execution`], there is no optimistic-concurrency revision
-//! or `.bak` recovery here: a run plan has exactly one writer (the in-app
-//! executor), not the mix of CLI + UI callers `execution.yaml` supports.
 
 mod adjudication;
 pub(crate) mod non_code;
@@ -47,7 +38,6 @@ pub enum StallPolicy {
     Halt,
 }
 
-/// Where a queued phase is in the run.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RunPhaseStatus {
@@ -327,7 +317,6 @@ fn parse_plan(contents: &str) -> Result<RunPlan, AppError> {
         .map_err(|error| AppError::RunPlan(format!("central run plan is malformed: {error}")))
 }
 
-/// Read and validate the same YAML snapshot that will be imported.
 pub(crate) fn read_legacy_contents(path: &Path) -> Result<String, AppError> {
     let contents = limits::read_bounded_to_string(path, limits::RUN_PLAN_MAX_BYTES)?;
     serde_yaml::from_str::<RunPlan>(&contents).map_err(|error| {
@@ -346,7 +335,6 @@ pub fn save(repo_path: &Path, plan: &RunPlan) -> Result<(), AppError> {
     crate::operational_store::save_document(repo_path, "run_plan", &yaml)
 }
 
-/// Atomically write `plan` to `path` via [`persist::atomic_write`].
 #[cfg(test)]
 pub fn save_to_path(path: &Path, plan: &RunPlan) -> Result<(), AppError> {
     let yaml = serde_yaml::to_string(plan)?;
@@ -371,8 +359,6 @@ pub enum PhaseVerdict {
     Waiting,
 }
 
-/// One row in the morning per-phase verdict table. Derived from the RunPhase
-/// on-disk state; no new storage.
 #[derive(Debug, Clone, Serialize)]
 pub struct PhaseReportEntry {
     pub execution_id: String,
@@ -487,7 +473,6 @@ impl RunReport {
     }
 }
 
-/// Derive a verdict and optional PR URL from the recorded phase state.
 fn derive_verdict(p: &RunPhase) -> (PhaseVerdict, Option<String>) {
     match p.status {
         RunPhaseStatus::Completed => {
@@ -616,7 +601,6 @@ phases:
 
         let err = read_legacy_contents(&path).unwrap_err();
         assert!(matches!(err, AppError::RunPlan(_)));
-        // The malformed file is left exactly as written — load never rewrites.
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "id: [this is not a valid RunPlan"
@@ -648,8 +632,6 @@ phases:
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── Morning report fixture tests (prd-wake-up Phase 3) ──────────────────
-
     fn fixture_plan() -> RunPlan {
         RunPlan {
             id: "test-run-1".into(),
@@ -664,7 +646,6 @@ phases:
             stall_policy: StallPolicy::ContinueIndependent,
             max_concurrency: 4,
             phases: vec![
-                // Completed phase with draft PR
                 RunPhase {
                     execution_id: "epic/prd/phase-completed".into(),
                     status: RunPhaseStatus::Completed,
@@ -673,7 +654,6 @@ phases:
                     wall_clock_secs: 600,
                     ..Default::default()
                 },
-                // Parked phase with WARN verdict
                 RunPhase {
                     execution_id: "epic/prd/phase-warn".into(),
                     status: RunPhaseStatus::Parked,
@@ -682,7 +662,6 @@ phases:
                     wall_clock_secs: 420,
                     ..Default::default()
                 },
-                // Parked phase with BLOCK verdict
                 RunPhase {
                     execution_id: "epic/prd/phase-block".into(),
                     status: RunPhaseStatus::Parked,
@@ -691,7 +670,6 @@ phases:
                     wall_clock_secs: 310,
                     ..Default::default()
                 },
-                // Killed phase (token budget)
                 RunPhase {
                     execution_id: "epic/prd/phase-killed".into(),
                     status: RunPhaseStatus::Killed,

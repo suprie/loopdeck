@@ -329,7 +329,6 @@ export function ProjectDrawer() {
   );
 }
 
-// ── Loops tab: nested Loops / Epics sub-tabs ─────────────────────────────────
 
 /**
  * Epics tab content (`EpicsPanel.tsx`, incl. `RunQueuePanel`) relocates here
@@ -369,7 +368,6 @@ function LoopsTabContent({
   );
 }
 
-// ── Decisions tab: nested Decisions / Graph sub-tabs ─────────────────────────
 
 /**
  * Graph tab content (`KnowledgeGraphPanel.tsx`) relocates here as a nested

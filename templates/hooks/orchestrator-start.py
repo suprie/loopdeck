@@ -14,7 +14,6 @@ MAX_TASK_LENGTH = 100
 
 
 def main():
-    # Read tool call info from stdin
     try:
         data = json.load(sys.stdin)
     except (json.JSONDecodeError, IOError):

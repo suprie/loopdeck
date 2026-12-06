@@ -1,0 +1,174 @@
+//! Prepare phase worktrees and bootstrap their dependencies.
+
+use crate::error::AppError;
+use crate::runplan::RunPlan;
+use crate::{git, scheduler};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tracing::{info, warn};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum BootstrapStop {
+    Completed,
+    Cancelled,
+    TimedOut,
+}
+/// Prepare the dedicated worktree and branch for a run phase.
+///
+/// Fresh branches start at the repository default branch. An existing branch
+/// can supply a missing worktree for a fresh attempt. For a continuation we
+/// require the original worktree when it could contain uncommitted changes.
+pub(crate) fn ensure_phase_worktree(
+    root: &Path,
+    plan: &RunPlan,
+    index: usize,
+) -> Result<(PathBuf, String, bool), AppError> {
+    let phase = &plan.phases[index];
+    let legacy_path = plan.environment.worktree_path.as_ref().filter(|_| {
+        phase.worktree_path.is_none()
+            && (phase.recovery_requested || phase.resume_session_id.is_some())
+    });
+    let (path, branch) = if let Some(path) = legacy_path {
+        let branch = plan.environment.worktree_branch.clone().ok_or_else(|| {
+            AppError::RunPlan("legacy recovery worktree branch was not recorded".into())
+        })?;
+        (path.clone(), branch)
+    } else {
+        let branch = phase
+            .worktree_branch
+            .clone()
+            .unwrap_or_else(|| scheduler::phase_branch_name(&plan.id, &phase.execution_id, index));
+        let path = phase
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| scheduler::phase_worktree_path(root, &branch));
+        (path, branch)
+    };
+
+    let known = git::worktree_list(root).map_err(AppError::RunPlan)?;
+    if known.iter().any(|candidate| candidate == &path) && path.is_dir() {
+        if git::current_branch(&path).as_ref() != Some(&branch) {
+            return Err(AppError::Conflict(format!(
+                "saved worktree {} is no longer on branch {branch}",
+                path.display()
+            )));
+        }
+        return Ok((path, branch, false));
+    }
+    let branch_survives = git::branch_exists(root, &branch);
+    if (phase.recovery_requested || phase.resume_session_id.is_some())
+        && (phase.attempt > 0 || phase.worktree_path.is_some() || legacy_path.is_some())
+    {
+        let detail = if branch_survives {
+            format!("branch {branch} still has its commits, but the missing worktree may contain uncommitted changes")
+        } else {
+            format!("branch {branch} is also missing")
+        };
+        return Err(AppError::Conflict(format!(
+            "cannot continue from {}: {detail}. Restore the prior worktree or start a new run explicitly.",
+            path.display()
+        )));
+    }
+    if branch_survives {
+        let worktree =
+            git::worktree_add_existing(root, &path, &branch).map_err(AppError::RunPlan)?;
+        info!(
+            "recreated phase worktree {} from surviving branch {branch}",
+            worktree.path.display()
+        );
+        return Ok((worktree.path, worktree.branch, true));
+    }
+    if legacy_path.is_some() {
+        return Err(AppError::RunPlan(format!(
+            "legacy recovery worktree and branch {branch} are both missing"
+        )));
+    }
+
+    ignore_managed_runs_dir(root);
+    std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
+    let base = git::default_branch(root).unwrap_or_else(|| "HEAD".to_string());
+    let worktree =
+        git::worktree_add_from(root, &path, &branch, &base).map_err(AppError::RunPlan)?;
+    Ok((worktree.path, worktree.branch, true))
+}
+/// Managed run worktrees live inside the repo (`.loopdeck/runs/`), so without
+/// an ignore rule every run shows up as untracked noise in the main worktree.
+/// Idempotently append the rule to `.gitignore` — the only file this touches.
+pub(super) fn ignore_managed_runs_dir(root: &Path) {
+    const RULE: &str = ".loopdeck/runs/";
+    let gitignore = root.join(".gitignore");
+    let existing = std::fs::read_to_string(&gitignore).unwrap_or_default();
+    if existing.lines().any(|line| line.trim() == RULE) {
+        return;
+    }
+    let mut next = existing;
+    if !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(RULE);
+    next.push('\n');
+    if std::fs::write(&gitignore, next).is_err() {
+        warn!("could not add {RULE} to .gitignore — runs will show as untracked");
+    }
+}
+
+/// Fresh worktrees intentionally contain no ignored build artifacts. Bootstrap
+/// Node dependencies before the first phase so verification fails early and in
+/// the isolated tree, never against the user's main checkout.
+pub(super) async fn bootstrap_worktree(
+    path: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<BootstrapStop, AppError> {
+    if timeout.is_zero() {
+        return Ok(BootstrapStop::TimedOut);
+    }
+    if !path.join("package.json").is_file() || path.join("node_modules").is_dir() {
+        return Ok(BootstrapStop::Completed);
+    }
+    let mut command = tokio::process::Command::new("npm");
+    command.arg("ci").current_dir(path).kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|e| AppError::RunPlan(format!("failed to bootstrap npm dependencies: {e}")))?;
+
+    let outcome = wait_for_bootstrap_child(&mut child, timeout, cancel).await?;
+    if outcome != BootstrapStop::Completed {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    Ok(outcome)
+}
+
+pub(super) async fn wait_for_bootstrap_child(
+    child: &mut tokio::process::Child,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<BootstrapStop, AppError> {
+    let cancellation = async {
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::pin!(cancellation);
+
+    let outcome = tokio::select! {
+        status = child.wait() => {
+            let status = status.map_err(|e| {
+                AppError::RunPlan(format!("failed while waiting for npm ci: {e}"))
+            })?;
+            if !status.success() {
+                return Err(AppError::RunPlan("npm ci failed in isolated worktree".into()));
+            }
+            BootstrapStop::Completed
+        }
+        _ = &mut cancellation => BootstrapStop::Cancelled,
+        _ = tokio::time::sleep(timeout) => BootstrapStop::TimedOut,
+    };
+
+    Ok(outcome)
+}

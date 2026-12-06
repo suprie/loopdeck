@@ -134,8 +134,6 @@ export function MorningReportTab({
         </span>
       </div>
 
-      {/* Per-phase verdict table — same shape RunQueuePanel's MorningReport
-          renders; maps shared via lib/nightRun.ts. */}
       <div className="rounded-xl border border-border bg-card p-4 shadow-[var(--shadow-sm)]">
         <div className="mb-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           Verdicts
@@ -160,8 +158,6 @@ export function MorningReportTab({
                     title={phase.execution_id}
                   >
                     {idToTitle[phase.execution_id] ?? phase.execution_id}
-                    {/* Per-role attribution (prd-role-foundations Phase 4):
-                        which roster agent ran this phase. */}
                     {phase.assigned_agent && (
                       <span
                         className="ml-1.5 rounded bg-accent px-1 py-0.5 text-[9px] text-muted-foreground"

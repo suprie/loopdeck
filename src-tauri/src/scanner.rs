@@ -115,7 +115,6 @@ fn scan_directory_bounded(
 
     let mut repos: Vec<DiscoveredRepo> = Vec::new();
 
-    // Helper: check if entry name matches ignored dirs
     let is_ignored_dir = |name: &str| -> bool { IGNORED_DIRS.contains(&name) };
 
     // Budgets (PRD FR4): bound visited entries and wall-clock so a pathologically
@@ -164,11 +163,9 @@ fn scan_directory_bounded(
 
         let dir_path = entry.path();
 
-        // Check if this directory contains any project markers
         let mut markers: Vec<String> = Vec::new();
         let mut has_readme = false;
 
-        // Read directory contents
         let dir_entries: Vec<String> = match std::fs::read_dir(dir_path) {
             Ok(entries) => entries
                 .filter_map(|e| e.ok())
@@ -178,21 +175,18 @@ fn scan_directory_bounded(
         };
 
         for item in &dir_entries {
-            // Check project markers
             for marker in PROJECT_MARKERS {
                 if item == *marker {
                     markers.push(marker.to_string());
                 }
             }
 
-            // Check Xcode patterns (suffix match)
             for pattern in XCODE_PATTERNS {
                 if item.ends_with(pattern) {
                     markers.push(item.clone());
                 }
             }
 
-            // Check for README
             if item.to_lowercase().starts_with("readme") {
                 has_readme = true;
             }
@@ -242,7 +236,6 @@ fn scan_directory_bounded(
             format!("{name} — project repository.", name = name)
         };
 
-        // Check git info for freshness
         let git_info = git::check_git_info(dir_path);
 
         repos.push(DiscoveredRepo {
@@ -490,7 +483,6 @@ mod tests {
     #[test]
     fn test_ignores_node_modules() {
         let dir = create_temp_dir();
-        // Create a nested structure with node_modules containing a package.json
         let nested = dir.join("app").join("node_modules").join("some-lib");
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("package.json"), "{}").unwrap();
@@ -533,7 +525,6 @@ mod tests {
     #[test]
     fn test_max_depth_enforced() {
         let dir = create_temp_dir();
-        // Create a repo 4 levels deep: dir/a/b/c/d with .git
         let deep_repo = dir.join("a").join("b").join("c").join("d");
         fs::create_dir_all(deep_repo.join(".git")).unwrap();
 
@@ -555,7 +546,6 @@ mod tests {
     #[test]
     fn test_skips_children_of_repo() {
         let dir = create_temp_dir();
-        // Create a repo with markers
         let repo = dir.join("parent-repo");
         fs::create_dir_all(&repo).unwrap();
         fs::write(repo.join("package.json"), "{}").unwrap();

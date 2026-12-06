@@ -312,7 +312,6 @@ export interface Loop {
 
 /** A single checklist item under `## Next Steps` in loops.md. Mirrors Rust `NextStep`. */
 export interface NextStep {
-  /** The step text (without the `- [ ]` / `- [x]` prefix). */
   text: string;
   /** Whether the box is checked (`- [x]`). */
   checked: boolean;
@@ -542,16 +541,11 @@ export interface MigrationPreview {
   loops_md_present: boolean;
 }
 
-// ── Run queue (prd-run-queue Phase 1-2) ────────────────────────────────────
-// Mirrors `src-tauri/src/runplan.rs`. The on-disk shape of
-// `.loopdeck/run-plan.yaml`, driven by the sequential executor
-// (`commands::run_queue`).
 
 /** serde `rename_all = "snake_case"`. What happens to the rest of the queue
  * when a phase parks mid-run. Chosen once, at queue time. */
 export type StallPolicy = "continue_independent" | "halt";
 
-/** serde `rename_all = "lowercase"`. Where a queued phase is in the run. */
 export type RunPhaseStatus =
   | "queued"
   /** Held by the dependency gate until every `depends_on` phase lands green. */
@@ -719,7 +713,6 @@ export interface RunWorktreeDiff {
   truncated: boolean;
 }
 
-/** Derived per-phase verdict label. Mirrors Rust `PhaseVerdict` (lowercase). */
 export type PhaseVerdict =
   | "pass"
   | "warn"
@@ -732,7 +725,6 @@ export type PhaseVerdict =
   /** Blocked on an unmet upstream handoff dependency. */
   | "waiting";
 
-/** One row in the morning per-phase verdict table. Mirrors Rust `PhaseReportEntry`. */
 export interface PhaseReportEntry {
   execution_id: string;
   status: RunPhaseStatus;
@@ -791,7 +783,6 @@ export interface AdjudicationReportEntry {
   } | null;
 }
 
-/** Morning report read model. Mirrors Rust `RunReport`. */
 export interface RunReport {
   plan: RunPlan;
   phases: PhaseReportEntry[];
@@ -819,7 +810,6 @@ export interface Epic {
   prds: Prd[];
 }
 
-/** A parsed PRD, with its phase checklists attached. Mirrors Rust `Prd`. */
 export interface Prd {
   /** PRD slug — the `prd:` frontmatter field (filename without `.md`). */
   slug: string;
@@ -837,7 +827,6 @@ export interface Prd {
 
 /** A `### Phase N — Name` section within a PRD's `## Phases`. */
 export interface PrdPhase {
-  /** Full heading text, e.g. "Phase 1 — Core structs and parser". */
   name: string;
   loops: PrdLoop[];
 }
@@ -1077,7 +1066,6 @@ export function isAskUserQuestionEvent(
 
 /** A tool call rendered in the streaming activity list. */
 export interface ToolCall {
-  /** Tool name, e.g. "Read", "Edit", "Bash". */
   name: string;
   /** Raw tool input as a JSON string (from the backend). */
   input: string;

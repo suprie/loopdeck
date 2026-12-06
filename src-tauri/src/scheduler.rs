@@ -40,7 +40,6 @@ pub fn is_terminal(status: RunPhaseStatus) -> bool {
     )
 }
 
-/// Whether a phase still needs the scheduler's attention.
 pub fn is_active(status: RunPhaseStatus) -> bool {
     matches!(
         status,
@@ -771,7 +770,6 @@ mod tests {
                     }
                     in_flight.insert(phase.execution_id.clone());
                 }
-                // Complete one in-flight phase per tick.
                 if let Some(completed) = in_flight.iter().next().cloned() {
                     in_flight.remove(&completed);
                     let index = plan

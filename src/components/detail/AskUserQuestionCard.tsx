@@ -61,7 +61,6 @@ export function AskUserQuestionCard({
     });
   }
 
-  /** Build the answers map from current selection state. */
   function buildAnswers(): AskUserQuestionAnswers {
     const out: AskUserQuestionAnswers = {};
     for (const q of questions) {

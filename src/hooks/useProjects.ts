@@ -131,7 +131,6 @@ export function useProjects() {
     [setLoading, setError, removeProjectByPath, setDrawerOpen],
   );
 
-  /** Update a project's description. */
   const updateDescription = useCallback(
     async (path: string, description: string) => {
       setError(null);

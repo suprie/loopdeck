@@ -233,8 +233,6 @@ async fn interactive_path_injects_charter_into_claude_argv() {
     assert_claude_charter_argv(&project);
 }
 
-// ── Path 2: run queue (spawn_fresh, forced autonomous) ─────────────────────
-
 #[tokio::test]
 async fn run_queue_path_injects_charter_into_claude_argv() {
     let state = state_with_chartered_default();
@@ -248,8 +246,6 @@ async fn run_queue_path_injects_charter_into_claude_argv() {
     assert_eq!(session.lock().await.harness(), AgentHarness::Claude);
     assert_claude_charter_argv(&project);
 }
-
-// ── Path 3: multi-agent (resolved-by-id config + spawn_fresh_with_config) ──
 
 #[tokio::test]
 async fn multi_agent_path_injects_charter_into_claude_argv() {
@@ -278,8 +274,6 @@ async fn multi_agent_path_injects_charter_into_claude_argv() {
     assert_claude_charter_argv(&worktree);
 }
 
-// ── No charter: shared writing policy still applies ─────────────────────────
-
 #[tokio::test]
 async fn charterless_agent_receives_shared_writing_policy() {
     let state = empty_state();
@@ -297,8 +291,6 @@ async fn charterless_agent_receives_shared_writing_policy() {
     );
     assert!(!capture.contains("# Role charter"));
 }
-
-// ── Codex: charter prepended to the first task prompt ───────────────────────
 
 #[tokio::test]
 async fn codex_path_prepends_charter_to_first_task_prompt() {

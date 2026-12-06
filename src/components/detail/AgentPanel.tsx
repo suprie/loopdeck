@@ -259,7 +259,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
   const isActiveView = selectedId === "active";
 
 
-  /** Load a specific conversation's turns by id into state. */
   const loadConversation = useCallback(
     async (id: string) => {
       try {
@@ -305,7 +304,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     async function load() {
       setLoading(true);
-      // Default to the active conversation on fresh mount of this project.
       setSelectedId("active");
       // Reconcile `busy` with any pending interaction in the navigation-stable
       // store: if a prior mount left the agent parked on an approval/question,
@@ -1051,7 +1049,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
           Managed worktree
         </span>
       </div>
-      {/* ── Toolbar ── */}
       <div className="flex items-center gap-2 pb-3 mb-3 border-b border-border shrink-0">
         <PermissionModeBadge mode={autonomous ? "autonomous" : "confirm"} />
         <button
@@ -1087,7 +1084,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
           New conversation
         </button>
 
-        {/* ── History dropdown ── */}
         <div className="relative ml-auto">
           <button
             onClick={() => setHistoryOpen((v) => !v)}
@@ -1165,7 +1161,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
 
       <MultiAgentRuns projectPath={projectPath} />
 
-      {/* ── Chat (transcript + streaming bubble + composer) ── */}
       <Chat
         projectPath={projectPath}
         turns={turns}

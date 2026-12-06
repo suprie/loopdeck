@@ -103,6 +103,11 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: Older retry records could adopt a PR by branch name alone and edit the authored checklist before saving completion.
 - **Consequences**: Retry and Project Overview recovery require passing evidence and a matching PR head. They save a finalization checkpoint before recording completion by stable ID. An unlinked recovered PR stays Delivered pending relinking.
 
+## 2026-12-05 — Give Rust backend responsibilities dedicated modules
+- **Status**: accepted
+- **Context**: Large production files mixed command handlers, run orchestration, provider wire details, and unit tests.
+- **Consequences**: Keep tests beside their implementation and give queue recovery, interviews, worktrees, event publishing, provider protocol details, and PRD Markdown parsing dedicated modules.
+
 ## 2026-12-06 — Start LoopDeck runs from a task
 - **Status**: proposed
 - **Context**: PRD and model verdict dependencies can leave work parked, and phase review adds overhead.

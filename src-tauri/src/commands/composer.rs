@@ -164,7 +164,6 @@ fn walk_root(
         }
 
         let is_dir = file_type.is_dir();
-        // Build the project-relative path (forward slashes for the frontend).
         let rel = entry
             .path()
             .strip_prefix(root)

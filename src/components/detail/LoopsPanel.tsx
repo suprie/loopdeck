@@ -362,7 +362,6 @@ export function LoopsPanel({ projectPath }: LoopsPanelProps) {
       setToggling(stepText);
       try {
         const nowChecked = await api.toggleLoopStep(projectPath, stepText);
-        // Optimistic local update so the check flips immediately.
         setStatus((prev) =>
           prev
             ? {

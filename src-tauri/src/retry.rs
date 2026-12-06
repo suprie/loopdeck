@@ -159,7 +159,6 @@ mod tests {
 
     #[test]
     fn next_backoff_ignores_budget_when_far_from_it() {
-        // Early retries with no elapsed time just return the count-based wait.
         assert_eq!(next_backoff(0, 0), Some(2_000));
         assert_eq!(next_backoff(1, 2_000), Some(4_000));
     }

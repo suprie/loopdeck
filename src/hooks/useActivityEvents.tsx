@@ -69,7 +69,6 @@ export function truncate(text: string, max: number): string {
  * Decisions use "2026-06-22" format — we treat them as midnight UTC.
  */
 export function dateToTs(date: string): string {
-  // If it already has a time component, return as-is.
   if (date.includes("T")) return date;
   // Build local midnight (not UTC midnight) from the Y/M/D parts. `dateGroup`
   // and `fmtTime` both read the resulting Date back out via *local* getters —
@@ -124,7 +123,6 @@ function fmtTokens(n: number): string {
 }
 
 
-/** Extract conversation turns into ActivityEvents. */
 function turnsToEvents(
   turns: ConversationTurn[],
   projectName: string,
@@ -163,7 +161,6 @@ function turnsToEvents(
   });
 }
 
-/** Extract decisions into ActivityEvents. */
 function decisionsToEvents(
   decisions: Decision[],
   projectName: string,
@@ -179,7 +176,6 @@ function decisionsToEvents(
   }));
 }
 
-/** Extract loop history into ActivityEvents. */
 function loopsToEvents(
   loops: Loop[],
   projectName: string,

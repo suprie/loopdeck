@@ -22,6 +22,33 @@ scripts, interpreter directives, and other tool-consumed comments reduce the
 practical savings. Local prototypes and build outputs were outside the tracked
 audit.
 
+## Follow-up pass — 2026-12-05
+
+The tracked starting inventory contained 9,653 unique comment-only lines. The
+pass also reviewed files moved by the Rust refactor that were untracked at the
+time. It removed 242 comment-only lines across 67 files, including 179 tracked
+lines and 63 lines in untracked files.
+
+| Classification | Comment-only lines removed |
+| --- | ---: |
+| Tautology | 224 |
+| Stale | 17 |
+| Decision Record | 1 |
+| Excuse | 0 |
+
+The stale notes described sequential scheduling, a single plan writer, legacy
+ID-less PRDs, and an en-dash parser branch. The existing [atomic state file
+ADR](decisions/atomic-state-file-replacement.md) records the write protocol
+removed from the execution save path. The [operational recovery
+decision](epics/execution-foundations/operational-recovery.md) records current
+run-plan ownership. Compatibility notes and implementation limitations that
+need further judgment remain in the source. This pass filed no issues.
+
+The repository ratchet flagged 1,396 comments before the pass and 1,359 after
+it, largely because it treats comments in moved Rust files as additions. A
+per-file comparison against the working tree at the start of this pass found
+zero added or changed comments.
+
 ## Decision records and tracked follow-ups
 
 - CI coverage, release signing, the smoke test contract, and generated bindings.

@@ -187,7 +187,6 @@ pub fn worktree_remove(repo_path: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Return the paths of all worktrees Git currently knows about for a repo.
 pub fn worktree_list(repo_path: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(worktree_inventory(repo_path)?
         .into_iter()
@@ -656,7 +655,6 @@ pub struct UncommittedStats {
     pub deleted: u32,
 }
 
-/// Check git info and filesystem freshness for a directory.
 pub fn check_git_info(path: &Path) -> GitInfo {
     let has_git = path.join(".git").exists();
 
@@ -837,7 +835,6 @@ pub(crate) fn worktree_diff(path: &Path) -> Result<WorktreeDiff, String> {
     })
 }
 
-/// Check if the working tree has uncommitted changes.
 fn has_uncommitted_changes(repo_path: &Path) -> bool {
     let Some(mut cmd) = git_command(repo_path) else {
         return false;
@@ -1102,7 +1099,6 @@ mod tests {
             .args(["config", "user.name", "LoopDeck Test"])
             .output();
 
-        // Create and commit a file
         let mut file = fs::File::create(dir.join("hello.txt")).unwrap();
         file.write_all(b"hello world").unwrap();
 

@@ -167,7 +167,6 @@ export function base64ToBlob(data: string, mediaType: string): Promise<Blob> {
   return Promise.resolve(new Blob([bytes], { type: mediaType }));
 }
 
-/** Build a displayable `data:` URI for rendering an attachment thumbnail. */
 export function attachmentSrc(attachment: Attachment): string {
   return `data:${attachment.media_type};base64,${attachment.data}`;
 }

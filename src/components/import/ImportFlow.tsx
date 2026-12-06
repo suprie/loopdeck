@@ -99,7 +99,6 @@ export function ImportFlow() {
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-8">
-        {/* ── Hero: single scan-folder card ── */}
         <div className="mx-auto grid w-full max-w-3xl grid-cols-1 gap-4 md:grid-cols-2">
           <ImportCard
             icon={FolderOpen}
@@ -123,7 +122,6 @@ export function ImportFlow() {
           </div>
         </div>
 
-        {/* ── Drag-and-drop dropzone ── */}
         <div className="mx-auto w-full max-w-3xl px-0 pb-6 pt-4">
           <div
             className={cn(
@@ -145,7 +143,6 @@ export function ImportFlow() {
           </div>
         </div>
 
-        {/* ── Discovered repos ── */}
         {discoveredRepos.length > 0 && (
           <div className="mx-auto w-full max-w-3xl space-y-3">
             <h2 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
