@@ -398,8 +398,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
         }
       }
 
-      // An in-flight turn can be working or waiting for input. Both need Stop
-      // after remounting, and both finish through the transcript.
       if (cancelled) return;
       let busy = false;
       try {

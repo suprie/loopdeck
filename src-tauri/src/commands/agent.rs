@@ -1,5 +1,3 @@
-//! IPC commands for starting agent turns, managing conversations, and answering requests.
-
 use super::state::{
     fire_interrupt, interrupt_slot, permission_slot, plan_slot, project_busy, question_slot,
     resolve_root, with_session, AppState,
@@ -664,7 +662,6 @@ pub async fn agent_add_allow_rule(
 /// the friendlier contract for a UI button (the user just sees "stopped").
 /// Returns an error only on state corruption (lock poisoned).
 ///
-/// Stop also cancels a pending question or approval for this turn.
 #[tauri::command]
 pub async fn agent_interrupt(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
     debug!("agent_interrupt called for path: {path}");
@@ -953,7 +950,6 @@ async fn send_streaming_with_retry(
 // Reconciling the orphan to a persisted `interrupted` marker keeps the
 // transcript truthful instead of leaving a hanging unanswered prompt.
 
-/// Record the outcome of an unfinished turn while its project lock is held.
 pub(crate) fn mark_turn_terminal(path: &Path, error: &AppError) {
     let turn = ConversationTurn::terminal_error(error);
     match conversation::append_terminal_if_orphan(path, &turn) {
@@ -970,8 +966,6 @@ pub(crate) fn mark_turn_terminal(path: &Path, error: &AppError) {
     }
 }
 
-/// Record the user turn before sending it so a crash still preserves their input.
-/// Transcript write failures are logged and the live result still reaches the UI.
 async fn send_and_record(
     state: &AppState,
     path: &Path,

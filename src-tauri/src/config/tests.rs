@@ -44,14 +44,11 @@ fn blank_charter_is_empty_and_renders_only_the_header() {
 
 #[test]
 fn charterless_agent_config_round_trips_yaml_unchanged() {
-    // Migration (ADR-3): a config written before charters exist must
-    // deserialize byte-for-byte into the new model with no charter.
     let yaml =
         "agents:\n  - id: 00000000-0000-4000-8000-000000000001\n    name: Default\n    model: m1\n";
     let parsed: GlobalConfig = serde_yaml::from_str(yaml).expect("legacy config parses");
     let agent = parsed.agents.first().expect("one agent");
     assert!(agent.config.charter.is_none());
-    // And saving it back does not grow a charter key.
     let resaved = serde_yaml::to_string(&parsed).expect("resave");
     assert!(!reserialized_charter_key(&resaved));
 }
@@ -64,9 +61,6 @@ fn reserialized_charter_key(yaml: &str) -> bool {
 fn charter_survives_roster_round_trip() {
     let mut agent = super::NamedAgentConfig::new("QA".into(), super::AgentConfig::default())
         .expect("valid agent");
-    // The persisted home of the charter is the flattened
-    // `NamedAgentConfig::charter` (Phase 1's YAML shape); the
-    // `AgentConfig::charter` carrier is serde-skipped.
     agent.charter = qa_charter();
     let mut config = GlobalConfig::default();
     config.agents.push(agent);
@@ -147,7 +141,6 @@ fn test_add_and_remove_project() {
     config.add_project(entry).unwrap();
     assert_eq!(config.projects.len(), 1);
 
-    // Duplicate should error
     let dup = ProjectEntry {
         path: PathBuf::from("/tmp/foo"),
         name: "Foo2".into(),
@@ -173,7 +166,6 @@ fn test_serialize_deserialize_tempfile() {
     let dir = std::env::temp_dir().join("loopdeck-test-config");
     let _ = std::fs::remove_dir_all(&dir);
 
-    // We override the config path for this test by saving/loading manually
     let config_path = dir.join("config.yaml");
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -261,10 +253,8 @@ fn test_status_falls_back_to_last_modified() {
 
 #[test]
 fn test_status_prefers_last_commit_over_modified() {
-    // last_commit = 3 days (Active), last_modified = 20 days (Warning)
     let mut entry = make_entry(Some(rfc3339_days_ago(3)), Some(rfc3339_days_ago(20)));
     update_project_status(&mut entry);
-    // Should use last_commit (3 days → Active), not last_modified
     assert_eq!(entry.status, ProjectStatus::Active);
 }
 
@@ -335,7 +325,7 @@ fn test_config_empty_is_default() {
     let config: GlobalConfig = serde_yaml::from_str("").unwrap();
     assert!(config.agent.is_none());
     assert!(config.projects.is_empty());
-    assert_eq!(config.settings.scan_depth, 5); // default
+    assert_eq!(config.settings.scan_depth, 5);
 }
 
 #[test]
@@ -391,7 +381,6 @@ fn agent_config_persists_codex_harness() {
 
 #[test]
 fn test_agent_config_serialize_skips_none() {
-    // Only set model — other fields should be absent from YAML output
     let agent = AgentConfig {
         harness: AgentHarness::Claude,
         auth_token: None,
@@ -411,11 +400,9 @@ fn test_agent_config_serialize_skips_none() {
 
     let yaml = serde_yaml::to_string(&config).unwrap();
 
-    // These keys should NOT appear in the output
     assert!(!yaml.contains("auth_token"));
     assert!(!yaml.contains("base_url"));
     assert!(!yaml.contains("effort"));
-    // Model SHOULD appear
     assert!(yaml.contains("model"));
     assert!(yaml.contains("claude-haiku-4-5"));
 }
@@ -432,12 +419,9 @@ fn test_agent_config_debug_redacts_auth_token() {
 
     let debug_str = format!("{:?}", agent);
 
-    // Must NOT leak the real token
     assert!(!debug_str.contains("sk-super-secret"));
-    // Must show that a token IS set (redacted)
     assert!(debug_str.contains("***REDACTED***"));
 
-    // Without a token
     let agent_no_token = AgentConfig {
         auth_token: None,
         base_url: None,
@@ -451,9 +435,6 @@ fn test_agent_config_debug_redacts_auth_token() {
 
 #[test]
 fn test_has_auth_token_not_persisted_to_yaml() {
-    // The presence flag must never reach config.yaml. With `skip_serializing_if
-    // = "is_false"` it is omitted when false — and every save path leaves it
-    // false. Verify a saved config carries no `has_auth_token` key.
     let agent = AgentConfig {
         harness: AgentHarness::Claude,
         auth_token: None,
@@ -476,8 +457,6 @@ fn test_has_auth_token_not_persisted_to_yaml() {
 
 #[test]
 fn test_has_auth_token_round_trips_on_wire_but_not_from_yaml() {
-    // On the IPC wire (serde_json) the flag CAN be true so the frontend
-    // learns a token is stored. It deserializes back faithfully here.
     let agent = AgentConfig {
         harness: AgentHarness::Claude,
         auth_token: None,
@@ -492,8 +471,6 @@ fn test_has_auth_token_round_trips_on_wire_but_not_from_yaml() {
     let back: AgentConfig = serde_json::from_str(&json).unwrap();
     assert!(back.has_auth_token);
 
-    // But a YAML config file that never wrote the flag deserializes to
-    // the default (false) — old configs keep working.
     let yaml = r#"
 agent:
   model: claude-sonnet-4-5
@@ -501,14 +478,6 @@ agent:
     let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
     assert!(!cfg.agent.unwrap().has_auth_token);
 }
-
-// ── Legacy singleton → roster migration (offline paths) ──────────────
-//
-// The "token present" branch writes to the real secrets file
-// (`<config_dir>/agent_token`), so it is not exercised here. The
-// underlying store/load round-trip is covered hermetically by
-// `secrets::tests::file_backend_roundtrip`. These tests exercise only the
-// early-return paths that never touch the secrets file.
 
 #[test]
 fn migrate_legacy_agent_noop_when_no_agent_block() {
@@ -642,9 +611,6 @@ fn deleting_default_selects_remaining_agent() {
 
 #[test]
 fn legacy_roster_without_charter_keys_loads_with_empty_charter() {
-    // A config.yaml written before charters existed must load unchanged:
-    // the missing keys default to an empty charter (plain connection
-    // profile, ADR-3) instead of erroring.
     let yaml = "\
 default_agent_id: 00000000-0000-4000-8000-000000000001
 agents:
@@ -713,7 +679,6 @@ fn update_agent_charter_replaces_clears_and_survives_connection_edits() {
         .update_agent_charter(&created.id, charter.clone())
         .unwrap();
 
-    // Connection-only edits must not wipe the charter.
     config
         .update_agent_config(
             &created.id,
@@ -729,7 +694,6 @@ fn update_agent_charter_replaces_clears_and_survives_connection_edits() {
         charter
     );
 
-    // An all-empty normalized charter clears the role identity.
     config
         .update_agent_charter(&created.id, RoleCharter::default().normalized())
         .unwrap();
@@ -738,7 +702,6 @@ fn update_agent_charter_replaces_clears_and_survives_connection_edits() {
         RoleCharter::default()
     );
 
-    // Unknown and malformed ids are rejected like the other roster mutations.
     assert!(config
         .update_agent_charter("00000000-0000-4000-8000-00000000dead", charter.clone())
         .is_err());
@@ -747,8 +710,6 @@ fn update_agent_charter_replaces_clears_and_survives_connection_edits() {
 
 #[test]
 fn test_run_state_idle_not_serialized() {
-    // Idle run_state should be skipped in YAML so ephemeral state never
-    // pollutes the persisted config.
     let entry = ProjectEntry {
         path: PathBuf::from("/tmp/x"),
         name: "X".into(),
@@ -772,11 +733,6 @@ fn test_run_state_working_serializes_lowercase() {
 
 #[test]
 fn test_next_steps_zero_is_still_serialized() {
-    // Unlike `run_state`/`autonomous`, `next_steps_total`/`next_steps_done`
-    // must always be present on the wire — including `0` — because the
-    // frontend interpolates `next_steps_done` directly (e.g. "0 of 3 steps
-    // complete"). Omitting it when zero previously produced "undefined of
-    // 3 steps complete" for a waiting project with no steps checked yet.
     let entry = ProjectEntry {
         path: PathBuf::from("/tmp/x"),
         name: "X".into(),
@@ -789,7 +745,6 @@ fn test_next_steps_zero_is_still_serialized() {
 
 #[test]
 fn test_uncommitted_stats_default_round_trip() {
-    // Old configs without `uncommitted` / `run_state` should still parse.
     let yaml = r#"
 path: /tmp/legacy
 name: Legacy
@@ -803,8 +758,6 @@ created_at: "2025-01-01T00:00:00Z"
     assert_eq!(entry.run_state, RunState::Idle);
 }
 
-/// Unique test dir keyed by name + PID + nanos so parallel tests can't
-/// race on shared parents.
 fn phase2_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "loopdeck-config-{name}-{}-{}",
@@ -830,17 +783,10 @@ fn load_returns_default_when_primary_missing() {
 
 #[test]
 fn load_recovers_from_backup_when_primary_malformed() {
-    // PRD FR2: a malformed primary MUST NOT be silently overwritten. The
-    // backup is loaded instead, and the malformed primary is preserved
-    // on disk for manual inspection.
     let dir = phase2_dir("recover_from_bak");
     let primary = dir.join("config.yaml");
     let backup = dir.join("config.yaml.bak");
 
-    // Seed a valid backup carrying an identifiable model value, then a
-    // genuinely malformed primary (an unclosed flow sequence —
-    // `:::not yaml:::` parses as an empty document under serde_yaml's
-    // lenient scalar rules, so use something it actually rejects).
     std::fs::write(&backup, "agent:\n  model: backup-model\n").unwrap();
     std::fs::write(&primary, "agent: [unclosed").unwrap();
 
@@ -851,8 +797,6 @@ fn load_recovers_from_backup_when_primary_malformed() {
         "should recover the backup's contents"
     );
 
-    // The malformed primary must still be on disk, unchanged — not
-    // overwritten by the recovery.
     assert_eq!(
         std::fs::read_to_string(&primary).unwrap(),
         "agent: [unclosed",
@@ -864,8 +808,6 @@ fn load_recovers_from_backup_when_primary_malformed() {
 
 #[test]
 fn load_errors_when_both_primary_and_backup_malformed() {
-    // If neither primary nor backup parses, surface an error rather than
-    // silently defaulting. lib.rs startup turns this into a visible exit.
     let dir = phase2_dir("both_bad");
     let primary = dir.join("config.yaml");
     let backup = dir.join("config.yaml.bak");
@@ -879,7 +821,6 @@ fn load_errors_when_both_primary_and_backup_malformed() {
         "should error when neither primary nor backup parses"
     );
 
-    // Both files must still be on disk, unchanged.
     assert_eq!(
         std::fs::read_to_string(&primary).unwrap(),
         "agent: [unclosed"
@@ -891,17 +832,13 @@ fn load_errors_when_both_primary_and_backup_malformed() {
 
 #[test]
 fn save_creates_backup_before_overwriting() {
-    // Every save must preserve the previous primary as .bak, so a future
-    // malformed primary can be recovered.
     let dir = phase2_dir("save_makes_bak");
     let primary = dir.join("config.yaml");
     let backup = dir.join("config.yaml.bak");
 
-    // Initial state: a primary with an identifiable model, no backup.
     std::fs::write(&primary, "agent:\n  model: old-model\n").unwrap();
 
     let mut config = GlobalConfig::load_from_path(&primary).unwrap();
-    // Mutate + save.
     config.agent = Some(AgentConfig {
         harness: AgentHarness::Claude,
         base_url: None,
@@ -920,7 +857,6 @@ fn save_creates_backup_before_overwriting() {
         "backup should hold the pre-save primary, got: {backup_contents}"
     );
 
-    // The primary should hold the NEW contents.
     let primary_contents = std::fs::read_to_string(&primary).unwrap();
     assert!(
         primary_contents.contains("new-model"),
@@ -932,10 +868,6 @@ fn save_creates_backup_before_overwriting() {
 
 #[test]
 fn save_is_atomic_no_truncated_primary_on_temp_left_behind() {
-    // If a prior crashed write left a stale temp in the target's dir, a
-    // subsequent save must still produce a complete primary. (Reassoc
-    // check: the temp-suffix includes the PID, so a stale temp from a
-    // different PID never conflicts.)
     let dir = phase2_dir("stale_temp");
     let primary = dir.join("config.yaml");
     let stale_temp = dir.join("config.yaml.999999.tmp");
@@ -946,9 +878,6 @@ fn save_is_atomic_no_truncated_primary_on_temp_left_behind() {
     let config = GlobalConfig::default();
     config.save_to_path(&primary).unwrap();
 
-    // Primary must be valid YAML (the save succeeded atomically) — and
-    // the stale temp from the other PID must be untouched (not renamed
-    // over by mistake).
     GlobalConfig::load_from_path(&primary)
         .unwrap_or_else(|e| panic!("primary should parse after save despite stale temp: {e}"));
     assert_eq!(

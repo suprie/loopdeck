@@ -1,5 +1,3 @@
-//! IPC entry points for creating, starting, cancelling, and reporting on queued runs.
-
 use super::state::{fire_interrupt, resolve_root, AppState};
 use crate::error::AppError;
 use crate::run_executor::RunHandle;
@@ -396,8 +394,6 @@ pub async fn queue_run(
     Ok(())
 }
 
-/// Request cancellation and signal the active phase sessions.
-/// Returns an error when the project has no active run.
 #[tauri::command]
 pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;

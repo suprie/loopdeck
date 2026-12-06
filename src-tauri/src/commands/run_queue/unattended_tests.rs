@@ -436,8 +436,6 @@ fn handoff_injections_preserve_the_publishers_snapshot_for_attribution() {
     assert!(rendered.contains("R1 do the thing"));
     assert!(rendered.contains("Handoff citations"));
 
-    // The shared store may change while a consumer turn is running.
-    // Attribution must use the exact snapshot injected into that turn.
     std::fs::remove_file(dir.join(handoff::store_relative_path("phase-a-plan"))).unwrap();
     plan.phases[1].assigned_agent_name = Some("reviewer".into());
     record_handoff_citations(&dir, &plan, &locs, &injections, "No citations.");
@@ -500,7 +498,6 @@ fn apply_handoff_topics_rejects_a_non_kebab_slug_or_unknown_phase() {
         apply_handoff_topics(&mut plan, &ids, vec![topic("phase-a", "Phase A Notes")],).is_err()
     );
     assert!(apply_handoff_topics(&mut plan, &ids, vec![topic("not-in-plan", "topic")],).is_err());
-    // A rejected topic leaves the plan untouched.
     assert!(plan
         .phases
         .iter()
@@ -707,13 +704,6 @@ async fn stuck_bootstrap_child_is_killed_by_timeout() {
     child.wait().await.expect("reap stuck fixture");
 }
 
-/// The epic's top risk (`docs/postmortem-runaway-token-usage.md`): a
-/// phase turn that never finishes must not burn the night unnoticed. This
-/// races `race_with_watchdog` — the exact mechanism `execute_run` uses to
-/// decide "kill this phase" — against a deliberately stuck fixture future
-/// standing in for a wedged `claude_session` turn (no mockable seam for a
-/// real one exists in this codebase; see `run_executor.rs`'s test module
-/// docs for the same limitation on `execute_run` itself).
 #[tokio::test]
 async fn stuck_phase_turn_is_caught_by_the_watchdog() {
     let stuck = async {
@@ -724,8 +714,6 @@ async fn stuck_phase_turn_is_caught_by_the_watchdog() {
     assert!(matches!(outcome, WatchdogOutcome::TimedOut));
 }
 
-/// The non-stuck path: a turn that finishes well inside its budget is
-/// reported as `Completed` with its own result, not mistaken for a stall.
 #[tokio::test]
 async fn fast_phase_turn_completes_before_the_watchdog_fires() {
     let fast = async { Ok::<u32, AppError>(42) };
@@ -736,10 +724,6 @@ async fn fast_phase_turn_completes_before_the_watchdog_fires() {
     }
 }
 
-/// A turn-level error (not a stall) still surfaces through `Completed`,
-/// not `TimedOut` — the watchdog and turn-failure paths must stay
-/// distinguishable so `execute_run` reports the right phase status
-/// (`Failed` vs `Killed`).
 #[tokio::test]
 async fn turn_error_within_budget_is_not_mistaken_for_a_timeout() {
     let erroring = async { Err::<u32, AppError>(AppError::RunPlan("boom".into())) };
@@ -788,9 +772,6 @@ fn init_test_repo(dir: &Path) {
     }
 }
 
-/// A fresh temp git repo (with one commit) for worktree lifecycle tests.
-/// Distinct from `plan()` above, which targets a fake `/repo` path — these
-/// tests spawn real `git worktree` commands, so they need a real repo.
 fn temp_git_repo(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "loopdeck-runqueue-worktree-{name}-{}-{}",
@@ -804,9 +785,6 @@ fn temp_git_repo(name: &str) -> PathBuf {
 
 fn plan_with_phases(project: &Path, phases: Vec<runplan::RunPhase>) -> RunPlan {
     let mut p = plan();
-    // `run_worktree_path` derives the destination from the branch name,
-    // whose unique run-id suffix keeps lifecycle tests isolated even when
-    // they share a parent directory.
     p.id = format!("run-{}", uuid::Uuid::new_v4());
     p.project = project.to_path_buf();
     p.phases = phases;
@@ -928,9 +906,6 @@ fn failed_phase(id: &str) -> runplan::RunPhase {
     }
 }
 
-/// Create: `ensure_phase_worktree` on a fresh plan creates a real linked
-/// worktree, cuts it from the default branch, and returns the identity the
-/// caller persists on the phase.
 #[test]
 fn ensure_phase_worktree_creates_a_phase_scoped_worktree() {
     let dir = temp_git_repo("create");
@@ -947,10 +922,6 @@ fn ensure_phase_worktree_creates_a_phase_scoped_worktree() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Clean handoff (`prd-verified-delivery-reconciliation` Phase 4): a new
-/// phase branch is cut from the default branch, not from whatever the main
-/// worktree has checked out. A fix committed to a stray branch must not
-/// ride into the next phase's base.
 #[test]
 fn ensure_phase_worktree_bases_new_branch_on_default_branch_not_head() {
     let dir = temp_git_repo("base");
@@ -964,7 +935,6 @@ fn ensure_phase_worktree_bases_new_branch_on_default_branch_not_head() {
     };
     run_git(&["branch", "-m", "main"]);
     let main_tip = String::from_utf8(run_git(&["rev-parse", "main"]).stdout).unwrap();
-    // Stray branch with a commit the main worktree now sits on.
     run_git(&["checkout", "-q", "-b", "stray-fix"]);
     std::fs::write(dir.join("stray.txt"), "not for the next run\n").unwrap();
     run_git(&["add", "."]);
@@ -997,8 +967,6 @@ fn ensure_phase_worktree_bases_new_branch_on_default_branch_not_head() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Clean handoff record persists at delivery and reloads with the
-/// delivered branch, PR URL, retained worktree, and next base.
 #[test]
 fn record_handoff_persists_a_loadable_handoff_record() {
     let dir = temp_git_repo("handoff");
@@ -1025,9 +993,6 @@ fn record_handoff_persists_a_loadable_handoff_record() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Resume: calling `ensure_phase_worktree` again for a phase whose
-/// recorded worktree still exists is idempotent — no second worktree or
-/// branch.
 #[test]
 fn ensure_phase_worktree_resumes_without_duplicating() {
     let dir = temp_git_repo("resume");
@@ -1073,10 +1038,6 @@ fn ensure_phase_worktree_resumes_without_duplicating() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Resume-from-branch (`prd-verified-delivery-reconciliation` Phase 2):
-/// a recorded worktree removed from Git's inventory while its branch
-/// survived is recreated at the same path from that branch — no second
-/// branch, no hard stop.
 #[test]
 fn ensure_phase_worktree_recreates_from_surviving_branch() {
     let dir = temp_git_repo("recreate");
@@ -1124,9 +1085,6 @@ fn phase_retry_parks_if_the_previous_checkout_is_missing() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Every phase worktree lives under `.loopdeck/runs/`, and the ignore
-/// rule keeping managed worktrees out of the main checkout's untracked
-/// view is appended exactly once.
 #[test]
 fn ensure_phase_worktree_ignores_managed_runs_dir_once() {
     let dir = temp_git_repo("ignore");
@@ -1134,8 +1092,6 @@ fn ensure_phase_worktree_ignores_managed_runs_dir_once() {
 
     let (worktree, _, _) = ensure_phase_worktree(&dir, &plan, 0).expect("create worktree");
 
-    // Git canonicalizes the worktree path (`/var` → `/private/var` on
-    // macOS); compare against the canonical repo dir.
     let canonical_dir = std::fs::canonicalize(&dir).unwrap();
     assert!(worktree.starts_with(canonical_dir.join(".loopdeck").join("runs")));
     let gitignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
@@ -1152,9 +1108,6 @@ fn ensure_phase_worktree_ignores_managed_runs_dir_once() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Parallel scheduling: two phases get two disjoint worktrees on two
-/// branches cut from the same default tip. This is the cleanup-race
-/// guard: removing one phase's worktree must never touch its sibling.
 #[test]
 fn phase_worktrees_are_disjoint_and_cleanup_is_isolated() {
     let dir = temp_git_repo("parallel");
@@ -1168,8 +1121,6 @@ fn phase_worktrees_are_disjoint_and_cleanup_is_isolated() {
 
     assert_ne!(first, second);
     assert_ne!(first_branch, second_branch);
-    // Git canonicalizes the worktree path (`/var` → `/private/var` on
-    // macOS), so compare against the canonical repo root.
     let canonical_dir = std::fs::canonicalize(&dir).unwrap();
     assert!(first.starts_with(canonical_dir.join(".loopdeck")));
     assert!(second.starts_with(canonical_dir.join(".loopdeck")));
@@ -1182,10 +1133,6 @@ fn phase_worktrees_are_disjoint_and_cleanup_is_isolated() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Retain-on-delivery (`clean-handoff`, superseding the old prune-on-
-/// success): every phase delivered → each phase worktree stays on disk
-/// under `.loopdeck/runs/`, flagged kept, with its recorded path/branch
-/// intact so the branch + PR stay reviewable.
 #[test]
 fn finalize_worktree_retains_every_delivered_phase_worktree() {
     let dir = temp_git_repo("retain");
@@ -1206,8 +1153,6 @@ fn finalize_worktree_retains_every_delivered_phase_worktree() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Keep-on-failure: any phase not delivered → the same retention, so a
-/// failed run stays inspectable.
 #[test]
 fn finalize_worktree_keeps_on_any_non_completed_phase() {
     let dir = temp_git_repo("keep-failed");
@@ -1227,13 +1172,6 @@ fn finalize_worktree_keeps_on_any_non_completed_phase() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// `terminate_session` is the side effect a caught stall relies on to
-/// actually free the stuck process (its removal drops the last `Arc`,
-/// which invokes the harness's graceful-EOF-then-SIGKILL `Drop`). Without
-/// a mockable `claude_session`, this only proves the map-eviction half —
-/// removing an absent entry is a safe no-op, which is what every timeout
-/// on a project with no cached session (the common unattended-run case:
-/// each phase spawns fresh) actually exercises.
 #[test]
 fn terminate_session_on_an_absent_entry_is_a_safe_no_op() {
     let state = empty_app_state();

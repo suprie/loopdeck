@@ -49,6 +49,10 @@ it, largely because it treats comments in moved Rust files as additions. A
 per-file comparison against the working tree at the start of this pass found
 zero added or changed comments.
 
+## PR #128 — Apply the ratchet to the module split
+
+The unchanged per-file ratchet rejected 1,339 comment occurrences in 34 files. Of those, 1,283 matched comment text in files from the target revision. The cleanup removed 1,343 comment-only lines. A syntax-token comparison confirmed that the source edits only removed comments and whitespace. The [module boundaries ADR](decisions/agent-session-and-queue-boundaries.md) records the invariants that span the extracted modules.
+
 ## Decision records and tracked follow-ups
 
 - CI coverage, release signing, the smoke test contract, and generated bindings.

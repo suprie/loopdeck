@@ -13,9 +13,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// `gh` is stubbed by prepending a script dir to `PATH`; the script's
-/// behavior is selected by process env vars. Both are process-global, so
-/// every stub-using test holds this lock for its duration.
 static GH_LOCK: Mutex<()> = Mutex::new(());
 
 const LOOP_ID: &str = "test-epic/loop-1";
@@ -37,8 +34,6 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-/// A repo with a `main` branch, a PRD checklist loop, a bare `origin`
-/// with `main` pushed, and a run worktree on `BRANCH` holding one commit.
 struct Fixture {
     root: PathBuf,
     origin: PathBuf,
@@ -60,8 +55,6 @@ fn fixture(name: &str) -> Fixture {
     git(&root, &["config", "user.email", "test@loopdeck.dev"]);
     git(&root, &["config", "user.name", "LoopDeck Test"]);
     std::fs::write(root.join("README.md"), "# test\n").unwrap();
-    // The PRD checklist item the delivery bookkeeping must check. The
-    // epic needs a README (parse_epics skips a directory without one).
     std::fs::create_dir_all(root.join("docs/epics/test-epic")).unwrap();
     std::fs::write(
         root.join("docs/epics/test-epic/README.md"),
@@ -120,9 +113,6 @@ fn fixture(name: &str) -> Fixture {
 }
 
 impl Fixture {
-    /// Persist the failed-delivery state exactly as the executor leaves
-    /// it: plan phase `Parked`, execution loop abandoned, retry record on
-    /// disk.
     fn record_failure(&self, stage: DeliveryStage, pushed: bool) -> DeliveryRetryRecord {
         if pushed {
             git(&self.worktree, &["push", "-u", "origin", BRANCH]);
@@ -154,8 +144,6 @@ impl Fixture {
             .unwrap()
             .abandon_current("no draft PR URL", Utc::now(), false)
             .unwrap();
-        // Save against the pre-transition revision, exactly as the
-        // executor does (load → transition → save with loaded revision).
         let prior_revision = execution::ExecutionState::default().revision;
         execution::save(&self.root, &state, prior_revision).unwrap();
 
@@ -197,7 +185,6 @@ impl Fixture {
     }
 }
 
-/// Write the stub `gh` script and return its directory.
 fn stub_gh_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loopdeck-gh-stub-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -235,8 +222,6 @@ fn stub_gh_dir() -> PathBuf {
     dir
 }
 
-/// Run `body` with the stub `gh` first on `PATH`. Serialized by GH_LOCK —
-/// env and PATH are process-global.
 fn with_stub_gh(body: impl FnOnce() + std::panic::UnwindSafe) {
     let _guard = GH_LOCK.lock().unwrap();
     let stub_dir = stub_gh_dir();
@@ -259,8 +244,6 @@ fn with_stub_gh(body: impl FnOnce() + std::panic::UnwindSafe) {
         None => std::env::remove_var("GH_STUB_CREATE_URL"),
     }
     std::fs::remove_dir_all(&stub_dir).ok();
-    // Drop the lock *before* resuming the panic so one failing test does
-    // not poison the lock for the others.
     drop(_guard);
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
@@ -271,14 +254,11 @@ fn with_stub_gh(body: impl FnOnce() + std::panic::UnwindSafe) {
 fn detect_stage_reads_the_three_delivery_stages() {
     let f = fixture("stages");
 
-    // Committed: clean tree, nothing on a remote.
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::Committed);
 
-    // Pushed: same commit now on a remote-tracking ref.
     git(&f.worktree, &["push", "-u", "origin", BRANCH]);
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::Pushed);
 
-    // Nothing mutated: uncommitted work in the tree wins over everything.
     std::fs::write(f.worktree.join("notes.md"), "uncommitted\n").unwrap();
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::NothingMutated);
 
@@ -387,8 +367,6 @@ fn retry_adopts_an_existing_pr_and_completes_the_bookkeeping() {
             Some("https://github.com/o/r/pull/7")
         );
 
-        // Idempotent end state: the record is gone, so a second click has
-        // nothing to retry.
         assert!(load_all(&f.root).unwrap().is_empty());
         assert!(matches!(
             run_retry(&f.root, None),
@@ -636,7 +614,6 @@ fn retry_creates_the_draft_pr_when_none_exists() {
     with_stub_gh(|| {
         let f = fixture("create");
         f.record_failure(DeliveryStage::Pushed, true);
-        // `pr list` empty; `pr create` succeeds and prints the URL.
         std::env::set_var("GH_STUB_CREATE_URL", "https://github.com/o/r/pull/9");
 
         let outcome = run_retry(&f.root, None).unwrap();
@@ -670,7 +647,6 @@ fn retry_pushes_a_committed_branch_then_completes() {
             }
         );
 
-        // The branch really landed on the bare remote.
         let output = std::process::Command::new("git")
             .args(["--git-dir"])
             .arg(&f.origin)
@@ -692,8 +668,6 @@ fn retry_keeps_the_record_when_pr_creation_fails() {
     with_stub_gh(|| {
         let f = fixture("gh-fails");
         f.record_failure(DeliveryStage::Pushed, true);
-        // No GH_STUB_LIST / GH_STUB_CREATE_URL: list → empty, create →
-        // non-zero exit.
 
         let outcome = run_retry(&f.root, None).unwrap();
         let RetryOutcome::StillBlocked { stage, reason } = outcome else {
@@ -702,8 +676,6 @@ fn retry_keeps_the_record_when_pr_creation_fails() {
         assert_eq!(stage, DeliveryStage::Pushed);
         assert!(reason.contains("PR creation failed"));
 
-        // Nothing was completed and the record stays recoverable, now
-        // describing the live (pushed) stage.
         assert_eq!(f.prd_checked(), Some(false));
         assert_eq!(f.phase_status(), RunPhaseStatus::Parked);
         let record = load_all(&f.root).unwrap().pop().expect("record retained");
@@ -718,7 +690,6 @@ fn retry_keeps_the_record_when_push_fails() {
     with_stub_gh(|| {
         let f = fixture("push-fails");
         f.record_failure(DeliveryStage::Committed, false);
-        // Break the remote: push must fail without mutating anything.
         std::fs::remove_dir_all(&f.origin).unwrap();
 
         let outcome = run_retry(&f.root, None).unwrap();
@@ -751,7 +722,6 @@ fn retry_requeues_phases_when_nothing_was_mutated() {
     );
     assert_eq!(f.phase_status(), RunPhaseStatus::Queued);
     assert!(load_all(&f.root).unwrap().is_empty(), "record consumed");
-    // The worktree is untouched — still dirty, nothing lost.
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::NothingMutated);
 
     std::fs::remove_dir_all(f.root.parent().unwrap()).ok();
@@ -759,9 +729,6 @@ fn retry_requeues_phases_when_nothing_was_mutated() {
 
 #[test]
 fn a_failing_rubric_report_blocks_the_delivery_gates() {
-    // The exact shape of a `loopdeck-prd-verifier` final report whose
-    // rubric did not pass, fed through the same extract → gate pipeline
-    // the executor runs on a turn's final response.
     let report = "## PRD Verification — prd-test\n\n\
                   **Verdict:** BLOCK\n\n\
                   | # | Criterion | Status | Evidence |\n\
@@ -776,7 +743,6 @@ fn a_failing_rubric_report_blocks_the_delivery_gates() {
 #[test]
 fn a_pushed_fix_on_a_different_branch_does_not_read_as_pushed() {
     let f = fixture("cross-branch");
-    // Push main (a "fix" landed elsewhere); the run branch stays local.
     git(&f.root, &["push", "origin", "main:other-fix"]);
 
     assert_eq!(

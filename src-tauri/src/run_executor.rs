@@ -1,6 +1,3 @@
-//! Build run plans, interpret phase verdicts, and reconcile phases after startup.
-//! See `commands::run_queue::executor` for the background scheduler and provider turns.
-
 use crate::error::AppError;
 use crate::runplan;
 use crate::runplan::{

@@ -153,8 +153,6 @@ pub struct ConversationTurn {
     /// Whether the assistant turn was an error. Always `false` for user turns.
     #[serde(default)]
     pub is_error: bool,
-    /// Why the turn ended without a reply, when known.
-    /// Legacy transcripts can contain the former process-exit and timeout labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_kind: Option<String>,
     /// Token usage + cost from the assistant turn's `result` event.
@@ -415,7 +413,6 @@ pub fn load_conversation_by_id(repo_path: &Path, id: &str) -> Vec<ConversationTu
     parse_turns(&content)
 }
 
-/// Parse the transcript, keeping turns through the last assistant reply.
 fn parse_turns(content: &str) -> Vec<ConversationTurn> {
     let mut turns = Vec::new();
     for line in content
@@ -428,7 +425,6 @@ fn parse_turns(content: &str) -> Vec<ConversationTurn> {
                 if turn.interrupt_kind.as_deref() == Some("process_exited")
                     && turn.text.starts_with("⏹ Interrupted — this turn did not complete. The agent process exited before responding")
                 {
-                    // Older versions used this message for Stop and errors alike.
                     let interrupted = ConversationTurn::interrupted();
                     turn.text = interrupted.text;
                     turn.interrupt_kind = interrupted.interrupt_kind;
@@ -608,7 +604,6 @@ pub fn archive_conversation(repo_path: &Path) -> Result<(), std::io::Error> {
 // is persisted (PRD FR5 — "persist a separate run record only if
 // transcript-based recovery proves insufficient"; it does not).
 
-/// Recover an unfinished turn on startup, when its cause is unknown.
 pub fn reconcile_interrupted(repo_path: &Path) -> Result<bool, std::io::Error> {
     append_terminal_if_orphan(repo_path, &ConversationTurn::interrupted())
 }

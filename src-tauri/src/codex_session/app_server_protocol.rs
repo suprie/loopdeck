@@ -1,5 +1,3 @@
-//! Build app-server requests and decode provider payloads shared with the event normalizer.
-
 use crate::agents::{AskUserQuestionOption, AskUserQuestionSpec};
 use crate::conversation::Attachment;
 use crate::error::AppError;
@@ -8,14 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Codex only exposes `request_user_input` in Default mode when this feature
-/// is enabled. LoopDeck owns the question UI, so enable it in the app-server
-/// rather than requiring users to edit their Codex config manually.
 const DEFAULT_MODE_REQUEST_USER_INPUT_FEATURE: &str = "default_mode_request_user_input";
-/// Codex app-server has no system-prompt override, so give the model a small
-/// interaction contract in the first task prompt. Without this, it may ask a
-/// blocking question as ordinary prose, which cannot be rendered as a
-/// LoopDeck question card.
 pub(super) const CODEX_INTERACTION_GUIDANCE: &str = "When you need an answer or decision from the user before you can continue, use the request_user_input tool. Do not ask a blocking question only in ordinary prose.";
 pub(crate) fn codex_questions(params: &Value) -> Vec<AskUserQuestionSpec> {
     params
@@ -64,7 +55,6 @@ pub(super) fn first_turn_prompt(charter: Option<String>, task: &str) -> String {
     }
 }
 
-/// Completion of a collaboration *call*, not completion of the child task.
 pub(crate) fn collab_tool_completion(item: &Value) -> Option<(String, Value)> {
     if item.get("type").and_then(Value::as_str) != Some("collabAgentToolCall") {
         return None;
@@ -127,11 +117,6 @@ pub(crate) fn tool_from_item(item: &Value) -> Option<(String, Value)> {
     }
 }
 
-/// Build the app-server capability contract advertised by Selasar.
-///
-/// The app-server's collaboration-mode and model discovery methods are gated
-/// behind this capability. Code Mode is safe to advertise here because its
-/// separate host is supervised and passed to the app-server at spawn time.
 pub(super) fn initialize_params() -> Value {
     json!({
         "clientInfo": {
@@ -143,10 +128,6 @@ pub(super) fn initialize_params() -> Value {
     })
 }
 
-/// Build the Codex app-server arguments owned by LoopDeck.
-///
-/// The feature is enabled on the app-server process itself so Default-mode
-/// turns can use Codex's native `request_user_input` tool.
 pub(super) fn app_server_args(code_mode_host_url: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "app-server".into(),
@@ -165,13 +146,11 @@ pub(super) fn app_server_args(code_mode_host_url: Option<&str>) -> Vec<String> {
     args
 }
 
-/// The sandbox requested for a Codex turn. Both modes use on-request approvals.
 pub(super) enum TurnSandbox {
     ReadOnly,
     WorkspaceWrite,
 }
 
-/// Inputs for a `turn/start` request.
 pub(super) struct TurnStart<'request> {
     pub(super) thread_id: &'request str,
     pub(super) text: &'request str,
@@ -294,11 +273,6 @@ fn preferred_codex_model(response: &Value) -> Option<&Value> {
         .or_else(|| models.first())
 }
 
-/// Resolve the approval card's tool and context.
-///
-/// App-server documents `item/started` before its approval request, so the
-/// item map is authoritative. The request-only fallback keeps all context the
-/// approval payload itself exposes if a future server violates that ordering.
 pub(crate) fn approval_tool_context(
     method: &str,
     params: &Value,
@@ -333,12 +307,6 @@ pub(crate) fn approval_tool_context(
     }
 }
 
-/// Return an immediate policy decision, or `None` when the user must decide.
-///
-/// The destructive floor is evaluated before autonomous mode so autonomy can
-/// never bypass Selasar's hard-deny rules. A role rule that explicitly covers
-/// the request grants the same immediate allow (`decide` has already run the
-/// floor by this point).
 pub(super) fn automatic_permission_decision(
     policy: &PermissionPolicy,
     tool_name: &str,

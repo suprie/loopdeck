@@ -1,5 +1,3 @@
-//! Prepare phase worktrees and bootstrap their dependencies.
-
 use crate::error::AppError;
 use crate::runplan::RunPlan;
 use crate::{git, scheduler};
@@ -14,11 +12,6 @@ pub(super) enum BootstrapStop {
     Cancelled,
     TimedOut,
 }
-/// Prepare the dedicated worktree and branch for a run phase.
-///
-/// Fresh branches start at the repository default branch. An existing branch
-/// can supply a missing worktree for a fresh attempt. For a continuation we
-/// require the original worktree when it could contain uncommitted changes.
 pub(crate) fn ensure_phase_worktree(
     root: &Path,
     plan: &RunPlan,
@@ -92,9 +85,6 @@ pub(crate) fn ensure_phase_worktree(
         git::worktree_add_from(root, &path, &branch, &base).map_err(AppError::RunPlan)?;
     Ok((worktree.path, worktree.branch, true))
 }
-/// Managed run worktrees live inside the repo (`.loopdeck/runs/`), so without
-/// an ignore rule every run shows up as untracked noise in the main worktree.
-/// Idempotently append the rule to `.gitignore` — the only file this touches.
 pub(super) fn ignore_managed_runs_dir(root: &Path) {
     const RULE: &str = ".loopdeck/runs/";
     let gitignore = root.join(".gitignore");
@@ -113,9 +103,6 @@ pub(super) fn ignore_managed_runs_dir(root: &Path) {
     }
 }
 
-/// Fresh worktrees intentionally contain no ignored build artifacts. Bootstrap
-/// Node dependencies before the first phase so verification fails early and in
-/// the isolated tree, never against the user's main checkout.
 pub(super) async fn bootstrap_worktree(
     path: &Path,
     timeout: Duration,

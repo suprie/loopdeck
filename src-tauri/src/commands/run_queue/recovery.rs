@@ -1,5 +1,3 @@
-//! Inspect saved work and reconcile inactive run plans before retrying or continuing.
-
 use super::executor::emit_phase_artifact;
 use super::validate_budgets;
 use crate::commands::state::{resolve_root, AppState};
@@ -24,8 +22,6 @@ pub struct RunRecoveryReview {
     reconciliation_error: Option<String>,
 }
 
-/// Inspect only the plan shown in the open project. Remote evidence is looked
-/// up outside the run lock, then applied only if that exact plan is still idle.
 #[tauri::command]
 pub async fn inspect_run_recovery(
     path: String,
@@ -272,11 +268,6 @@ pub(super) fn reconcile_inactive_execution_state(
             now,
             false,
         )?,
-        // A `Queued` phase that restart reconciliation auto-resumed is
-        // restart residue: release the stale focus pointer so the next queue
-        // attempt is not blocked by a loop nothing is driving. A plain queued
-        // phase that merely matches a manually promoted current loop keeps
-        // it — the user is still working that loop.
         RunPhaseStatus::Queued if phase.resume_session_id.is_some() => state.abandon_current(
             format!(
                 "reconciled auto-resumed run phase \"{}\" left queued after restart",
@@ -292,7 +283,6 @@ pub(super) fn reconcile_inactive_execution_state(
     Ok(Some(next))
 }
 
-/// Keep inactive plan edits and the executor's start check serialized.
 pub(super) fn lock_inactive_run<'a>(
     state: &'a AppState,
     root: &Path,
@@ -320,7 +310,6 @@ pub(super) fn edit_inactive_run_plan(
     Ok(plan)
 }
 
-/// Change limits on the existing plan without discarding saved progress.
 #[tauri::command]
 pub async fn update_run_budgets(
     path: String,
@@ -340,8 +329,6 @@ pub async fn update_run_budgets(
     )
 }
 
-/// Requeue one retryable terminal phase and any phases parked only because
-/// they depend on it. The next `queue_run` starts a fresh unattended turn.
 #[tauri::command]
 pub async fn requeue_run_phase(
     path: String,
@@ -616,10 +603,6 @@ pub async fn relink_delivered_phase(
     Ok(plan)
 }
 
-/// Requeue every retryable terminal phase at once — the mass-retry path for
-/// a run that died wholesale (e.g. a bootstrap failure that killed the whole
-/// batch). Unlike [`requeue_run_phase`], no dependents cascade is needed:
-/// every retryable terminal phase is requeued regardless of why it stopped.
 #[tauri::command]
 pub async fn requeue_failed_run_phases(
     path: String,
@@ -674,8 +657,6 @@ pub(crate) fn requeue_terminal_phase(
     loop {
         let mut changed = false;
         for phase in &mut plan.phases {
-            // Dependents fail (not park) under the parallel scheduler; accept
-            // both markers so a retry of the upstream clears the cascade.
             let blocked_by_requeued_phase =
                 matches!(
                     phase.status,
@@ -699,10 +680,6 @@ pub(crate) fn requeue_terminal_phase(
     Ok(())
 }
 
-/// Requeue every retryable terminal phase (`Parked`/`Failed`/`Interrupted`/
-/// `Killed`), retaining diagnostics for recovery. Returns how many phases were
-/// requeued — 0 means the plan had nothing to retry. `Completed`/`Queued`/
-/// `Running` phases are left untouched.
 pub(super) fn requeue_all_terminal_phases(plan: &mut RunPlan) -> usize {
     let mut requeued = 0;
     for phase in &mut plan.phases {

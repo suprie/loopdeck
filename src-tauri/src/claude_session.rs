@@ -28,13 +28,11 @@ pub use parking::{
     PlanSlot, QuestionAnswer, QuestionAnswers, QuestionSlot,
 };
 
-/// Bounds active stdout reads while the agent is running.
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A mode switch is a control exchange, not a model turn.
 const SET_PERMISSION_MODE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Backstop for unattended turns parked on a decision.
 const TURN_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 /// The tool name Claude uses when it wants to ask the user a clarifying
@@ -448,7 +446,6 @@ impl ClaudeSession {
         })
     }
 
-    /// Ask Claude to stop the active turn without closing the session.
     async fn write_interrupt_control_request(&mut self) -> std::io::Result<()> {
         let stdin = self.stdin.as_mut().ok_or_else(|| {
             std::io::Error::new(
@@ -782,7 +779,6 @@ impl ClaudeSession {
         plan_mode: bool,
         token_budget: Option<&TokenBudget>,
     ) -> Result<AgentResponse, AppError> {
-        // Budgeted runs have a watchdog. Interactive turns wait for an answer or Stop.
         let turn_deadline = token_budget.map(|_| tokio::time::Instant::now() + TURN_DEADLINE);
         let result = async {
             // Enter/leave `plan` permission mode BEFORE writing the user turn

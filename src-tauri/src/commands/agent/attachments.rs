@@ -1,30 +1,12 @@
-//! Read and validate image attachments at the agent command boundary.
-
 use crate::conversation::Attachment;
 use crate::error::AppError;
 use crate::limits;
 use std::path::PathBuf;
 
-/// Read an image file from disk into an inline-base64 [`Attachment`].
-///
-/// Exists for the composer's drag-and-drop path only. A drop is delivered by
-/// Tauri as a *filesystem path*, not as bytes — unlike paste and the file
-/// picker, which hand the webview a `File` directly — so something has to read
-/// it. (Tauri's native drag-drop is what delivers folder drops to the import
-/// screen; switching the window to webview-level HTML5 drops in order to get
-/// bytes in the browser would break that, hence this command.)
-///
-/// Returns the raw file bytes base64-encoded at original size. The caller
-/// re-runs the result through the same downscale pipeline that paste uses, so
-/// the transcript-size guarantees hold no matter which affordance was used.
 #[tauri::command]
 pub async fn agent_read_image_attachment(path: String) -> Result<Attachment, AppError> {
     let path = PathBuf::from(&path);
 
-    // Media type is derived from the extension rather than sniffed: the value
-    // is echoed to the model as the content block's `media_type`, and the
-    // frontend re-encodes anyway, so a mislabelled extension degrades to a
-    // decode failure in the browser rather than anything dangerous.
     let media_type = match path
         .extension()
         .and_then(|e| e.to_str())
@@ -42,9 +24,6 @@ pub async fn agent_read_image_attachment(path: String) -> Result<Attachment, App
         }
     };
 
-    // Check the size before reading so a multi-gigabyte file is refused rather
-    // than pulled into memory first. The budget is on base64 length, which
-    // inflates the raw bytes by 4/3.
     let raw_budget = limits::ATTACHMENT_MAX_BYTES / 4 * 3;
     let len = std::fs::metadata(&path)
         .map_err(|e| AppError::Agent(format!("could not read {}: {e}", path.display())))?
@@ -64,11 +43,6 @@ pub async fn agent_read_image_attachment(path: String) -> Result<Attachment, App
     })
 }
 
-/// Standard-alphabet base64 with padding.
-///
-/// Hand-rolled to avoid pulling in a dependency for ~15 lines used on exactly
-/// one path; the `data` field's contract (unwrapped, standard alphabet, no
-/// line breaks) is narrow enough that the generality of a crate buys nothing.
 pub(super) fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -95,25 +69,9 @@ pub(super) fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Bound and sanity-check composer attachments at the IPC boundary.
-///
-/// The frontend already downscales and re-encodes before invoking, so in
-/// normal operation nothing here ever trips. It exists because the IPC surface
-/// is reachable by anything running in the webview, and everything downstream
-/// treats these bytes as trusted: they go inline into the NDJSON line written
-/// to the agent's stdin *and* into the on-disk transcript. An unbounded or
-/// malformed value would corrupt one or both.
-///
-/// Only structural properties are checked — size, count, media type, and that
-/// the payload is really standard base64 with no embedded newline (which would
-/// split the single-line NDJSON turn into two malformed ones). Whether the
-/// decoded bytes are a valid image is the model's problem, not ours.
 pub(super) fn validate_attachments(
     attachments: Vec<Attachment>,
 ) -> Result<Vec<Attachment>, AppError> {
-    /// Media types the Anthropic content block accepts. A value outside this
-    /// set would be rejected by the API mid-turn with a far less obvious
-    /// error, so it fails here instead.
     const ALLOWED_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
     if attachments.len() > limits::ATTACHMENTS_MAX_COUNT {
@@ -140,8 +98,6 @@ pub(super) fn validate_attachments(
                 limits::ATTACHMENT_MAX_BYTES
             )));
         }
-        // Rejects whitespace-wrapped base64 (some encoders line-wrap at 76
-        // chars) as well as a `data:` URI prefix that was never stripped.
         if !attachment
             .data
             .bytes()

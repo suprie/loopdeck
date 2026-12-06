@@ -16,8 +16,6 @@ use crate::runplan::{
 use chrono::Utc;
 use std::path::PathBuf;
 
-/// Single-loop convenience wrapper over [`build_combined_phase_prompt`]
-/// for tests that only care about one phase's prompt shape.
 fn build_phase_prompt(
     execution_id: &str,
     loc: &LoopLocation,
@@ -56,8 +54,6 @@ fn extract_verdict_reads_block() {
 
 #[test]
 fn extract_verdict_uses_last_occurrence() {
-    // The verifier skill's own explanatory text may quote the marker
-    // convention before the real roll-up line — the real one is last.
     let text = "The format is `**Verdict:** PASS | WARN | BLOCK`.\n\n\
                  ## Report\n\n**Verdict:** BLOCK";
     assert_eq!(extract_verdict(text), Some(RunVerdict::Block));
@@ -335,8 +331,6 @@ fn extract_interview_answers_empty_when_marker_absent() {
 
 #[test]
 fn extract_interview_answers_uses_last_occurrence() {
-    // The turn's own reasoning may quote the format while explaining it —
-    // the real block is last, same convention as `extract_verdict`.
     let text = "The format is `## Pre-flight Answers` then `- Q:` / `A:` \
                  pairs.\n\n## Pre-flight Answers\n- Q: Real question?\n  A: Real answer\n";
     let answers = extract_interview_answers(text);
@@ -401,8 +395,6 @@ fn reconcile_running_phases_auto_resumes_when_worktree_and_session_survive() {
     assert!(changed);
 
     let reloaded = runplan::load(&dir).unwrap().unwrap();
-    // Per the approved restart answer, both survivors mean auto-resume:
-    // the phase returns to Queued with its saved session pinned.
     assert_eq!(reloaded.phases[0].status, RunPhaseStatus::Queued);
     assert_eq!(
         reloaded.phases[0].resume_session_id.as_deref(),
@@ -415,7 +407,6 @@ fn reconcile_running_phases_auto_resumes_when_worktree_and_session_survive() {
         .contains("resumed after app restart"));
     assert_eq!(reloaded.phases[1].status, RunPhaseStatus::Queued);
 
-    // Idempotent: a second pass is a no-op.
     assert!(!reconcile_running_phases(&dir).unwrap());
 
     std::fs::remove_dir_all(&dir).ok();
@@ -483,8 +474,6 @@ fn plan_with(phases: Vec<runplan::RunPhase>) -> RunPlan {
 
 #[test]
 fn continue_independent_parks_only_the_dependent_chain() {
-    // p1 (parking) <- p2 depends on p1 <- p3 depends on p2. p4 is
-    // unrelated and must stay eligible to run.
     let plan = plan_with(vec![
         queued("p1", &[]),
         queued("p2", &["p1"]),
@@ -657,10 +646,6 @@ fn make_plan_with_statuses(phases: Vec<(&str, RunPhaseStatus, Vec<&str>)>) -> Ru
 
 #[test]
 fn state_machine_advance_on_green_verdict() {
-    // Simulate the advance-on-green path: when extract_verdict returns
-    // PASS, the phase should transition Queued → Running → Completed.
-    // We verify this by checking what the executor would do with a PASS.
-
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-advance-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -670,14 +655,12 @@ fn state_machine_advance_on_green_verdict() {
     ]);
     runplan::save(&dir, &plan).unwrap();
 
-    // Simulate the executor marking phase1 as Running
     plan.phases[0].status = RunPhaseStatus::Running;
     runplan::save(&dir, &plan).unwrap();
 
     let loaded = runplan::load(&dir).unwrap().unwrap();
     assert_eq!(loaded.phases[0].status, RunPhaseStatus::Running);
 
-    // Simulate successful completion (PASS verdict)
     plan.phases[0].status = RunPhaseStatus::Completed;
     runplan::save(&dir, &plan).unwrap();
 
@@ -690,10 +673,6 @@ fn state_machine_advance_on_green_verdict() {
 
 #[test]
 fn state_machine_park_on_stall() {
-    // Simulate park-on-stall: when a TurnParked error occurs, the phase
-    // should be marked Parked with a payload, and dependent phases should
-    // be handled per the stall policy.
-
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-park-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -704,11 +683,9 @@ fn state_machine_park_on_stall() {
     plan.stall_policy = StallPolicy::ContinueIndependent;
     runplan::save(&dir, &plan).unwrap();
 
-    // Simulate phase1 parking
     plan.phases[0].status = RunPhaseStatus::Parked;
     plan.phases[0].park_payload = Some("waiting for user input".to_string());
 
-    // Apply blocking logic
     let blocked = phases_blocked_by_park(&plan, "phase1", plan.stall_policy);
     for blocked_id in blocked {
         if let Some(p) = plan
@@ -740,10 +717,6 @@ fn state_machine_park_on_stall() {
 
 #[test]
 fn state_machine_transitive_dependent_parking() {
-    // Test that under ContinueIndependent, transitive dependencies are
-    // correctly computed: if A parks and B depends on A and C depends on
-    // B, both B and C should park, but D (unrelated) should stay queued.
-
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-transitive-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -759,7 +732,6 @@ fn state_machine_transitive_dependent_parking() {
     plan.phases[0].status = RunPhaseStatus::Parked;
     plan.phases[0].park_payload = Some("parked".to_string());
 
-    // Compute blocked phases
     let blocked = phases_blocked_by_park(&plan, "a", plan.stall_policy);
     for blocked_id in blocked {
         if let Some(p) = plan
@@ -774,11 +746,10 @@ fn state_machine_transitive_dependent_parking() {
     runplan::save(&dir, &plan).unwrap();
 
     let final_plan = runplan::load(&dir).unwrap().unwrap();
-    // A, B, C should be parked; D should remain queued
-    assert_eq!(final_plan.phases[0].status, RunPhaseStatus::Parked); // a
-    assert_eq!(final_plan.phases[1].status, RunPhaseStatus::Parked); // b
-    assert_eq!(final_plan.phases[2].status, RunPhaseStatus::Parked); // c
-    assert_eq!(final_plan.phases[3].status, RunPhaseStatus::Queued); // d
+    assert_eq!(final_plan.phases[0].status, RunPhaseStatus::Parked);
+    assert_eq!(final_plan.phases[1].status, RunPhaseStatus::Parked);
+    assert_eq!(final_plan.phases[2].status, RunPhaseStatus::Parked);
+    assert_eq!(final_plan.phases[3].status, RunPhaseStatus::Queued);
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -789,7 +760,7 @@ fn state_machine_halt_policy_stops_all() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let mut plan = make_plan_with_statuses(vec![
-        ("phase1", RunPhaseStatus::Completed, vec![]), // already done
+        ("phase1", RunPhaseStatus::Completed, vec![]),
         ("phase2", RunPhaseStatus::Queued, vec!["phase1"]),
         ("phase3", RunPhaseStatus::Queued, vec![]),
         ("phase4", RunPhaseStatus::Queued, vec![]),
@@ -797,11 +768,9 @@ fn state_machine_halt_policy_stops_all() {
     plan.stall_policy = StallPolicy::Halt;
     runplan::save(&dir, &plan).unwrap();
 
-    // Park phase2
     plan.phases[1].status = RunPhaseStatus::Parked;
     plan.phases[1].park_payload = Some("stalled".to_string());
 
-    // Under Halt, all remaining queued phases are blocked
     let blocked = phases_blocked_by_park(&plan, "phase2", plan.stall_policy);
     for blocked_id in blocked {
         if let Some(p) = plan
@@ -816,27 +785,23 @@ fn state_machine_halt_policy_stops_all() {
     runplan::save(&dir, &plan).unwrap();
 
     let final_plan = runplan::load(&dir).unwrap().unwrap();
-    assert_eq!(final_plan.phases[0].status, RunPhaseStatus::Completed); // unchanged
-    assert_eq!(final_plan.phases[1].status, RunPhaseStatus::Parked); // parked
-    assert_eq!(final_plan.phases[2].status, RunPhaseStatus::Parked); // blocked
-    assert_eq!(final_plan.phases[3].status, RunPhaseStatus::Parked); // blocked
+    assert_eq!(final_plan.phases[0].status, RunPhaseStatus::Completed);
+    assert_eq!(final_plan.phases[1].status, RunPhaseStatus::Parked);
+    assert_eq!(final_plan.phases[2].status, RunPhaseStatus::Parked);
+    assert_eq!(final_plan.phases[3].status, RunPhaseStatus::Parked);
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn state_machine_resume_after_restart() {
-    // A Running phase left on disk from a crash is auto-resumed when its
-    // worktree and saved provider session both survive; the dependent
-    // stays Queued and the scheduler gates it at run start.
-
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-resume-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let survived_worktree = dir.join("phase-one-worktree");
     std::fs::create_dir_all(&survived_worktree).unwrap();
 
     let mut plan = make_plan_with_statuses(vec![
-        ("phase1", RunPhaseStatus::Running, vec![]), // crashed mid-run
+        ("phase1", RunPhaseStatus::Running, vec![]),
         ("phase2", RunPhaseStatus::Queued, vec!["phase1"]),
     ]);
     plan.phases[0].worktree_path = Some(survived_worktree);
@@ -854,15 +819,12 @@ fn state_machine_resume_after_restart() {
     );
     assert_eq!(reconciled.phases[1].status, RunPhaseStatus::Queued);
 
-    // Second reconcile is a no-op (nothing is Running any more).
     let changed_again = reconcile_running_phases(&dir).unwrap();
     assert!(!changed_again);
 
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A crashed phase whose worktree did not survive parks with a reason
-/// instead of being retried blindly.
 #[test]
 fn reconcile_parks_when_the_worktree_did_not_survive() {
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-park-{}", uuid::Uuid::new_v4()));
@@ -964,9 +926,6 @@ fn park_waiting_at_run_end_parks_only_waiting_phases() {
 
 #[test]
 fn state_machine_non_green_verdict_fails_phase() {
-    // Test that WARN, BLOCK, or missing verdict all result in Failed status.
-    // This verifies the executor's "only PASS advances" logic.
-
     let dir = std::env::temp_dir().join(format!("loopdeck-sm-fail-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -976,7 +935,6 @@ fn state_machine_non_green_verdict_fails_phase() {
     ]);
     runplan::save(&dir, &plan).unwrap();
 
-    // Simulate phase1 getting a WARN verdict (non-green)
     plan.phases[0].status = RunPhaseStatus::Failed;
     plan.phases[0].park_payload = Some("verify verdict: WARN".to_string());
     runplan::save(&dir, &plan).unwrap();
@@ -987,7 +945,6 @@ fn state_machine_non_green_verdict_fails_phase() {
         final_plan.phases[0].park_payload,
         Some("verify verdict: WARN".to_string())
     );
-    // phase2 remains queued, but the run would have stopped
     assert_eq!(final_plan.phases[1].status, RunPhaseStatus::Queued);
 
     std::fs::remove_dir_all(&dir).ok();

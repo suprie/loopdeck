@@ -83,7 +83,6 @@ description: d
 #[test]
 fn test_parse_epic_readme_missing_required_field_errors() {
     let dir = create_temp_repo();
-    // No `status` field — required.
     let readme = "\
 ---
 title: T
@@ -135,7 +134,6 @@ another: 123
     std::fs::create_dir_all(readme_path.parent().unwrap()).unwrap();
     std::fs::write(&readme_path, readme).unwrap();
 
-    // Extra fields are ignored, not rejected.
     let epic = parse_epic_readme(&readme_path).unwrap();
     assert_eq!(epic.slug, "t");
 
@@ -229,7 +227,6 @@ description: d
 fn test_parse_epics_missing_dir_returns_empty() {
     let dir = std::env::temp_dir().join(format!("loopdeck-epic-none-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    // No docs/epics/.
     assert!(parse_epics(&dir).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -237,7 +234,6 @@ fn test_parse_epics_missing_dir_returns_empty() {
 #[test]
 fn test_parse_epics_empty_dir_returns_empty() {
     let dir = create_temp_repo();
-    // docs/epics/ exists but is empty.
     assert!(parse_epics(&dir).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -264,7 +260,6 @@ fn test_parse_epics_nests_prds_under_epic() {
     let epic = &epics[0];
     assert_eq!(epic.slug, "support-project-management");
     assert_eq!(epic.prds.len(), 2);
-    // Sorted by filename.
     assert_eq!(epic.prds[0].file, "prd-epics-view.md");
     assert_eq!(epic.prds[1].file, "prd-spec-layer.md");
 
@@ -274,8 +269,6 @@ fn test_parse_epics_nests_prds_under_epic() {
 #[test]
 fn test_parse_epics_orders_prds_by_readme_index_not_filename() {
     let dir = create_temp_repo();
-    // "prd-epics-view" is alphabetically first, but the README's PRD
-    // Index table lists prd-spec-layer first — that order must win.
     let readme = format!(
         "{VALID_EPIC_README}\n## PRD Index\n\n\
              | PRD | Covers |\n|-----|--------|\n\
@@ -306,9 +299,6 @@ fn test_parse_epics_orders_prds_by_readme_index_not_filename() {
 
 #[test]
 fn test_read_prds_never_writes_order_on_its_own() {
-    // read_prds (and therefore parse_epics) must stay read-only: a
-    // caller as innocuous as a repeated dashboard refresh, or a test
-    // that dogfoods the real repo, must never mutate PRD files on disk.
     let dir = create_temp_repo();
     write_epic(&dir, "e", VALID_EPIC_README);
     write_prd(&dir, "e", "prd-a.md", VALID_PRD);
@@ -326,13 +316,11 @@ fn test_read_prds_never_writes_order_on_its_own() {
 #[test]
 fn test_parse_epics_skips_malformed_and_keeps_good() {
     let dir = create_temp_repo();
-    // Good epic.
     write_epic(
         &dir,
         "good-epic",
         &VALID_EPIC_README.replace("support-project-management", "good-epic"),
     );
-    // Bad epic: no frontmatter.
     write_epic(&dir, "bad-epic", "# Bad\n\nno frontmatter\n");
 
     let epics = parse_epics(&dir);
@@ -350,7 +338,6 @@ fn test_parse_epics_skips_dir_without_readme() {
         "has-readme",
         &VALID_EPIC_README.replace("support-project-management", "has-readme"),
     );
-    // A directory with no README.md.
     std::fs::create_dir_all(dir.join("docs").join("epics").join("no-readme")).unwrap();
 
     let epics = parse_epics(&dir);
@@ -388,7 +375,6 @@ description: d
     mk("gamma", "0.2.0");
 
     let map = epics_by_milestone(&dir);
-    // BTreeMap orders keys: "0.2.0" < "0.3.0".
     let keys: Vec<&String> = map.keys().collect();
     assert_eq!(keys, vec!["0.2.0", "0.3.0"]);
     assert_eq!(map["0.2.0"].len(), 2);
@@ -400,7 +386,6 @@ description: d
 #[test]
 fn test_epics_by_milestone_unmilestoned_bucket() {
     let dir = create_temp_repo();
-    // Empty milestone string.
     let readme = "\
 ---
 title: T
@@ -422,7 +407,6 @@ description: d
 
 #[test]
 fn test_dogfood_parses_this_repos_epic() {
-    // CARGO_MANIFEST_DIR = <repo>/src-tauri; the repo root is its parent.
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("CARGO_MANIFEST_DIR should have a parent");
@@ -471,9 +455,6 @@ fn test_dogfood_parses_this_repos_epic() {
         "ID'd loops should have non-empty IDs, got {all_ids:?}"
     );
 
-    // Every loop across all PRDs carries a stable ID — the repo is fully on
-    // the 0.2.1 format (the 0.2.0 PRDs were migrated). Legacy ID-less items
-    // live only in the unit-test fixtures, not in this repo's specs.
     for prd in &epic.prds {
         for ph in &prd.phases {
             for l in &ph.loops {
@@ -550,7 +531,6 @@ fn test_done_in_history_no_history_leaves_all_false() {
         "prd-x.md",
         &VALID_PRD.replace("prd-spec-layer", "prd-x"),
     );
-    // No .loopdeck/loops.md at all.
     let epics = parse_epics(&dir);
     let prd = &epics[0].prds[0];
     assert!(prd
@@ -562,9 +542,6 @@ fn test_done_in_history_no_history_leaves_all_false() {
 
 #[test]
 fn test_parse_prd_phases_ignores_fenced_phases_example() {
-    // A PRD that documents the format with a fenced ```markdown `## Phases`
-    // example must not have that fenced block shadow the real `## Phases`
-    // section (prd-spec-layer does exactly this).
     let body = "\
 ## Format
 

@@ -107,6 +107,7 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: Large production files mixed command handlers, run orchestration, provider wire details, and unit tests.
 - **Consequences**: Keep tests beside their implementation and give queue recovery, interviews, worktrees, event publishing, provider protocol details, and PRD Markdown parsing dedicated modules.
+- **Detail**: docs/decisions/agent-session-and-queue-boundaries.md
 
 ## 2026-12-06 — Start LoopDeck runs from a task
 - **Status**: proposed

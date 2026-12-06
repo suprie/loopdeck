@@ -1,18 +1,8 @@
-//! Build unattended phase and interview prompts and parse the pinned answers.
-
 use crate::epic::LoopLocation;
 use crate::runplan::{self, PinnedAnswer, RunPhaseKind, RunPlan};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Resolved (default-applied) budget values for one run, injected into the
-/// phase prompt's run-metadata block. `prd-unattended-ship.md`'s PR body
-/// requires "run metadata (phase id, budgets used)" — the *caps this run
-/// operated under*, since a turn has no way to introspect its own live token
-/// count or elapsed time to report actual usage. Resolution (applying
-/// `limits::DEFAULT_RUN_*` where the plan left a cap unset) happens once in
-/// `commands::run_queue::execute_run`; this module only renders the
-/// already-resolved numbers into prompt text.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResolvedBudgets {
     pub phase_token_cap: u64,
@@ -20,11 +10,6 @@ pub(crate) struct ResolvedBudgets {
     pub run_wall_clock_secs: u64,
 }
 
-/// One loop's goal paragraph: id/title/epic/prd/phase plus any pinned
-/// pre-flight interview answers so the turn never re-asks a question the
-/// human already answered while present. Shared by the single-phase and
-/// combined prompt builders — a combined turn just stacks one of these per
-/// loop under a shared preamble/suffix.
 fn phase_goal_block(execution_id: &str, loc: &LoopLocation, interview: &[PinnedAnswer]) -> String {
     let mut block = format!(
         "Run loop `{execution_id}` — \"{title}\" (epic `{epic}`, PRD `{prd}`, \
@@ -128,10 +113,6 @@ pub(crate) fn build_artifact_phase_prompt(
     prompt
 }
 
-/// Build the prompt for an orchestrated turn covering the phases in
-/// `phases`. Production (`prd-parallel-scheduling`) always passes a
-/// single-element slice: one phase, one turn. The multi-element shape is
-/// retained for the legacy combined-turn contract and its tests.
 pub(crate) fn build_combined_phase_prompt(
     phases: &[(String, LoopLocation, Vec<PinnedAnswer>)],
     draft_pr_authorized: bool,
@@ -202,17 +183,6 @@ pub(crate) fn build_combined_phase_prompt(
     prompt
 }
 
-/// Build the prompt for one queued phase's pre-flight interview turn
-/// (Phase 3) — a single bounded session, run while the user is present,
-/// whose entire job is to surface ambiguity in that one phase's acceptance
-/// criteria via the selected harness's user-input facility before the phase
-/// runs unattended tonight.
-///
-/// Mirrors the orchestrator's Phase 1 "Ask Clarifying Questions" step, but
-/// scoped to one phase instead of a whole PRD, and closed off with a
-/// greppable summary block (mirroring `extract_verdict`'s marker convention)
-/// so [`extract_interview_answers`] can pin the answers without re-deriving
-/// them from raw tool-call history.
 pub(crate) fn build_interview_prompt(execution_id: &str, loc: &LoopLocation) -> String {
     build_interview_prompt_with_question_instruction(
         execution_id,
@@ -221,9 +191,6 @@ pub(crate) fn build_interview_prompt(execution_id: &str, loc: &LoopLocation) -> 
     )
 }
 
-/// Build the Codex variant of the pre-flight interview. Codex app-server
-/// exposes user input through `item/tool/requestUserInput`, rather than the
-/// Claude CLI's `AskUserQuestion` tool.
 pub(crate) fn build_codex_interview_prompt(execution_id: &str, loc: &LoopLocation) -> String {
     build_interview_prompt_with_question_instruction(
         execution_id,
@@ -258,9 +225,6 @@ fn build_interview_prompt_with_question_instruction(
     )
 }
 
-/// Build one shared pre-flight interview for several queued phases. The
-/// individual phase contexts stay explicit so the agent can ask focused
-/// questions while the user only has to answer one combined card.
 pub(crate) fn build_batch_interview_prompt(phases: &[(String, LoopLocation)]) -> String {
     build_batch_interview_prompt_with_question_instruction(
         phases,
@@ -268,8 +232,6 @@ pub(crate) fn build_batch_interview_prompt(phases: &[(String, LoopLocation)]) ->
     )
 }
 
-/// Build the Codex variant of the combined interview, using app-server's
-/// native user-input request instead of Claude's `AskUserQuestion` tool.
 pub(crate) fn build_codex_batch_interview_prompt(phases: &[(String, LoopLocation)]) -> String {
     build_batch_interview_prompt_with_question_instruction(
         phases,
@@ -314,15 +276,6 @@ fn build_batch_interview_prompt_with_question_instruction(
     )
 }
 
-/// Parse the `## Pre-flight Answers` block [`build_interview_prompt`] asks
-/// for out of a completed interview turn's final response text.
-///
-/// Looks for the **last** `## Pre-flight Answers` occurrence (same
-/// last-one-wins rationale as `extract_verdict` — the turn's own reasoning
-/// may quote the format while explaining it) and reads `- Q: … / A: …` pairs
-/// from the lines that follow, stopping at the next heading or end of text.
-/// A malformed or missing block yields an empty list rather than an error —
-/// callers treat "no answers" identically to "nothing was ambiguous."
 pub(crate) fn extract_interview_answers(text: &str) -> Vec<PinnedAnswer> {
     const MARKER: &str = "## Pre-flight Answers";
     let Some(idx) = text.rfind(MARKER) else {
@@ -350,7 +303,6 @@ pub(crate) fn extract_interview_answers(text: &str) -> Vec<PinnedAnswer> {
     answers
 }
 
-/// Parse the per-phase answer blocks required by [`build_batch_interview_prompt`].
 pub(crate) fn extract_batch_interview_answers(text: &str) -> HashMap<String, Vec<PinnedAnswer>> {
     const MARKER: &str = "## Batch Pre-flight Answers";
     let Some(idx) = text.rfind(MARKER) else {

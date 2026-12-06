@@ -22,8 +22,6 @@ fn complete_prd_loop_accepts_the_slug_without_md() {
         VALID_PRD,
     );
 
-    // `find_loop_by_id` addresses the PRD by frontmatter slug (no `.md`);
-    // delivery automation passes that form straight through.
     complete_prd_loop(
         &dir,
         "support-project-management",
@@ -42,7 +40,6 @@ fn complete_prd_loop_accepts_the_slug_without_md() {
     assert!(updated.contains("- [x] Write unit tests"));
     assert!(updated.contains("- [ ] Register Tauri commands"));
 
-    // Idempotent: a second call never reopens or errors.
     complete_prd_loop(
         &dir,
         "support-project-management",
@@ -56,8 +53,6 @@ fn complete_prd_loop_accepts_the_slug_without_md() {
 #[test]
 fn test_migrate_prd_order_backfills_missing_and_is_idempotent() {
     let dir = create_temp_repo();
-    // README order: prd-b before prd-a (opposite of filename order), so
-    // the backfilled values must follow the README, not the alphabet.
     let readme = format!(
         "{VALID_EPIC_README}\n## PRD Index\n\n\
              | PRD | Covers |\n|-----|--------|\n\
@@ -88,7 +83,6 @@ fn test_migrate_prd_order_backfills_missing_and_is_idempotent() {
     assert_eq!(epic.prds[1].file, "prd-a.md");
     assert_eq!(epic.prds[1].order, Some(20));
 
-    // Idempotent: nothing left to backfill on a second run.
     let updated_again = migrate_prd_order(&dir, "support-project-management").unwrap();
     assert_eq!(updated_again, 0);
 
@@ -112,12 +106,10 @@ fn test_set_prd_order_overwrites_existing_and_reorders() {
         &VALID_PRD.replace("prd-spec-layer", "prd-b"),
     );
 
-    // Backfill first so both PRDs already carry an `order:` value...
     migrate_prd_order(&dir, "support-project-management").unwrap();
     let before = parse_epics(&dir);
-    assert_eq!(before[0].prds[0].file, "prd-a.md"); // alphabetical fallback
+    assert_eq!(before[0].prds[0].file, "prd-a.md");
 
-    // ...then explicitly reorder b before a — must overwrite, not skip.
     set_prd_order(
         &dir,
         "support-project-management",
@@ -152,7 +144,6 @@ fn test_set_prd_order_rejects_non_matching_file_set() {
         &VALID_PRD.replace("prd-spec-layer", "prd-b"),
     );
 
-    // Missing "prd-b.md" — not a permutation of the epic's actual PRDs.
     let err = set_prd_order(
         &dir,
         "support-project-management",
@@ -160,7 +151,6 @@ fn test_set_prd_order_rejects_non_matching_file_set() {
     );
     assert!(matches!(err, Err(AppError::Config(_))));
 
-    // A traversal attempt fails the same way — never matches a real filename.
     let err = set_prd_order(
         &dir,
         "support-project-management",
@@ -182,14 +172,11 @@ fn test_promote_into_empty_current_succeeds() {
     promote_epic_loop(&dir, "my-epic", "prd-spec-layer.md", "Define structs").unwrap();
 
     let written = std::fs::read_to_string(dir.join(".loopdeck").join("loops.md")).unwrap();
-    // Back-reference bullets present.
     assert!(written.contains("- **Epic**: my-epic"));
     assert!(written.contains("- **PRD**: prd-spec-layer"));
     assert!(written.contains("- **Goal**: Define structs"));
     assert!(written.contains("- **Status**: in_progress"));
-    // PRD ref is the filename without .md.
     assert!(!written.contains("prd-spec-layer.md"));
-    // Rest of the file preserved.
     assert!(written.contains("## Next Steps"), "Next Steps preserved");
     assert!(
         written.contains("- [ ] Keep this"),
@@ -200,7 +187,6 @@ fn test_promote_into_empty_current_succeeds() {
         written.contains("### 2026-06-01 — Old"),
         "History entry preserved"
     );
-    // The old "No active loop" sentinel is gone.
     assert!(!written.contains("_No active loop._"));
 
     std::fs::remove_dir_all(&dir).unwrap();
@@ -220,7 +206,6 @@ fn test_promote_refuses_when_current_occupied() {
         other => panic!("expected Conflict, got {other:?}"),
     }
 
-    // File untouched.
     let written = std::fs::read_to_string(dir.join(".loopdeck").join("loops.md")).unwrap();
     assert!(written.contains("Existing work"));
     assert!(!written.contains("New loop"));
@@ -231,7 +216,6 @@ fn test_promote_refuses_when_current_occupied() {
 #[test]
 fn test_promote_creates_loops_md_when_absent() {
     let dir = create_temp_repo();
-    // No .loopdeck/loops.md at all.
     promote_epic_loop(&dir, "epic", "prd.md", "First loop").unwrap();
 
     let written = std::fs::read_to_string(dir.join(".loopdeck").join("loops.md")).unwrap();
@@ -281,7 +265,6 @@ fn test_toggle_prd_loop_unchecked_to_checked() {
     let written =
         std::fs::read_to_string(dir.join("docs").join("epics").join("e").join("prd-x.md")).unwrap();
     assert!(written.contains("- [x] Define Epic and Prd structs"));
-    // Other items untouched.
     assert!(written.contains("- [ ] Write unit tests"));
 
     std::fs::remove_dir_all(&dir).unwrap();
@@ -302,7 +285,6 @@ fn test_toggle_prd_loop_checked_to_unchecked() {
         &VALID_PRD.replace("prd-spec-layer", "prd-x"),
     );
 
-    // "Implement frontmatter extractor" starts as `- [x]` in VALID_PRD.
     let now_checked =
         toggle_prd_loop(&dir, "e", "prd-x.md", "Implement frontmatter extractor").unwrap();
     assert!(!now_checked);
@@ -345,10 +327,6 @@ fn test_toggle_prd_loop_item_not_found_errors() {
 
 #[test]
 fn test_toggle_prd_loop_rejects_traversal_in_slug() {
-    // PRD FR3: `epic_slug` is joined into a filesystem path, so a `../`
-    // in it must not escape `docs/epics/` and touch a file outside the
-    // sandbox. Seed a real file outside docs/epics/ to prove the toggle
-    // does NOT reach it.
     let dir = create_temp_repo();
     std::fs::write(dir.join("secret.md"), "- [ ] pwned\n").unwrap();
 
@@ -357,7 +335,6 @@ fn test_toggle_prd_loop_rejects_traversal_in_slug() {
         err.is_err(),
         "traversal in epic_slug must be rejected, not followed"
     );
-    // The out-of-sandbox file is untouched.
     assert_eq!(
         std::fs::read_to_string(dir.join("secret.md")).unwrap(),
         "- [ ] pwned\n"
@@ -390,7 +367,6 @@ fn test_write_spec_file_round_trip() {
     let read_back = read_spec_file(&dir, "e/prd-new.md").unwrap();
     assert_eq!(read_back, new_content);
 
-    // And it parses cleanly as a PRD.
     let prd_path = dir.join("docs").join("epics").join("e").join("prd-new.md");
     let prd = parse_prd(&prd_path).unwrap();
     assert_eq!(prd.slug, "prd-new");
@@ -413,9 +389,7 @@ fn test_write_spec_file_rejects_non_md() {
 #[test]
 fn test_read_spec_file_rejects_traversal() {
     let dir = create_temp_repo();
-    // Create a file outside docs/epics/ to attempt reading.
     std::fs::write(dir.join("secret.md"), "secret").unwrap();
-    // `../secret.md` resolves outside docs/epics/.
     let err = read_spec_file(&dir, "../secret.md");
     assert!(err.is_err());
 }

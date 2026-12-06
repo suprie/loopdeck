@@ -1,5 +1,3 @@
-//! Drive unattended runs and persist each phase outcome.
-
 use super::events;
 use super::recovery::{saved_recovery, PhaseRecovery};
 use super::validate_output_topic;
@@ -43,13 +41,10 @@ use tracing::{info, warn};
 
 #[derive(Debug)]
 pub(super) enum WatchdogOutcome<T> {
-    /// The turn finished within its budget — carries its own `Result`
-    /// (a turn-level error is still possible; that's unrelated to the clock).
     Completed(Result<T, AppError>),
     TimedOut,
 }
 
-/// Bound one phase turn. The caller reaps the session and records the timeout.
 pub(super) async fn race_with_watchdog<F, T>(
     watchdog_timeout: Duration,
     turn: F,
@@ -62,10 +57,6 @@ where
         Err(_) => WatchdogOutcome::TimedOut,
     }
 }
-/// Promote one phase's agent-authored artifact from its worktree into the
-/// project's persistent handoff store. Validation and duplicate detection
-/// live in `handoff`; a missing or mismatched artifact errors so the executor
-/// can park the phase without losing the original.
 pub(super) fn emit_phase_artifact(
     root: &Path,
     worktree: &Path,
@@ -84,10 +75,6 @@ pub(super) fn emit_phase_artifact(
     Ok(())
 }
 
-/// Load the upstream artifacts each consumer phase in `locs` must receive
-/// (`prd-agent-handoff` Phase 2). A missing or oversized artifact is an error
-/// so the executor parks the batch instead of improvising a replacement, per
-/// the contract's consumer obligations.
 pub(super) fn handoff_injections(
     root: &Path,
     plan: &RunPlan,
@@ -121,10 +108,6 @@ pub(super) fn handoff_injections(
     Ok(injections)
 }
 
-/// Record one ledger entry per artifact injected into this batch's consumer
-/// phases (`prd-agent-handoff` Phase 3). Coverage-only: a missing or thin
-/// `## Handoff citations` block is recorded as `missing`/`partial`, never as a
-/// judgement of the consumer's prose.
 pub(super) fn record_handoff_citations(
     root: &Path,
     plan: &RunPlan,
@@ -173,9 +156,6 @@ pub(super) fn terminate_session(state: &AppState, path: &Path) -> Result<(), App
     Ok(())
 }
 
-/// Holds macOS awake while a run is active. Other platforms retain the same
-/// safe execution semantics and the UI documents the plugged-in/lid-open
-/// fallback from the PRD.
 struct KeepAwake(Option<Child>);
 
 impl KeepAwake {
@@ -257,10 +237,6 @@ impl RunClock {
         cap.saturating_sub(self.elapsed())
     }
 }
-/// One phase's turn, prepared by the scheduler and moved into its own
-/// Tokio task. Everything is owned so the future is `'static`; the plan
-/// itself is never moved into a task — only the main scheduler loop mutates
-/// and persists it, which is what keeps concurrent phase bookkeeping safe.
 struct PhaseTask {
     index: usize,
     execution_id: String,
@@ -309,8 +285,6 @@ struct PhaseTurnOutcome {
     injections: HashMap<String, Vec<handoff::InjectedArtifact>>,
 }
 
-/// Dispatch the provider within the phase budget. Only code phases need
-/// worktree bootstrap or draft PR recovery.
 async fn run_phase_turn(
     state: &AppState,
     root: &Path,
@@ -341,8 +315,6 @@ async fn run_phase_turn(
                 Some(&token_budget),
                 run_events,
                 Some(&task.agent_config),
-                // Per-phase control key: sibling phases must never collide on
-                // pending-question, permission, plan, or interrupt slots.
                 Some(&task.workdir),
                 true,
                 false,
@@ -446,9 +418,6 @@ async fn run_phase_turn(
     }
 }
 
-/// Build the single-phase prompt: the existing loop prompt for exactly one
-/// loop, plus this phase's handoff contract and the upstream artifacts the
-/// dependency gate guarantees exist.
 pub(super) fn build_phase_prompt(
     plan: &RunPlan,
     index: usize,
@@ -481,9 +450,6 @@ pub(super) fn build_phase_prompt(
         }
     }
     if let Some(topic) = phase.handoff_topic.as_deref() {
-        // Only phases opted into a handoff carry an artifact contract; the
-        // topic is fixed by the plan so a downstream consumer's reference
-        // never changes.
         prompt.push_str(&format!(
             "\n\nThis phase must write its required contract artifact to `.loopdeck/handoff-artifacts/{topic}.md`. If the general instructions above name a different artifact topic, this configured topic wins. Use YAML frontmatter with `artifact: {topic}`, `author_role` set to the assigned role name or `planner`, `phase: {}`, `type: report`, `created` as today's date, and a one-line `summary`; then include `## Summary` and concise sections matching `docs/epics/role-based-orchestration/handoff-artifact-contract.md`. Do not choose or derive a different topic.",
             phase.execution_id
@@ -522,10 +488,6 @@ pub(super) fn build_phase_prompt(
     prompt
 }
 
-/// Promote a phase into `execution.yaml`'s `current` pointer, but only when
-/// no sibling owns it. `run-plan.yaml` is the authoritative per-phase record;
-/// `current` is a UI-focus pointer and must never make two parallel turns
-/// fight over one slot.
 fn begin_phase_execution(
     root: &Path,
     execution_id: &str,
@@ -552,8 +514,6 @@ fn begin_phase_execution(
     Ok(())
 }
 
-/// Terminal bookkeeping for a non-green phase. Only touches `current` when
-/// this phase owns it; a parallel sibling's focus pointer is left alone.
 fn end_phase_execution(root: &Path, execution_id: &str, reason: String) -> Result<(), AppError> {
     let loaded = execution::load(root)?;
     let owns_current = loaded
@@ -591,9 +551,6 @@ fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), Ap
     Ok(())
 }
 
-/// Park one phase with a reason, fail its not-yet-started dependents, and
-/// persist. Independent in-flight phases keep running (approved gated-start
-/// answer).
 fn park_phase(
     root: &Path,
     plan: &mut RunPlan,
@@ -703,9 +660,6 @@ fn apply_artifact_outcome(
     complete_artifact_execution(root, &outcome.execution_id)
 }
 
-/// Apply one finished phase turn to the plan. Runs **only** in the scheduler
-/// loop, which serializes every durable write; phase tasks themselves never
-/// touch the plan.
 async fn apply_phase_outcome(
     app: &AppHandle,
     state: &AppState,
@@ -723,7 +677,6 @@ async fn apply_phase_outcome(
     plan.phases[index].recovery_requested = false;
 
     if outcome.exceeded {
-        // Per-phase budget kill: end only this phase, never the run.
         let reason = outcome.exceeded_message.clone();
         plan.phases[index].status = RunPhaseStatus::Killed;
         plan.phases[index].park_payload = Some(reason.clone());
@@ -932,8 +885,6 @@ async fn apply_phase_outcome(
             detail,
             parked_questions_json,
         }) => {
-            // Store the structured question payload when available, so the
-            // morning report can reconstruct AskUserQuestionCard components.
             let payload = match parked_questions_json {
                 Some(ref json) => format!("__QUESTIONS__{json}__END__ {detail}"),
                 None => detail.clone(),
@@ -952,8 +903,6 @@ async fn apply_phase_outcome(
             plan.phases[index].status = status;
             plan.phases[index].park_payload = Some(message.clone());
             plan.environment.worktree_kept = true;
-            // A non-green phase fails its dependents; independent in-flight
-            // phases continue (approved gated-start answer).
             scheduler::fail_dependents(plan, &execution_id, &message);
             runplan::save(root, plan)?;
             if message.contains("token budget exceeded") {
@@ -973,8 +922,6 @@ async fn apply_phase_outcome(
     }
 }
 
-/// Mark every unfinished phase terminal with one reason. Used by the run-level
-/// cancel and total-wall-clock paths, which stop the whole run by design.
 fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) {
     for phase in &mut plan.phases {
         if scheduler::is_active(phase.status) {
@@ -984,9 +931,6 @@ fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) {
     }
 }
 
-/// The run executor. One turn per run-plan phase, with phases whose
-/// `depends_on` edges are satisfied running concurrently in separate
-/// worktrees up to `RunPlan::max_concurrency`.
 pub(super) async fn execute_run(
     app: &AppHandle,
     state: &AppState,
@@ -1001,11 +945,7 @@ pub(super) async fn execute_run(
     if plan.phases.iter().any(|phase| phase.phase_kind.is_code()) {
         ignore_managed_runs_dir(root);
     }
-    // A cycle would leave every member Waiting forever; reject before any
-    // worktree or provider process exists.
     scheduler::validate_dependency_graph(&plan.phases)?;
-    // Legacy plans start all-Queued; compute the initial gate now. Then
-    // release any phase whose upstream already completed in a prior attempt.
     scheduler::mark_waiting(&mut plan);
     scheduler::reconcile_gates(&mut plan);
     runplan::save(root, &plan)?;
@@ -1027,8 +967,6 @@ pub(super) async fn execute_run(
             runplan::save(root, &plan)?;
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            // Aborting a task after it inserted its session leaves the child
-            // in the cache map; evict again so no orphan process survives.
             for (_, worktree) in running.values() {
                 let _ = terminate_session(state, worktree);
             }
@@ -1062,9 +1000,6 @@ pub(super) async fn execute_run(
             runplan::save(root, &plan)?;
         }
 
-        // Recompute readiness after each preparation: a failure can park a
-        // previously eligible phase or leave another independent phase ready.
-        // Older plans can share one retained worktree across several phases.
         let max = if plan.environment.worktree_path.is_some() {
             1
         } else {
@@ -1139,9 +1074,6 @@ pub(super) async fn execute_run(
             if !scheduler::has_active_phases(&plan) {
                 break;
             }
-            // Active phases but nothing runnable and nothing in flight: the
-            // gate can never open (for example every upstream was parked
-            // before the gate ran). Fail them instead of spinning.
             let stalled: Vec<String> = plan
                 .phases
                 .iter()
@@ -1162,8 +1094,6 @@ pub(super) async fn execute_run(
             break;
         }
 
-        // Wait for one phase to finish, but wake periodically so cancel and
-        // the total-run cap stay responsive while long turns run.
         tokio::select! {
             biased;
             Some((index, id)) = session_updates.recv() => {
@@ -1182,8 +1112,6 @@ pub(super) async fn execute_run(
                         if let Err(error) =
                             apply_phase_outcome(app, state, root, &mut plan, &clock, cancel, outcome).await
                         {
-                            // Bookkeeping failure is fatal for the run, but
-                            // sibling turns must not be left orphaned.
                             for (_, worktree) in running.values() {
                                 let _ = terminate_session(state, worktree);
                             }
@@ -1213,9 +1141,6 @@ pub(super) async fn execute_run(
         }
     }
 
-    // A `Waiting` phase left after the loop has no run left to satisfy it:
-    // park it so it is visible in the morning report rather than waiting
-    // forever unattended (`prd-agent-handoff` Phase 2).
     run_executor::park_waiting_at_run_end(&mut plan, "run ended with an unmet handoff dependency")?;
     plan.wall_clock_secs = clock.elapsed().as_secs();
     finalize_worktree(&mut plan);
@@ -1251,9 +1176,6 @@ pub(super) async fn execute_run(
     Ok(())
 }
 
-/// Why a phase could not be prepared. A missing roster entry is recoverable
-/// (park, user fixes the roster and retries); every other preparation error
-/// is a hard failure for that phase only.
 enum PhasePrepareError {
     Failed(String),
     Parked(String),
@@ -1303,7 +1225,6 @@ pub(super) fn append_approved_artifacts(
     Ok(())
 }
 
-/// Prepare the phase's provider directory, input artifacts and prompt.
 fn prepare_phase(
     app: &AppHandle,
     state: &AppState,

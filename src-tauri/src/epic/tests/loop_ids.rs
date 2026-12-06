@@ -46,13 +46,13 @@ fn test_is_valid_loop_id_shape() {
         assert!(is_valid_loop_id_shape(valid), "{valid} should be valid");
     }
     for invalid in [
-        "nodashnoslash", // no '/'
-        "/slug",         // empty namespace
-        "ns/",           // empty slug
-        "a/b/c",         // two slashes
-        "Upper/lower",   // uppercase
-        "ns/slu_g",      // underscore
-        "ns/slu.g",      // dot
+        "nodashnoslash",
+        "/slug",
+        "ns/",
+        "a/b/c",
+        "Upper/lower",
+        "ns/slu_g",
+        "ns/slu.g",
         "",
     ] {
         assert!(
@@ -191,7 +191,6 @@ description: >
         .expect_err("should reject a loop that already has an id");
     assert!(matches!(err, AppError::Conflict(_)));
 
-    // File must be untouched.
     let new_content =
         std::fs::read_to_string(dir.join("docs").join("epics").join("e").join("prd-a.md")).unwrap();
     assert_eq!(new_content, body);
@@ -250,22 +249,12 @@ fn test_assign_loop_id_collision_scoped_to_epic() {
              - [ ] Dup\n",
     );
 
-    // "Dup" kebab-cases to the same base slug as the existing `e/dup` id
-    // in prd-a.md — the epic-scoped collision check must bump it to -2.
     let assigned = assign_loop_id(&dir, "e", "prd-b.md", "Dup").unwrap();
     assert_eq!(assigned, "e/dup-2");
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Round-trips `assign_loop_id` against this repo's own real PRD file
-/// (not a synthetic fixture) — `docs/epics/optimization/prd-memory-hygiene.md`,
-/// whose unchecked items sit among wrapped list items, prose, headers,
-/// and blank lines. Copies the real file into a temp repo (so the actual
-/// tracked file is never mutated), doctors the first unchecked item to be
-/// id-less, and asserts every line except the target is byte-for-byte
-/// identical, and the target line only gains the id prefix with its
-/// checked state unchanged.
 #[test]
 fn test_assign_loop_id_round_trips_against_real_repo_prd() {
     let real_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -276,11 +265,6 @@ fn test_assign_loop_id_round_trips_against_real_repo_prd() {
         .join("prd-memory-hygiene.md");
     let original = std::fs::read_to_string(&real_path)
         .expect("this repo's own prd-memory-hygiene.md must exist");
-    // Pick the first checklist item (checked or not) and strip any
-    // existing `` `epic/slug` `` id prefix, so the fixture is an id-less
-    // unchecked item whatever state the real file is in (items gain ids
-    // and check off as loops are queued and run). ponytail: panics if the
-    // PRD ever loses all checklist items — add one back then.
     let (doctored, title) = original
         .lines()
         .find_map(|l| {
@@ -346,8 +330,6 @@ fn test_parse_phase_loops_extracts_well_formed_id() {
 
 #[test]
 fn test_parse_phase_loops_malformed_id_falls_back_to_legacy() {
-    // Uppercase + underscore aren't valid ID bytes → the token stays in the
-    // title and the item parses as ID-less (validate_loop_ids flags it).
     let loops = parse_phase_loops("- [ ] `Bad_ID/x` Do thing".lines());
     assert_eq!(loops.len(), 1);
     assert!(loops[0].id.is_none());
@@ -416,9 +398,6 @@ fn test_validate_loop_ids_flags_duplicate_across_prds() {
 
 #[test]
 fn test_validate_loop_ids_ignores_prose_code_identifier() {
-    // A backtick token with no `/` is an ordinary code identifier in prose
-    // (`get_epics`, `Bash`, `EpicsView.tsx`), not an ID attempt — 0.2.0 PRDs
-    // legitimately write items like `` - [ ] `get_epics` enriches … ``.
     let dir = create_temp_repo();
     write_prd(
         &dir,

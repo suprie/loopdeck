@@ -1,5 +1,3 @@
-//! Publish queued runs to the frontend event streams and OS notifications.
-
 use crate::agents::ClaudeEvent;
 use crate::provider_event::{
     Provider, RunEvent, RunEventEnvelope, RunEventPayload, TerminalOutcome,
@@ -15,14 +13,8 @@ use uuid::Uuid;
 
 const RUN_QUEUE_EVENT: &str = "run-queue-event";
 
-/// Additive normalized event topic. The legacy `RUN_QUEUE_EVENT` above keeps
-/// its exact `ClaudeEvent` payload; this stream carries the provider-neutral
-/// `RunEvent` produced by the same adapter conversion.
 const RUN_EVENT_TOPIC: &str = "run-event";
 
-/// A `Channel<RunEvent>` whose sink re-broadcasts on the app-wide topic. The
-/// detached executor cannot hold a frontend-owned IPC channel, so this
-/// mirrors the legacy channel's re-emit trick.
 pub(super) fn normalized_run_channel(
     app: AppHandle,
     project_path: String,
@@ -131,10 +123,6 @@ pub(super) fn emit_run_queue_terminal(
     }
 }
 
-/// Send an OS notification for a terminal run transition (prd-wake-up Phase 1).
-/// Three call sites, per the PRD: run completed, budget kill, all phases parked.
-/// On click, the OS activates the app; we focus the main window so the morning
-/// report is the first thing the user sees.
 pub(super) fn notify_run_terminal(app: &AppHandle, root: &Path, title: &str, body: &str) {
     let project_name = root
         .file_name()
@@ -143,7 +131,6 @@ pub(super) fn notify_run_terminal(app: &AppHandle, root: &Path, title: &str, bod
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         warn!("failed to send OS notification for run \"{project_name}\": {e}");
     }
-    // Focus the main window so clicking the notification lands on the report.
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_focus();
     }

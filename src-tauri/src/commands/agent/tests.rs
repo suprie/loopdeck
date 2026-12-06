@@ -36,7 +36,6 @@ fn attachment(data: &str) -> Attachment {
     }
 }
 
-/// Vectors from RFC 4648 §10, which exercise all three padding cases.
 #[test]
 fn base64_encode_matches_rfc4648_vectors() {
     assert_eq!(base64_encode(b""), "");
@@ -48,16 +47,12 @@ fn base64_encode_matches_rfc4648_vectors() {
     assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
 }
 
-/// Exercises the `+` and `/` end of the alphabet, which the ASCII-only
-/// vectors above never reach.
 #[test]
 fn base64_encode_covers_the_high_alphabet() {
     assert_eq!(base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");
     assert_eq!(base64_encode(&[0x00, 0x00, 0x00]), "AAAA");
 }
 
-/// The drag-and-drop path end to end on the backend side: a real file on
-/// disk in, a validated attachment out.
 #[tokio::test]
 async fn read_image_attachment_encodes_a_file_from_disk() {
     let dir = std::env::temp_dir().join(format!("loopdeck-attach-{}", uuid::Uuid::new_v4()));
@@ -71,7 +66,6 @@ async fn read_image_attachment_encodes_a_file_from_disk() {
 
     assert_eq!(attachment.media_type, "image/png");
     assert_eq!(attachment.data, "Zm9vYmFy");
-    // The result must survive the same boundary a pasted image crosses.
     validate_attachments(vec![attachment]).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -91,7 +85,6 @@ async fn read_image_attachment_rejects_a_non_image_extension() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Extension casing comes from the OS, not from us.
 #[tokio::test]
 async fn read_image_attachment_accepts_uppercase_extensions() {
     let dir = std::env::temp_dir().join(format!("loopdeck-attach-{}", uuid::Uuid::new_v4()));
@@ -123,8 +116,6 @@ fn validate_rejects_unsupported_media_type() {
     assert!(matches!(err, AppError::Limit(_)), "got {err:?}");
 }
 
-/// A `data:` prefix or line-wrapped base64 would corrupt the single-line
-/// NDJSON turn, so it must not reach the session layer.
 #[test]
 fn validate_rejects_non_bare_base64() {
     let wrapped = validate_attachments(vec![attachment("Zm9v\nYmFy")]).unwrap_err();
@@ -149,8 +140,6 @@ fn validate_rejects_an_oversized_single_attachment() {
     assert!(matches!(err, AppError::Limit(_)), "got {err:?}");
 }
 
-/// Each image can be under the per-image cap while the turn as a whole
-/// still writes an unreasonable NDJSON line.
 #[test]
 fn validate_rejects_an_oversized_total_across_attachments() {
     let each = attachment(&"A".repeat(limits::ATTACHMENT_MAX_BYTES));
@@ -266,10 +255,6 @@ fn build_prompt_falls_back_when_no_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `collect_pending_questions` is the pure core of the
-/// `list_pending_questions` command. Plant a slot directly into a fresh
-/// map (no AppState needed) and assert it round-trips path + payload, and
-/// that an empty slot is skipped.
 #[test]
 fn collect_pending_questions_reports_planted_and_skips_empty() {
     use crate::agents::{AskUserQuestionOption, AskUserQuestionSpec};
@@ -291,7 +276,6 @@ fn collect_pending_questions_reports_planted_and_skips_empty() {
         }],
         sender: None,
     })));
-    // path_b's slot exists but is empty (no question parked) — must be skipped.
     let slot_b: QuestionSlot = Arc::new(Mutex::new(None));
 
     let mut map: HashMap<PathBuf, QuestionSlot> = HashMap::new();
@@ -307,7 +291,6 @@ fn collect_pending_questions_reports_planted_and_skips_empty() {
     assert_eq!(entry.questions.len(), 1);
     assert_eq!(entry.questions[0].header, "Frontend");
 
-    // Clearing the planted slot yields an empty list.
     {
         let m = pending.lock().unwrap();
         m.get(&path_a).unwrap().lock().unwrap().take();

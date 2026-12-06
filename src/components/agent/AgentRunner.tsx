@@ -11,19 +11,6 @@ import { relativeTime } from "../../lib/time";
 import { cn } from "../../lib/utils";
 
 /**
- * Top-level Agent page.
- *
- * Replaces the legacy terminal runner with the same chat surface used inside
- * ProjectDetail's Agent tab (`AgentPanel`). Layout: a left project-picker
- * (sorted so projects with live agent activity float to the top) and the chat
- * surface on the right. Selecting a project mounts `AgentPanel` against it,
- * which owns the streaming orchestration, conversation history, and the
- * AskUserQuestion / manual-approval cards.
- *
- * The picker reads pending requests from the shared store so it responds
- * immediately when a project needs an answer or approval.
- */
-/**
  * Module-level last selection. Survives unmount/remount when the user navigates
  * away from /agent and back, so they don't lose their picked project. Falls
  * back to the first project if the saved one is gone.

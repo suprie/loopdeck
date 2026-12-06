@@ -10,7 +10,6 @@ async function reconcile<T extends { path: string; requestId: string }>(
   const previous = getCurrent();
   try {
     const entries = await load();
-    // A stream event can arrive after the backend took this snapshot.
     if (getCurrent() !== previous) return;
     const current = Object.entries(previous);
     if (entries.length === current.length && current.every(([path, pending]) =>

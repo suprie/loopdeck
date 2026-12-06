@@ -1240,7 +1240,6 @@ export interface ConversationTurn {
   session_id?: string;
   /** Whether the assistant turn was an error. Always false for user turns. */
   is_error?: boolean;
-  /** Why the run stopped before an assistant reply. Older transcripts retain their original kinds. */
   interrupt_kind?: "stopped" | "interrupted" | "process_exited" | "approval_timeout" | "question_timeout";
   /** Token usage + cost (assistant turns only, when reported). */
   usage?: UsageInfo;
