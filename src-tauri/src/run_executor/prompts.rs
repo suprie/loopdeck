@@ -58,7 +58,7 @@ pub(crate) fn build_artifact_phase_prompt(
     let phase = &plan.phases[index];
     let project = plan.project.display();
     let mut prompt = format!(
-        "Run phase `{id}` ({title}) in this unattended LoopDeck run. Read the phase \
+        "Run phase `{id}` ({title}) in this unattended Selasar run. Read the phase \
          criteria in `{project}/docs/epics/{epic}/{prd}.md`. The executor owns run \
          state. Keep output inside `{dir}`. Leave the project checkout unchanged. \
          This phase uses a review gate. Skip code verification and Git delivery.",
@@ -168,7 +168,7 @@ pub(crate) fn build_combined_phase_prompt(
     );
     if draft_pr_authorized {
         prompt.push_str(&format!(
-            "\n\nLoopDeck will handle delivery after verification. Leave the verified files in \
+            "\n\nSelasar will handle delivery after verification. Leave the verified files in \
              this worktree. Do not commit, push, or open a PR. Include the full per-criterion \
              verifier table in your final response, followed by the exact verdict. \
              Phase budget: {} tokens and {} seconds. Total run budget: {} seconds.",

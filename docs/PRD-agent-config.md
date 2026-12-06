@@ -8,7 +8,7 @@
 
 Move agent configuration (API provider, model, auth token, effort level) from
 hardcoded constants in `src-tauri/src/agents.rs` into the global config file at
-`~/.config/loopdeck/config.yaml`. One agent config for all LoopDeck-tracked
+`~/.config/loopdeck/config.yaml`. One agent config for all Selasar-tracked
 projects — simple, single-provider, single-key.
 
 Per-project overrides are deferred to a future release.

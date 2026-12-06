@@ -93,6 +93,6 @@ Delegate every `.loopdeck/` write (legacy mode) and the format details to
   planning agents. If the plan looks wrong, surface it to the user — do not
   rewrite it.
 - **Memory writes go through `loopdeck:memory`.** Consistent formats are what
-  make LoopDeck's UI and future sessions able to read the result.
+  make Selasar's UI and future sessions able to read the result.
 - **Truthful recording.** If a loop is abandoned or only partially done, say so
   in `## History` — do not mark incomplete work as `completed`.

@@ -221,7 +221,7 @@ fires again. Logged, not silent.
 - [x] `skill-split/refresh-skills-command` `refresh_skills(project_path)` IPC command (wraps version-aware `copy_skills`) — `commands/project.rs::refresh_skills`
 - [x] `skill-split/refresh-skills-button` "Refresh skills" button in ProjectDetail Overview tab (next to Rescan) — `ProjectDetail.tsx`
 - [x] `skill-split/prefix-convention-doc` Document the `loopdeck-` prefix convention in CONTRIBUTING (or a stub for 0.2.0) — no `CONTRIBUTING.md` exists in this repo yet; still open
-- [x] `skill-split/dogfood-refresh` Run Refresh on LoopDeck's own repo; verify the three new skills land — **note:** under Option A the old orchestrator is expected to remain, not be gone. Not yet exercised directly against this repo's own `.claude/skills/` (gitignored, currently absent locally); still open
+- [x] `skill-split/dogfood-refresh` Run Refresh on Selasar's own repo; verify the three new skills land — **note:** under Option A the old orchestrator is expected to remain, not be gone. Not yet exercised directly against this repo's own `.claude/skills/` (gitignored, currently absent locally); still open
 
 ## Open Questions
 
