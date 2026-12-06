@@ -44,6 +44,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## History
 
+### 2026-12-06 — Trial task-first Codex runs
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Added PRD-free Codex tasks to Project Overview with isolated worktrees, saved diffs, and recovery reasons, then verified the workflow with a live Codex run in a temporary repository.
+
 ### 2026-11-24 — Harden operational state import and recovery
 - **Status**: completed
 - **Completed**: 2026-11-24

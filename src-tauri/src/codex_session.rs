@@ -22,11 +22,11 @@ use crate::provider_normalize::{
     redact_value, terminal_outcome_for_error, RunEventChannel, RunEventSink,
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child as StdChild, Command as StdCommand, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -64,6 +64,7 @@ pub struct CodexSession {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     stderr_drain: Option<JoinHandle<()>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
     cwd: PathBuf,
     model: Option<String>,
     effort: Option<String>,
@@ -87,6 +88,44 @@ pub struct CodexSession {
 }
 
 impl CodexSession {
+    pub(crate) fn process_id(&self) -> Option<u32> {
+        self.child.as_ref().and_then(Child::id)
+    }
+
+    pub(crate) fn process_exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.as_mut()?.try_wait().ok().flatten()
+    }
+
+    pub(crate) async fn shutdown(&mut self) -> Result<(), AppError> {
+        self.stdin.take();
+        if let Some(child) = self.child.as_mut() {
+            child.kill().await?;
+        }
+        if let Some(mut drain) = self.stderr_drain.take() {
+            if tokio::time::timeout(Duration::from_millis(250), &mut drain)
+                .await
+                .is_err()
+            {
+                drain.abort();
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stderr_tail(&self) -> String {
+        self.stderr_tail.lock().map_or_else(
+            |_| String::new(),
+            |lines| lines.iter().cloned().collect::<Vec<_>>().join("\n"),
+        )
+    }
+
+    pub(crate) async fn prepare_thread(&mut self) -> Result<String, AppError> {
+        self.ensure_initialized().await?;
+        self.thread_id
+            .clone()
+            .ok_or_else(|| AppError::Agent("Codex did not provide a thread ID".into()))
+    }
+
     /// Attach the separate normalized `RunEvent` stream for this run.
     pub fn attach_run_events(&mut self, channel: RunEventChannel) {
         self.run_event_channel = Some(channel);
@@ -116,7 +155,24 @@ impl CodexSession {
         resume_thread_id: Option<&str>,
         policy: PermissionPolicy,
     ) -> Result<Self, AppError> {
-        let binary = crate::binary::codex()?;
+        Self::spawn_with_binary(
+            crate::binary::codex()?,
+            cwd,
+            config,
+            resume_thread_id,
+            policy,
+            true,
+        )
+    }
+
+    pub(crate) fn spawn_with_binary(
+        binary: &Path,
+        cwd: &Path,
+        config: &AgentConfig,
+        resume_thread_id: Option<&str>,
+        policy: PermissionPolicy,
+        enable_code_mode: bool,
+    ) -> Result<Self, AppError> {
         tracing::info!(
             target: "loopdeck::codex",
             binary = %binary.display(),
@@ -128,15 +184,19 @@ impl CodexSession {
         // Code Mode is optional in the npm distribution. The regular app-server
         // (including request_user_input) must remain usable when the optional
         // sidecar package is not installed.
-        let code_mode_host = match code_mode_host_binary(binary) {
-            Ok(host_binary) => Some(spawn_code_mode_host_binary(&host_binary)?),
-            Err(error) => {
-                tracing::warn!(
-                    target: "loopdeck::codex",
-                    "Codex Code Mode host unavailable; continuing without Code Mode: {error}"
-                );
-                None
+        let code_mode_host = if enable_code_mode {
+            match code_mode_host_binary(binary) {
+                Ok(host_binary) => Some(spawn_code_mode_host_binary(&host_binary)?),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "loopdeck::codex",
+                        "Codex Code Mode host unavailable; continuing without Code Mode: {error}"
+                    );
+                    None
+                }
             }
+        } else {
+            None
         };
         let code_mode_host_url = code_mode_host
             .as_ref()
@@ -173,10 +233,25 @@ impl CodexSession {
             .stderr
             .take()
             .ok_or_else(|| AppError::Agent("Codex app-server stderr unavailable".into()))?;
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let tail = stderr_tail.clone();
         let stderr_drain = tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 tracing::debug!(target: "loopdeck::codex_stderr", "{line}");
+                if !line.trim().is_empty() {
+                    if let Ok(mut tail) = tail.lock() {
+                        if tail.len() == 4 {
+                            tail.pop_front();
+                        }
+                        tail.push_back(
+                            crate::secret_scan::redact_secrets(&line)
+                                .chars()
+                                .take(480)
+                                .collect(),
+                        );
+                    }
+                }
             }
         });
 
@@ -186,6 +261,7 @@ impl CodexSession {
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
             stderr_drain: Some(stderr_drain),
+            stderr_tail,
             cwd: cwd.to_path_buf(),
             model: config.model.clone().filter(|v| !v.is_empty()),
             effort: config.effort.clone().filter(|v| !v.is_empty()),
@@ -1915,6 +1991,7 @@ done
             stdin,
             stdout,
             stderr_drain: None,
+            stderr_tail: Default::default(),
             cwd: std::env::temp_dir(),
             model: None,
             effort: None,
@@ -1960,6 +2037,7 @@ printf '%s\n' \
             child: Some(child),
             code_mode_host: None,
             stderr_drain: None,
+            stderr_tail: Default::default(),
             cwd: std::env::temp_dir(),
             model: None,
             effort: None,

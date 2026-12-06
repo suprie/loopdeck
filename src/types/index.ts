@@ -1269,3 +1269,40 @@ export interface ConversationTurn {
    */
   tasks?: TaskRecord[];
 }
+
+export type LocalTaskStatus =
+  | "running"
+  | "stopped"
+  | "checks_need_attention"
+  | "ready"
+  | "no_changes";
+
+export interface LocalTaskAttempt {
+  id: string;
+  status: LocalTaskStatus;
+  activity: { at: string; message: string }[];
+  reason: string | null;
+  summary: string | null;
+  check_output: string | null;
+  tree: string | null;
+  model_completed: boolean;
+  session_id: string | null;
+}
+
+export interface LocalTaskView {
+  task: {
+    id: string;
+    prompt: string;
+    base: string;
+    check: string[] | null;
+    worktree: string;
+    attempts: LocalTaskAttempt[];
+  };
+  question: { request_id: string; questions: AskUserQuestionSpec[] } | null;
+  retained_files: { path: string; status: string; original_path: string | null }[] | null;
+}
+
+export interface LocalTaskDiff {
+  patch: string;
+  truncated: boolean;
+}

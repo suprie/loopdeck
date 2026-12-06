@@ -2,11 +2,6 @@
 
 _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 
-## 2026-10-14 — Provider events use a versioned semantic envelope
-- **Status**: accepted
-- **Context**: Claude and Codex need a shared durable event meaning before replay and persistence migration.
-- **Consequences**: Added version-1 `RunEvent` with explicit capability gaps, redacted durable fields, diagnostic-only raw references, and exactly-one terminal rules; legacy provider events remain until normalization.
-
 ## 2026-10-14 — SQLite is the target operational store with compatibility exports
 - **Status**: accepted
 - **Context**: `prd-domain-contract` Phase 1 inventory found mutable run, phase, decision, session, and delivery state split across YAML, JSONL, manifests, and `AppState`; the canonical fixture is small, but cross-file atomicity and restart reconciliation are the limiting constraints.
@@ -108,3 +103,9 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: Older retry records could adopt a PR by branch name alone and edit the authored checklist before saving completion.
 - **Consequences**: Retry and Project Overview recovery require passing evidence and a matching PR head. They save a finalization checkpoint before recording completion by stable ID. An unlinked recovered PR stays Delivered pending relinking.
+
+## 2026-12-06 — Start LoopDeck runs from a task
+- **Status**: proposed
+- **Context**: PRD and model verdict dependencies can leave work parked, and phase review adds overhead.
+- **Consequences**: Runs would save their own task, attempt outcomes, and check evidence, with one review item per diff.
+- **Detail**: docs/decisions/task-first-run-workflow.md

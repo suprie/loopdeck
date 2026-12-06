@@ -47,6 +47,8 @@ import type {
   PlanApprovalDecision,
   SkillEntry,
   LogInfo,
+  LocalTaskView,
+  LocalTaskDiff,
 } from "../types";
 
 /**
@@ -1272,4 +1274,32 @@ export async function searchProjectFiles(
  */
 export async function listSkills(path: string): Promise<SkillEntry[]> {
   return invoke<SkillEntry[]>("list_skills", { path });
+}
+
+export function listLocalTasks(path: string): Promise<LocalTaskView[]> {
+  return invoke("list_local_tasks", { path });
+}
+
+export function launchLocalTask(path: string, prompt: string, check?: string): Promise<void> {
+  return invoke("launch_local_task", { path, prompt, check });
+}
+
+export function retryLocalTask(path: string, id: string, resume = false): Promise<void> {
+  return invoke("retry_local_task", { path, id, resume });
+}
+
+export function stopLocalTask(id: string): Promise<void> {
+  return invoke("stop_local_task", { id });
+}
+
+export function answerLocalTask(
+  id: string,
+  requestId: string,
+  answers: AskUserQuestionAnswers,
+): Promise<void> {
+  return invoke("answer_local_task", { id, requestId, answers });
+}
+
+export function localTaskDiff(path: string, id: string): Promise<LocalTaskDiff> {
+  return invoke("local_task_diff", { path, id });
 }

@@ -29,6 +29,7 @@ import { shouldAutoSelectNightVariant, hasQueueablePhases } from "../../lib/nigh
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
+import { LocalTasks } from "./LocalTasks";
 import { EditDescription } from "./EditDescription";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { LoopsPanel } from "./LoopsPanel";
@@ -679,6 +680,7 @@ function OverviewTab({
     <div className="mx-auto max-w-2xl">
       <h2 className="mb-5 text-sm font-semibold tracking-tight">Overview</h2>
       {lastRun}
+      <LocalTasks key={project.path} path={project.path} />
 
       <div className="rounded-xl border border-border bg-card p-6 shadow-[var(--shadow-sm)]">
         <Section label="Path">

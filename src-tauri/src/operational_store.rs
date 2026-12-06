@@ -220,6 +220,34 @@ pub(crate) fn update_document(
     update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
 ) -> Result<(), AppError> {
     load_document(project, kind, legacy_path)?;
+    update_current_document(project, kind, update)
+}
+
+pub(crate) fn load_current_document(
+    project: &Path,
+    kind: &str,
+) -> Result<Option<String>, AppError> {
+    let db_path = app_database_path(project)?;
+    let key = project_key(project);
+    let kind = kind.to_owned();
+    sync(move || async move {
+        let pool = open(db_path).await?;
+        sqlx::query_scalar(
+            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
+        )
+        .bind(key)
+        .bind(kind)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))
+    })
+}
+
+pub(crate) fn update_current_document(
+    project: &Path,
+    kind: &str,
+    update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
+) -> Result<(), AppError> {
     let db_path = app_database_path(project)?;
     let key = project_key(project);
     let kind = kind.to_owned();

@@ -41,6 +41,7 @@ mod secret_scan;
 mod secrets;
 mod skills;
 mod state_cli;
+mod task_run;
 #[allow(dead_code)]
 mod transition;
 
@@ -173,6 +174,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
+        .manage(task_run::TaskRuntime::default())
         .manage(AppState {
             config: Mutex::new(config),
             claude_sessions: Mutex::new(HashMap::new()),
@@ -185,6 +187,12 @@ pub fn run() {
             multi_agent_manifest_locks: Mutex::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
+            task_run::list_local_tasks,
+            task_run::launch_local_task,
+            task_run::retry_local_task,
+            task_run::stop_local_task,
+            task_run::answer_local_task,
+            task_run::local_task_diff,
             // Composer + scan (composer.rs)
             commands::composer::list_dir_entries,
             commands::composer::search_project_files,
