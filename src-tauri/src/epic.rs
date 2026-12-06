@@ -16,15 +16,20 @@
 use crate::error::AppError;
 use crate::{limits, memory, paths, persist};
 use chrono::Utc;
-use prd_markdown::{
-    is_valid_loop_id_shape, parse_prd_phases, split_frontmatter, split_leading_backtick,
-    split_loop_id,
-};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod checklist;
+mod frontmatter;
 mod prd_markdown;
+mod validation;
+
+pub use checklist::{assign_loop_id, toggle_prd_loop};
+pub use frontmatter::{migrate_prd_order, set_prd_order, set_prd_status};
+pub use validation::validate_loop_ids;
+
+use frontmatter::{parse_epic_readme, read_prds};
 
 /// YAML frontmatter for an epic README.
 ///
@@ -305,6 +310,85 @@ pub fn find_replacement_loop_id(repo_path: &Path, prior: &LoopLocation) -> Optio
     (matches.len() == 1).then(|| matches.into_iter().next().expect("one match"))
 }
 
+pub(crate) fn unique_loop_location(
+    repo_path: &Path,
+    loop_id: &str,
+) -> Result<(String, LoopLocation), AppError> {
+    let mut matches = Vec::new();
+    for epic in parse_epics(repo_path) {
+        for prd in epic.prds {
+            for phase in prd.phases {
+                for item in phase.loops {
+                    if item.id.as_deref() == Some(loop_id) {
+                        matches.push((
+                            format!("{}/{}", epic.slug, prd.file),
+                            LoopLocation {
+                                epic: epic.slug.clone(),
+                                prd: prd.slug.clone(),
+                                phase: phase.name.clone(),
+                                title: item.title,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let [(file, location)] = matches.as_slice() else {
+        return Err(AppError::Conflict(format!(
+            "expected one PRD checklist item for {loop_id}"
+        )));
+    };
+    Ok((file.clone(), location.clone()))
+}
+
+/// Generate a collision-free stable loop ID for a new checklist item.
+///
+/// Kebab-cases `title` (lowercase, non-alphanumeric runs collapsed to a
+/// single hyphen, leading/trailing hyphens trimmed) and scopes it under
+/// `epic_slug` as `<epic_slug>/<title-slug>`. If that ID is already present
+/// in `existing_ids`, appends `-2`, `-3`, ... until unique.
+///
+/// Pure: no I/O — the caller supplies `existing_ids` (e.g. every ID already
+/// found across `docs/epics/` by `validate_loop_ids`/`parse_epics`). Used by
+/// [`assign_loop_id`] to mint the ID it writes into the checklist line.
+pub fn generate_loop_id(epic_slug: &str, title: &str, existing_ids: &[String]) -> String {
+    let slug = kebab_case(title);
+    let base = format!("{epic_slug}/{slug}");
+    if !existing_ids.iter().any(|id| id == &base) {
+        return base;
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{epic_slug}/{slug}-{n}");
+        if !existing_ids.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Lowercase `title`, collapsing any run of non-alphanumeric characters into
+/// a single hyphen, and trim a leading/trailing hyphen left by punctuation at
+/// either end.
+fn kebab_case(title: &str) -> String {
+    let mut result = String::with_capacity(title.len());
+    let mut prev_hyphen = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            result.push(ch.to_ascii_lowercase());
+            prev_hyphen = false;
+        } else if !prev_hyphen && !result.is_empty() {
+            result.push('-');
+            prev_hyphen = true;
+        }
+    }
+    if result.ends_with('-') {
+        result.pop();
+    }
+    result
+}
+
 /// Promote a PRD checklist item into `.loopdeck/loops.md ## Current`.
 ///
 /// The bridge between the spec layer (intention) and the runtime layer
@@ -370,384 +454,6 @@ pub fn promote_epic_loop(
 
     let rewritten = replace_current_section(&content, &new_current);
     persist::atomic_write(&loops_file, &rewritten)?;
-    Ok(())
-}
-/// Toggle a `- [ ]` / `- [x]` checklist item inside a PRD's `## Phases` body.
-///
-/// The manual-sync action from `prd-epics-view.md` (Phase 4, P2): lets the human
-/// mark a planned loop done (or un-mark it) without waiting for a History match.
-/// Matches by the item text (trimmed comparison) and toggles the first match.
-///
-/// Returns `Ok(true)` if toggled to checked, `Ok(false)` if toggled to unchecked.
-pub fn toggle_prd_loop(
-    repo_path: &Path,
-    epic_slug: &str,
-    prd_filename: &str,
-    loop_title: &str,
-) -> Result<bool, AppError> {
-    // Containment: `epic_slug` and `prd_filename` are joined into a filesystem
-    // path, so route them through the shared boundary helper under the
-    // canonical `docs/epics/` root. This rejects `../` in either field (which
-    // would otherwise escape `docs/epics/` and read/write an arbitrary file)
-    // and symlink-redirected prefixes. `must_exist = false` lets the resolver
-    // canonicalize the parent without failing on the not-yet-checked target;
-    // the explicit `exists()` below then gives the friendly not-found error.
-    let epics_root = repo_path
-        .join("docs")
-        .join("epics")
-        .canonicalize()
-        .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-    let prd_path =
-        paths::resolve_within(&epics_root, &format!("{epic_slug}/{prd_filename}"), false)?;
-
-    if !prd_path.exists() {
-        return Err(AppError::ProjectNotFound(format!(
-            "PRD file not found: {epic_slug}/{prd_filename}"
-        )));
-    }
-
-    let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
-    let needle = loop_title.trim();
-    let mut found: Option<(usize, bool)> = None;
-
-    for (i, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
-        let (rest, checked) = if let Some(r) = trimmed.strip_prefix("- [ ] ") {
-            (r, false)
-        } else if let Some(r) = trimmed
-            .strip_prefix("- [x] ")
-            .or_else(|| trimmed.strip_prefix("- [X] "))
-        {
-            (r, true)
-        } else {
-            continue;
-        };
-        // Titles parsed off a checklist line drop a leading `` `id` `` token
-        // (`split_loop_id`), so callers address items by id-less title. Strip
-        // the token here too or every ID-bearing line stops matching.
-        if split_loop_id(rest).1 == needle {
-            found = Some((i, checked));
-            break;
-        }
-    }
-
-    let (line_idx, currently_checked) = found.ok_or_else(|| {
-        AppError::ProjectNotFound(format!(
-            "checklist item not found in {}: {loop_title}",
-            prd_path.display()
-        ))
-    })?;
-
-    let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
-    let old_line = &lines[line_idx];
-    let indent = old_line.len() - old_line.trim_start().len();
-    let new_box = if currently_checked { "- [ ]" } else { "- [x]" };
-    let item_text = old_line.trim()[6..].trim_start();
-    lines[line_idx] = format!("{}{} {}", " ".repeat(indent), new_box, item_text);
-
-    let new_content = lines.join("\n");
-    persist::atomic_write(&prd_path, &new_content)?;
-    Ok(!currently_checked)
-}
-
-/// Mark a checklist item complete without ever reopening one that is already
-/// checked. Delivery automation uses this idempotent form after a PR URL has
-/// been recorded; the interactive UI keeps `toggle_prd_loop` for deliberate
-/// manual corrections.
-#[cfg(test)]
-fn complete_prd_loop(
-    repo_path: &Path,
-    epic_slug: &str,
-    prd_filename: &str,
-    loop_title: &str,
-) -> Result<(), AppError> {
-    // Callers address the PRD either by frontmatter slug (`find_loop_by_id`
-    // returns `prd.slug`, no `.md`) or by filename (the interactive UI passes
-    // `prd.file`). Accept both so delivery automation can resolve the file.
-    let prd = parse_epics(repo_path)
-        .into_iter()
-        .find(|epic| epic.slug == epic_slug)
-        .and_then(|epic| {
-            epic.prds
-                .into_iter()
-                .find(|prd| prd.slug == prd_filename || prd.file == prd_filename)
-        })
-        .ok_or_else(|| {
-            AppError::ProjectNotFound(format!("PRD file not found: {epic_slug}/{prd_filename}"))
-        })?;
-
-    let already_complete = prd
-        .phases
-        .into_iter()
-        .flat_map(|phase| phase.loops)
-        .find(|item| item.title == loop_title)
-        .map(|item| item.checked)
-        .ok_or_else(|| {
-            AppError::ProjectNotFound(format!(
-                "checklist item not found in {epic_slug}/{}: {loop_title}",
-                prd.file
-            ))
-        })?;
-
-    if !already_complete {
-        toggle_prd_loop(repo_path, epic_slug, &prd.file, loop_title)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn unique_loop_location(
-    repo_path: &Path,
-    loop_id: &str,
-) -> Result<(String, LoopLocation), AppError> {
-    let mut matches = Vec::new();
-    for epic in parse_epics(repo_path) {
-        for prd in epic.prds {
-            for phase in prd.phases {
-                for item in phase.loops {
-                    if item.id.as_deref() == Some(loop_id) {
-                        matches.push((
-                            format!("{}/{}", epic.slug, prd.file),
-                            LoopLocation {
-                                epic: epic.slug.clone(),
-                                prd: prd.slug.clone(),
-                                phase: phase.name.clone(),
-                                title: item.title,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    let [(file, location)] = matches.as_slice() else {
-        return Err(AppError::Conflict(format!(
-            "expected one PRD checklist item for {loop_id}"
-        )));
-    };
-    Ok((file.clone(), location.clone()))
-}
-
-/// Set a PRD's `status:` frontmatter field, rewriting only that line.
-///
-/// Restricted to the [`PrdFrontmatter`] status vocabulary (`proposed`,
-/// `accepted`, `completed`) so a stray typo can't corrupt the field the
-/// epics view badges on. The `status:` search is bounded to the frontmatter
-/// fence (before the second `---`) so a PRD whose body happens to contain a
-/// `status:` line (e.g. in a code block) is never mistaken for the field.
-pub fn set_prd_status(
-    repo_path: &Path,
-    epic_slug: &str,
-    prd_filename: &str,
-    status: &str,
-) -> Result<(), AppError> {
-    if !matches!(status, "proposed" | "accepted" | "completed") {
-        return Err(AppError::Config(format!("invalid PRD status: {status}")));
-    }
-
-    let epics_root = repo_path
-        .join("docs")
-        .join("epics")
-        .canonicalize()
-        .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-    let prd_path =
-        paths::resolve_within(&epics_root, &format!("{epic_slug}/{prd_filename}"), false)?;
-
-    if !prd_path.exists() {
-        return Err(AppError::ProjectNotFound(format!(
-            "PRD file not found: {epic_slug}/{prd_filename}"
-        )));
-    }
-
-    let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
-    let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
-
-    let mut fence_count = 0;
-    let mut found = false;
-    for line in lines.iter_mut() {
-        if line.trim() == "---" {
-            fence_count += 1;
-            if fence_count >= 2 {
-                break;
-            }
-            continue;
-        }
-        if fence_count == 1 && line.starts_with("status:") {
-            *line = format!("status: {status}");
-            found = true;
-            break;
-        }
-    }
-
-    if !found {
-        return Err(AppError::Config(format!(
-            "PRD frontmatter missing status field: {}",
-            prd_path.display()
-        )));
-    }
-
-    persist::atomic_write(&prd_path, &lines.join("\n"))?;
-    Ok(())
-}
-
-/// Assign a fresh stable ID to an id-less PRD checklist item, rewriting only
-/// that line in place. The write-side counterpart of [`find_loop_by_id`].
-///
-/// Locates the target line the same way [`toggle_prd_loop`] does — by its
-/// current display title, first match wins — then:
-/// - Rejects (`AppError::Conflict`) if that item already carries a stable ID.
-///   Assignment only; an existing ID is never overwritten (PRD Non-Goals).
-/// - Otherwise generates a collision-free `<epic_slug>/<title-slug>` ID via
-///   [`generate_loop_id`], scoped against every ID already parsed under this
-///   epic (matches the PRD's own Design section: same-epic scope, not
-///   repo-wide — ids are namespaced by epic already, so a repo-wide scan
-///   would just re-check IDs that already can't collide).
-/// - Rewrites only the checkbox line: inserts `` `id` `` immediately after
-///   the `- [ ]` / `- [x]` token and leaves the rest of that line — and every
-///   other line in the file — untouched byte-for-byte.
-///
-/// Returns the assigned ID.
-pub fn assign_loop_id(
-    repo_path: &Path,
-    epic_slug: &str,
-    prd_filename: &str,
-    loop_title: &str,
-) -> Result<String, AppError> {
-    let epics_root = repo_path
-        .join("docs")
-        .join("epics")
-        .canonicalize()
-        .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-    let prd_path =
-        paths::resolve_within(&epics_root, &format!("{epic_slug}/{prd_filename}"), false)?;
-
-    if !prd_path.exists() {
-        return Err(AppError::ProjectNotFound(format!(
-            "PRD file not found: {epic_slug}/{prd_filename}"
-        )));
-    }
-
-    let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
-    let needle = loop_title.trim();
-
-    // Locate the target line: same checkbox-prefix detection as
-    // `parse_phase_loops`, keeping the exact matched prefix text (so
-    // "- [X] " casing round-trips) and the untouched remainder.
-    let mut found: Option<(usize, &'static str, Option<String>)> = None;
-    for (i, line) in content.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let prefix = if trimmed.starts_with("- [ ] ") {
-            "- [ ] "
-        } else if trimmed.starts_with("- [x] ") {
-            "- [x] "
-        } else if trimmed.starts_with("- [X] ") {
-            "- [X] "
-        } else {
-            continue;
-        };
-        let rest = &trimmed[prefix.len()..];
-        let (id, title) = split_loop_id(rest);
-        if title.trim() == needle {
-            found = Some((i, prefix, id));
-            break;
-        }
-    }
-
-    let (line_idx, prefix, existing_id) = found.ok_or_else(|| {
-        AppError::ProjectNotFound(format!(
-            "checklist item not found in {}: {loop_title}",
-            prd_path.display()
-        ))
-    })?;
-
-    if let Some(id) = existing_id {
-        return Err(AppError::Conflict(format!(
-            "loop already has an id (`{id}`) — assign-loop-id never overwrites an existing id"
-        )));
-    }
-
-    // Collision scope: every ID already parsed under this loop's own epic.
-    let existing_ids: Vec<String> = parse_epics(repo_path)
-        .into_iter()
-        .find(|e| e.slug == epic_slug)
-        .map(|epic| {
-            epic.prds
-                .iter()
-                .flat_map(|prd| prd.phases.iter())
-                .flat_map(|phase| phase.loops.iter())
-                .filter_map(|l| l.id.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let new_id = generate_loop_id(epic_slug, loop_title, &existing_ids);
-
-    let lines: Vec<&str> = content.split('\n').collect();
-    let old_line = lines[line_idx];
-    let indent_len = old_line.len() - old_line.trim_start().len();
-    let indent = &old_line[..indent_len];
-    let rest = &old_line[indent_len + prefix.len()..];
-    let new_line = format!("{indent}{prefix}`{new_id}` {rest}");
-
-    let mut new_lines = lines;
-    let owned_new_line = new_line;
-    new_lines[line_idx] = &owned_new_line;
-    let new_content = new_lines.join("\n");
-
-    persist::atomic_write(&prd_path, &new_content)?;
-    Ok(new_id)
-}
-
-/// Resolve a relative path under `docs/epics/` to an absolute, sandbox-safe
-/// path. The traversal / absolute / symlink-escape checks are delegated to the
-/// shared [`crate::paths::resolve_within`] helper (PRD FR3); this wrapper only
-/// adds the spec-specific `.md` extension requirement and canonicalizes the
-/// `docs/epics/` root.
-///
-/// - `must_exist: true` (reads): the target is canonicalized — symlinks
-///   pointing outside the root resolve out and are rejected.
-/// - `must_exist: false` (writes): the target may not exist yet, so the
-///   longest existing ancestor is canonicalized and the rest re-appended.
-fn resolve_spec_path(
-    repo_path: &Path,
-    rel_path: &str,
-    must_exist: bool,
-) -> Result<PathBuf, AppError> {
-    if !rel_path.ends_with(".md") {
-        return Err(AppError::InvalidPath(format!(
-            "spec file must be a .md file: {rel_path}"
-        )));
-    }
-
-    let epics_root = repo_path
-        .join("docs")
-        .join("epics")
-        .canonicalize()
-        .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-
-    paths::resolve_within(&epics_root, rel_path, must_exist)
-}
-
-/// Read a spec file under `docs/epics/`. The relative path is sandboxed —
-/// `../` escapes and symlinks pointing outside the root are rejected.
-pub fn read_spec_file(repo_path: &Path, rel_path: &str) -> Result<String, AppError> {
-    let path = resolve_spec_path(repo_path, rel_path, true)?;
-    // Bounded read (PRD FR4): spec Markdown is untrusted content under the
-    // project; cap so a planted oversized file isn't loaded wholly into memory.
-    let content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
-    Ok(content)
-}
-
-/// Write (create or overwrite) a spec file under `docs/epics/`. The relative
-/// path is sandboxed. Does not re-parse the frontmatter — it's a raw write; a
-/// broken file will be logged and skipped by the next `parse_epics` call.
-pub fn write_spec_file(repo_path: &Path, rel_path: &str, content: &str) -> Result<(), AppError> {
-    let path = resolve_spec_path(repo_path, rel_path, false)?;
-    // atomic_write creates parent dirs itself, but keep the explicit
-    // create_dir_all so a missing-parent failure surfaces with the resolver's
-    // path semantics rather than the atomic_write temp path.
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    persist::atomic_write(&path, content)?;
     Ok(())
 }
 
@@ -816,271 +522,59 @@ fn replace_current_section(content: &str, new_current: &str) -> String {
     out
 }
 
-/// Parse a single epic README into an `Epic` (no PRDs attached).
+/// Resolve a relative path under `docs/epics/` to an absolute, sandbox-safe
+/// path. The traversal / absolute / symlink-escape checks are delegated to the
+/// shared [`crate::paths::resolve_within`] helper (PRD FR3); this wrapper only
+/// adds the spec-specific `.md` extension requirement and canonicalizes the
+/// `docs/epics/` root.
 ///
-/// Strict on frontmatter: a missing required field surfaces as
-/// `AppError::Yaml` (carrying the serde_yaml error). Missing frontmatter
-/// entirely is `AppError::Config` naming the file.
-fn parse_epic_readme(path: &Path) -> Result<Epic, AppError> {
-    let content = limits::read_bounded_to_string(path, limits::SPEC_MAX_BYTES)?;
-    let (fm_str, _body) = split_frontmatter(&content).ok_or_else(|| {
-        AppError::Config(format!(
-            "epic README missing YAML frontmatter: {}",
-            path.display()
-        ))
-    })?;
-    let fm: EpicFrontmatter = serde_yaml::from_str(fm_str)?;
-
-    let dir = path
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-
-    Ok(Epic {
-        slug: fm.slug,
-        title: fm.title,
-        milestone: fm.milestone,
-        status: fm.status,
-        description: fm.description,
-        started: fm.started,
-        completed: fm.completed,
-        owner: fm.owner,
-        dir,
-        prds: Vec::new(),
-    })
-}
-
-fn parse_prd(path: &Path) -> Result<Prd, AppError> {
-    let content = limits::read_bounded_to_string(path, limits::SPEC_MAX_BYTES)?;
-    let (fm_str, body) = split_frontmatter(&content).ok_or_else(|| {
-        AppError::Config(format!("PRD missing YAML frontmatter: {}", path.display()))
-    })?;
-    let fm: PrdFrontmatter = serde_yaml::from_str(fm_str)?;
-
-    let file = path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
-
-    Ok(Prd {
-        slug: fm.prd,
-        epic: fm.epic,
-        status: fm.status,
-        description: fm.description,
-        milestone: fm.milestone,
-        file,
-        order: fm.order,
-        phases: parse_prd_phases(body),
-    })
-}
-
-/// Read and parse every `prd-*.md` co-located with an epic README.
-///
-/// Malformed PRDs are logged and skipped. Returns PRDs ordered by their
-/// `order:` frontmatter field (lower first); PRDs without one fall back to
-/// their position in the README's `## PRD Index` table, then filename. This
-/// is read-only — it never writes `order:` back. Use
-/// [`migrate_prd_order`] (an explicit, user-triggered command) to persist
-/// the derived order once so it becomes editable.
-fn read_prds(epic_dir: &Path) -> Vec<Prd> {
-    let mut prds: Vec<Prd> = Vec::new();
-    let entries = match std::fs::read_dir(epic_dir) {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|f| f.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("prd-") || !name.ends_with(".md") {
-            continue;
-        }
-        match parse_prd(&path) {
-            Ok(prd) => prds.push(prd),
-            Err(e) => tracing::warn!("failed to parse PRD {}: {e}", path.display()),
-        }
-    }
-    let readme_order = read_prd_index_order(&epic_dir.join("README.md"));
-    sort_prds(&mut prds, &readme_order);
-    prds
-}
-
-/// Sort PRDs by `order:` (lower first), falling back to README PRD Index
-/// position, then filename, for any PRD without an explicit `order:`.
-fn sort_prds(prds: &mut [Prd], readme_order: &[String]) {
-    prds.sort_by(|a, b| {
-        let key = |p: &Prd| {
-            let readme_pos = readme_order
-                .iter()
-                .position(|f| f == &p.file)
-                .unwrap_or(usize::MAX);
-            (p.order.unwrap_or(u32::MAX), readme_pos, p.file.clone())
-        };
-        key(a).cmp(&key(b))
-    });
-}
-
-/// Backfill `order:` onto every PRD in `epic_slug` that's missing one,
-/// deriving each value from the current README/filename-fallback order so
-/// the persisted result matches what the UI already shows. Explicit,
-/// user-triggered migration — never runs as a side effect of a read (a
-/// `parse_epics` call, a test, a background scan) mutating files on disk
-/// unexpectedly.
-///
-/// New values start after the highest explicit `order:` already present in
-/// the epic (0 if none), so PRDs that already opted in keep their rank.
-/// Idempotent: a PRD that already has `order:` is left untouched, and once
-/// every PRD has one this is a no-op. Returns the number of PRDs updated.
-pub fn migrate_prd_order(repo_path: &Path, epic_slug: &str) -> Result<usize, AppError> {
-    let epics_root = repo_path
-        .join("docs")
-        .join("epics")
-        .canonicalize()
-        .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-    let epic_dir = paths::resolve_within(&epics_root, epic_slug, true)?;
-    if !epic_dir.is_dir() {
-        return Err(AppError::ProjectNotFound(format!(
-            "epic not found: {epic_slug}"
-        )));
-    }
-
-    let mut prds = read_prds(&epic_dir);
-    let mut next = prds.iter().filter_map(|p| p.order).max().unwrap_or(0);
-    let mut updated = 0;
-    for prd in prds.iter_mut() {
-        if prd.order.is_some() {
-            continue;
-        }
-        next += 10;
-        write_prd_order(&epic_dir, &prd.file, next)?;
-        prd.order = Some(next);
-        updated += 1;
-    }
-    Ok(updated)
-}
-
-/// Write an `order: N` line into a PRD's frontmatter — replaces an existing
-/// `order:` line in place, or inserts one just before the closing `---`
-/// fence when absent.
-fn write_prd_order(epic_dir: &Path, filename: &str, order: u32) -> Result<(), AppError> {
-    let path = epic_dir.join(filename);
-    let content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
-    let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
-
-    let mut fence_count = 0;
-    let mut existing_at = None;
-    let mut close_at = None;
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim() == "---" {
-            fence_count += 1;
-            if fence_count >= 2 {
-                close_at = Some(i);
-                break;
-            }
-            continue;
-        }
-        if fence_count == 1 && line.starts_with("order:") {
-            existing_at = Some(i);
-        }
-    }
-
-    let order_line = format!("order: {order}");
-    if let Some(i) = existing_at {
-        lines[i] = order_line;
-    } else {
-        let Some(i) = close_at else {
-            return Err(AppError::Config(format!(
-                "PRD frontmatter missing closing fence: {}",
-                path.display()
-            )));
-        };
-        lines.insert(i, order_line);
-    }
-    persist::atomic_write(&path, &lines.join("\n"))?;
-    Ok(())
-}
-
-/// Explicitly reorder every PRD in `epic_slug`, writing `order: 10, 20,
-/// 30…` per `ordered_files`' position — overwrites any existing `order:`.
-/// The user-triggered drag-to-reorder counterpart of [`migrate_prd_order`].
-///
-/// `ordered_files` must be exactly the epic's current PRD filenames, in the
-/// desired order (a permutation) — a full reorder, not a partial patch, so
-/// a stale client can't silently drop a PRD out of the sequence. This check
-/// also doubles as path-traversal protection: every element must
-/// byte-match a filename already listed from disk, so an arbitrary string
-/// (e.g. containing `..`) simply fails validation before any write happens.
-pub fn set_prd_order(
+/// - `must_exist: true` (reads): the target is canonicalized — symlinks
+///   pointing outside the root resolve out and are rejected.
+/// - `must_exist: false` (writes): the target may not exist yet, so the
+///   longest existing ancestor is canonicalized and the rest re-appended.
+fn resolve_spec_path(
     repo_path: &Path,
-    epic_slug: &str,
-    ordered_files: &[String],
-) -> Result<(), AppError> {
+    rel_path: &str,
+    must_exist: bool,
+) -> Result<PathBuf, AppError> {
+    if !rel_path.ends_with(".md") {
+        return Err(AppError::InvalidPath(format!(
+            "spec file must be a .md file: {rel_path}"
+        )));
+    }
+
     let epics_root = repo_path
         .join("docs")
         .join("epics")
         .canonicalize()
         .map_err(|e| AppError::InvalidPath(format!("docs/epics not found: {e}")))?;
-    let epic_dir = paths::resolve_within(&epics_root, epic_slug, true)?;
-    if !epic_dir.is_dir() {
-        return Err(AppError::ProjectNotFound(format!(
-            "epic not found: {epic_slug}"
-        )));
-    }
 
-    let current = read_prds(&epic_dir);
-    let mut current_files: Vec<&str> = current.iter().map(|p| p.file.as_str()).collect();
-    current_files.sort_unstable();
-    let mut wanted_files: Vec<&str> = ordered_files.iter().map(|s| s.as_str()).collect();
-    wanted_files.sort_unstable();
-    if current_files != wanted_files {
-        return Err(AppError::Config(format!(
-            "ordered_files must be exactly the epic's current PRD set: {epic_slug}"
-        )));
-    }
-
-    for (i, filename) in ordered_files.iter().enumerate() {
-        write_prd_order(&epic_dir, filename, (i as u32 + 1) * 10)?;
-    }
-    Ok(())
+    paths::resolve_within(&epics_root, rel_path, must_exist)
 }
 
-/// Extract PRD filenames in the order they're linked inside the README's
-/// `## PRD Index` section (a markdown table linking to each `prd-*.md`).
-///
-/// Only scans between that heading and the next `## ` heading, so links
-/// elsewhere in the README (Risks, etc.) don't pollute the order. Returns
-/// an empty list if the README is missing or has no such section.
-fn read_prd_index_order(readme_path: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(readme_path) else {
-        return Vec::new();
-    };
-    let mut order = Vec::new();
-    let mut in_section = false;
-    for line in content.lines() {
-        if line.starts_with("## ") {
-            in_section = line.trim().eq_ignore_ascii_case("## PRD Index");
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        let mut rest = line;
-        while let Some(start) = rest.find("](") {
-            rest = &rest[start + 2..];
-            let Some(end) = rest.find(')') else { break };
-            let link = &rest[..end];
-            let name = link.rsplit('/').next().unwrap_or(link);
-            if name.starts_with("prd-") && name.ends_with(".md") {
-                order.push(name.to_string());
-            }
-            rest = &rest[end + 1..];
-        }
+/// Read a spec file under `docs/epics/`. The relative path is sandboxed —
+/// `../` escapes and symlinks pointing outside the root are rejected.
+pub fn read_spec_file(repo_path: &Path, rel_path: &str) -> Result<String, AppError> {
+    let path = resolve_spec_path(repo_path, rel_path, true)?;
+    // Bounded read (PRD FR4): spec Markdown is untrusted content under the
+    // project; cap so a planted oversized file isn't loaded wholly into memory.
+    let content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
+    Ok(content)
+}
+
+/// Write (create or overwrite) a spec file under `docs/epics/`. The relative
+/// path is sandboxed. Does not re-parse the frontmatter — it's a raw write; a
+/// broken file will be logged and skipped by the next `parse_epics` call.
+pub fn write_spec_file(repo_path: &Path, rel_path: &str, content: &str) -> Result<(), AppError> {
+    let path = resolve_spec_path(repo_path, rel_path, false)?;
+    // atomic_write creates parent dirs itself, but keep the explicit
+    // create_dir_all so a missing-parent failure surfaces with the resolver's
+    // path semantics rather than the atomic_write temp path.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    order
+    persist::atomic_write(&path, content)?;
+    Ok(())
 }
 
 /// One stable-loop-ID validation finding, with the source file + 1-based line
@@ -1105,204 +599,6 @@ pub enum LoopIdDiagKind {
     Malformed,
     /// This well-formed ID is also defined on another checklist item.
     Duplicate,
-}
-
-/// Validate stable loop IDs across every `prd-*.md` under `<repo>/docs/epics/`.
-///
-/// Considers **only checklist items inside a `## Phases` section and outside
-/// fenced blocks**, so prose and ```markdown``` examples that document the ID
-/// format are never flagged. Reports:
-/// - [`LoopIdDiagKind::Malformed`] — a leading backtick token that is not a
-///   well-formed `<kebab>/<kebab>` ID.
-/// - [`LoopIdDiagKind::Duplicate`] — a well-formed ID reused on 2+ items
-///   project-wide; one diagnostic per occurrence so every site is listed.
-///
-/// Legacy ID-less items are valid (not reported). Pure: reads files, returns
-/// diagnostics, never writes. Lenient: an unreadable `docs/epics/` returns `[]`.
-pub fn validate_loop_ids(repo_path: &Path) -> Vec<LoopIdDiagnostic> {
-    let mut diags: Vec<LoopIdDiagnostic> = Vec::new();
-    let mut occurrences: Vec<(String, usize, String)> = Vec::new(); // (file, line, id)
-
-    let epics_dir = repo_path.join("docs").join("epics");
-    let epic_entries = match std::fs::read_dir(&epics_dir) {
-        Ok(e) => e,
-        Err(_) => return diags,
-    };
-    for epic_entry in epic_entries.flatten() {
-        let epic_dir = epic_entry.path();
-        if !epic_dir.is_dir() {
-            continue;
-        }
-        let Some(epic_slug) = epic_dir.file_name().and_then(|f| f.to_str()) else {
-            continue;
-        };
-        let prd_entries = match std::fs::read_dir(&epic_dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for prd_entry in prd_entries.flatten() {
-            let path = prd_entry.path();
-            let Some(name) = path.file_name().and_then(|f| f.to_str()) else {
-                continue;
-            };
-            if !name.starts_with("prd-") || !name.ends_with(".md") {
-                continue;
-            }
-            let Ok(content) = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES) else {
-                continue;
-            };
-            let rel_file = format!("{epic_slug}/{name}");
-            scan_prd_loop_ids(&content, &rel_file, &mut diags, &mut occurrences);
-        }
-    }
-
-    // Duplicate pass: emit one Duplicate diagnostic per occurrence of any
-    // well-formed ID used on 2+ items project-wide.
-    let mut count_by_id: HashMap<&str, usize> = HashMap::new();
-    for (_, _, id) in &occurrences {
-        *count_by_id.entry(id.as_str()).or_default() += 1;
-    }
-    for (file, line, id) in &occurrences {
-        if count_by_id[id.as_str()] >= 2 {
-            diags.push(LoopIdDiagnostic {
-                file: file.clone(),
-                line: *line,
-                id: id.clone(),
-                kind: LoopIdDiagKind::Duplicate,
-            });
-        }
-    }
-
-    diags
-}
-
-/// Generate a collision-free stable loop ID for a new checklist item.
-///
-/// Kebab-cases `title` (lowercase, non-alphanumeric runs collapsed to a
-/// single hyphen, leading/trailing hyphens trimmed) and scopes it under
-/// `epic_slug` as `<epic_slug>/<title-slug>`. If that ID is already present
-/// in `existing_ids`, appends `-2`, `-3`, ... until unique.
-///
-/// Pure: no I/O — the caller supplies `existing_ids` (e.g. every ID already
-/// found across `docs/epics/` by `validate_loop_ids`/`parse_epics`). Used by
-/// [`assign_loop_id`] to mint the ID it writes into the checklist line.
-pub fn generate_loop_id(epic_slug: &str, title: &str, existing_ids: &[String]) -> String {
-    let slug = kebab_case(title);
-    let base = format!("{epic_slug}/{slug}");
-    if !existing_ids.iter().any(|id| id == &base) {
-        return base;
-    }
-    let mut n = 2;
-    loop {
-        let candidate = format!("{epic_slug}/{slug}-{n}");
-        if !existing_ids.iter().any(|id| id == &candidate) {
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
-/// Lowercase `title`, collapsing any run of non-alphanumeric characters into
-/// a single hyphen, and trim a leading/trailing hyphen left by punctuation at
-/// either end.
-fn kebab_case(title: &str) -> String {
-    let mut result = String::with_capacity(title.len());
-    let mut prev_hyphen = false;
-    for ch in title.chars() {
-        if ch.is_ascii_alphanumeric() {
-            result.push(ch.to_ascii_lowercase());
-            prev_hyphen = false;
-        } else if !prev_hyphen && !result.is_empty() {
-            result.push('-');
-            prev_hyphen = true;
-        }
-    }
-    if result.ends_with('-') {
-        result.pop();
-    }
-    result
-}
-
-/// Scan one PRD body's `## Phases` checklist items for loop-ID findings.
-///
-/// State machine over lines: skip the YAML frontmatter, skip fenced blocks,
-/// and only consider checklist items while inside the `## Phases` section.
-/// Appends malformed findings to `diags` and well-formed `(file, line, id)`
-/// occurrences to `occurrences` (the caller resolves duplicates).
-fn scan_prd_loop_ids(
-    content: &str,
-    rel_file: &str,
-    diags: &mut Vec<LoopIdDiagnostic>,
-    occurrences: &mut Vec<(String, usize, String)>,
-) {
-    let starts_with_fence = content
-        .lines()
-        .next()
-        .map(|l| l.trim() == "---")
-        .unwrap_or(false);
-    let mut after_frontmatter = !starts_with_fence;
-    let mut fence: Option<&'static str> = None;
-    let mut in_phases = false;
-
-    for (i, raw) in content.lines().enumerate() {
-        let line_no = i + 1;
-        let trimmed = raw.trim();
-        if !after_frontmatter {
-            if i > 0 && trimmed == "---" {
-                after_frontmatter = true;
-            }
-            continue;
-        }
-        // Fenced-block tracking (toggle on ``` / ~~~ openers; close on a line
-        // starting with the same fence).
-        if fence.is_none() && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
-            fence = Some(if trimmed.starts_with("```") {
-                "```"
-            } else {
-                "~~~"
-            });
-            continue;
-        }
-        if let Some(f) = fence {
-            if trimmed.starts_with(f) {
-                fence = None;
-            }
-            continue;
-        }
-        // `## ` heading — track whether we are inside the Phases section.
-        if let Some(heading) = trimmed.strip_prefix("## ") {
-            in_phases = heading.starts_with("Phases");
-            continue;
-        }
-        if !in_phases {
-            continue;
-        }
-        let Some(rest) = trimmed
-            .strip_prefix("- [ ]")
-            .or_else(|| trimmed.strip_prefix("- [x]"))
-            .or_else(|| trimmed.strip_prefix("- [X]"))
-        else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some((token, _after)) = split_leading_backtick(rest) else {
-            continue; // no backtick token — legacy ID-less item, valid.
-        };
-        if is_valid_loop_id_shape(token) {
-            occurrences.push((rel_file.to_string(), line_no, token.to_string()));
-        } else if token.contains('/') {
-            // A `/`-bearing token is an ID attempt with the wrong shape
-            // (uppercase, underscore, dot, extra slashes). Flag it. A token
-            // with no `/` is an ordinary code identifier in prose
-            // (`get_epics`, `Bash`, `EpicsView.tsx`), not an ID attempt.
-            diags.push(LoopIdDiagnostic {
-                file: rel_file.to_string(),
-                line: line_no,
-                id: token.to_string(),
-                kind: LoopIdDiagKind::Malformed,
-            });
-        }
-    }
 }
 
 #[cfg(test)]

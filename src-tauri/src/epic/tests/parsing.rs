@@ -1,6 +1,7 @@
 use super::fixtures::{create_temp_repo, write_epic, write_prd, VALID_EPIC_README, VALID_PRD};
-use crate::epic::prd_markdown::{parse_prd_phases, split_frontmatter};
-use crate::epic::{epics_by_milestone, parse_epic_readme, parse_epics, parse_prd};
+use crate::epic::frontmatter::{parse_epic_readme, parse_prd, split_frontmatter};
+use crate::epic::prd_markdown::parse_prd_phases;
+use crate::epic::{epics_by_milestone, parse_epics};
 use std::path::Path;
 
 #[test]
