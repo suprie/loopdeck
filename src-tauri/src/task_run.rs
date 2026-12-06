@@ -738,7 +738,7 @@ async fn close_session<T>(
             }
             let stderr = session.stderr_tail();
             if !stderr.is_empty() {
-                reason.push_str("\n");
+                reason.push('\n');
                 reason.push_str(&stderr);
             }
             Err(task_error(reason))
