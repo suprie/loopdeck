@@ -5,17 +5,6 @@ import * as api from "../../lib/tauri";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import { useStreamingState } from "../../store/streamingState";
 
-/**
- * Coerce any rejection into a human-readable string.
- *
- * Tauri command rejections arrive in several shapes depending on where they
- * originate — this normalizes all of them so the error banner never shows
- * blank/"undefined":
- * - Rust `AppError` → `{ message, kind }` (our serialized form)
- * - plain `Error` (JS throw) → `.message`
- * - string → as-is
- * - anything else → `String(err)` fallback
- */
 export function describeError(err: unknown): string {
   if (err == null) return "Unknown error";
   if (typeof err === "string") return err;
@@ -28,7 +17,6 @@ export function describeError(err: unknown): string {
 }
 
 export function useAgentStreamingTurn(projectPath: string) {
-  // Keep stream data by project so channel events can update it after navigation.
   const busy = useStreamingState((s) => s.byPath[projectPath]?.busy ?? false);
   const streamingBlocks = useStreamingState(
     (s) => s.byPath[projectPath]?.streamingBlocks ?? null,
@@ -44,8 +32,6 @@ export function useAgentStreamingTurn(projectPath: string) {
   );
   const error = useStreamingState((s) => s.byPath[projectPath]?.error ?? null);
 
-  // Block rapid repeat sends even before React renders the busy state.
-  // Keep the guard through transcript reload so the next turn cannot preempt it.
   const busyRef = useRef(false);
 
   const setBusy = useCallback(
@@ -79,10 +65,6 @@ export function useAgentStreamingTurn(projectPath: string) {
     [projectPath],
   );
 
-  /**
-   * Stream a loop start or a follow-up and reload the transcript when it ends.
-   * An omitted prompt starts a loop. An empty prompt can send attachments.
-   */
   async function runStreamingTurn(
     reload: () => Promise<void>,
     prompt?: string,
@@ -105,24 +87,16 @@ export function useAgentStreamingTurn(projectPath: string) {
     setError(null);
     setStreamingBlocks([]);
     setStreamingResult(null);
-    // Reset the live-task state for this turn so the floating TaskPanel starts
-    // clean — the agent's TodoWrite always begins a fresh todo set per turn.
     useStreamingState.getState().patch(projectPath, { tasks: {} });
 
     const channel = new Channel<ClaudeEvent>();
 
-    // The invoke completion and result event share the same turn cleanup.
     let resultHandled = false;
 
     channel.onmessage = (event: ClaudeEvent) => {
-      // Keep updating the project store after the panel unmounts.
-      // The reload callback guards its component state writes.
 
       switch (event.type) {
         case "text_delta":
-          // Coalesce consecutive text deltas into the trailing text block so
-          // the bubble doesn't fragment the reply into one block per delta.
-          // A type change (e.g. thinking→text) starts a fresh block.
           setStreamingBlocks((prev) => {
             const next = prev ?? [];
             const last = next[next.length - 1];
@@ -146,7 +120,6 @@ export function useAgentStreamingTurn(projectPath: string) {
           });
           break;
         case "tool_use":
-          // Questions and task updates have dedicated surfaces.
           if (event.name === "AskUserQuestion") break;
           if (event.name === "TaskCreate" || event.name === "TaskUpdate") break;
           setStreamingBlocks((prev) => [
@@ -166,7 +139,6 @@ export function useAgentStreamingTurn(projectPath: string) {
               input: event.input,
             });
           } else {
-            // An older decision must not clear a newer card.
             const cur = usePendingInteractions.getState().permissions[projectPath];
             if (cur && cur.requestId === event.request_id) {
               clearPendingPermission(projectPath);
@@ -219,13 +191,10 @@ export function useAgentStreamingTurn(projectPath: string) {
             setError(event.result || "The agent turn ended in an error.");
           }
 
-          // Keep the live reply visible until the persisted turn replaces it.
-          // Clear the project store even if the panel has unmounted.
           void reload().finally(() => {
             setStreamingBlocks(null);
             setStreamingResult(null);
             useStreamingState.getState().patch(projectPath, { pendingUserText: null });
-            // Leave the completed task list visible briefly after the turn.
             setTimeout(() => {
               useStreamingState.getState().patch(projectPath, { tasks: {} });
             }, 3500);
@@ -248,7 +217,6 @@ export function useAgentStreamingTurn(projectPath: string) {
         await api.agentStartLoopStreaming(projectPath, channel);
       }
 
-      // Clean up if the invoke completes without a result event.
       if (!resultHandled) {
         setStreamingBlocks(null);
         setStreamingResult(null);
@@ -272,8 +240,6 @@ export function useAgentStreamingTurn(projectPath: string) {
       clearPendingPermission(projectPath);
       clearPendingPlan(projectPath);
       busyRef.current = false;
-      // Best-effort reload — a failed turn may still have been partially
-      // recorded (user turn appended before send).
       void reload();
     }
   }

@@ -86,12 +86,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
 
 
   return (
-    // Root spans the full content area and is the positioning context for the
-    // floating TaskPanel (`absolute right-0 top-0` below). Previously the root
-    // was `max-w-3xl` and was itself the panel's parent, so the panel pinned to
-    // the chat column's right edge instead of the page's. Now the chat column
-    // is a centered inner element (`mx-auto max-w-3xl`) and the panel floats
-    // over whatever empty space sits to its right at fullscreen width.
     <div className="relative flex h-full min-h-0 flex-1 flex-col">
       {/* Floating live-task panel — pinned to the TOP-RIGHT of the whole
           content area, not the chat column. `pointer-events-none` on the
@@ -103,10 +97,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
         <TaskPanel projectPath={projectPath} />
       </div>
 
-      {/* Centered chat column — toolbar + transcript + composer. `max-w-3xl`
-          caps the readable line length; `mx-auto` centers it within the full
-          width so the empty space splits evenly left/right (and the floating
-          TaskPanel sits in the right-hand gutter at fullscreen). */}
       <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col">
       <div className="mb-3 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-3">
         <div>
@@ -174,7 +164,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
 
           {historyOpen && (
             <>
-              {/* Click-away backdrop */}
               <div
                 className="fixed inset-0 z-10"
                 onClick={() => setHistoryOpen(false)}
@@ -257,9 +246,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
         onAlwaysAllow={handleAlwaysAllow}
         pendingPlan={pendingPlan ? { plan: pendingPlan.plan } : null}
         onAnswerPlan={handleAnswerPlan}
-        // Omitted entirely (not just disabled) when the active harness can't
-        // honor plan mode — Chat.tsx hides the toggle button whenever
-        // `onTogglePlanMode` is undefined, per its documented prop contract.
         {...(planModeUsable
           ? {
               planMode,

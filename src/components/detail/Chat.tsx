@@ -26,7 +26,6 @@ export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsP
   /** Canonical project root path — used to resolve `@`-mention file paths in
    *  the composer's autocomplete (relative to this directory). */
   projectPath: string;
-  /** Error message to show as a banner above the transcript. */
   error: string | null;
   /**
    * Called when the user sends a message from the composer.
@@ -35,9 +34,7 @@ export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsP
    * already downscaled and base64-encoded. Empty for a plain text message.
    */
   onSend: (text: string, attachments: Attachment[]) => void;
-  /** Called when the user clears the error banner. */
   onClearError?: () => void;
-  /** Whether the composer and Start button should be disabled. */
   disabled?: boolean;
   /**
    * Bump this value to programmatically focus the composer (e.g. after the
@@ -53,7 +50,6 @@ export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsP
    * parent that doesn't wire plan mode gets the pre-existing composer as-is.
    */
   planMode?: boolean;
-  /** Called when the user clicks the Plan-mode toggle button. */
   onTogglePlanMode?: () => void;
 }
 
@@ -85,7 +81,6 @@ export function Chat({
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // ── Image attachments ──
   // Staged alongside the draft and cleared together with it on send, so the
   // composer is a single unit of "what I'm about to say".
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -199,7 +194,6 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, attachments.length]);
 
-  // ── `@`-mention autocomplete ──
   // The caret index mirrors the textarea's selectionStart so the mention hook
   // can re-parse the active `@…` token as the user types/moves. Kept in state
   // (not just a ref) because the trigger-detection effect keys off it.
@@ -211,8 +205,6 @@ export function Chat({
     textareaRef: inputRef,
     setDraft,
     setCaret,
-    // Disable while parked on an approval/question, busy, read-only, etc. —
-    // mirrors the composer's own `composerDisabled` gate below.
     disabled:
       disabled ||
       busy ||
@@ -222,7 +214,6 @@ export function Chat({
       !!pendingPlan,
   });
 
-  // ── `/`-skill discovery ──
   // Same lifecycle pattern as the `@`-mention hook above (and shares the same
   // `draft`/`caret` state owners), but triggers on `/` and lists the project's
   // installed skills instead of files. The two are mutually exclusive at the
@@ -249,15 +240,11 @@ export function Chat({
     turns,
   });
 
-  // Focus the composer when the parent bumps `focusNonce` (e.g. after the
-  // "New conversation" button archives the transcript). Lets the user start
-  // typing their first message immediately.
   useEffect(() => {
     if (focusNonce === undefined) return;
     if (inputRef.current) inputRef.current.focus();
   }, [focusNonce]);
 
-  /** Handle the composer send action: validate, clear, fire callback. */
   function handleSend() {
     const text = draft.trim();
     // An image with no words ("look at this") is a valid message, so the
@@ -342,10 +329,6 @@ export function Chat({
                 : undefined
             }
           >
-            {/* ── Staged attachments ──
-                Thumbnails of what will be sent with the next message. Sits
-                above the input row so it reads as part of the draft, and
-                disappears with it on send. */}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 pb-2">
                 {attachments.map((attachment, i) => (
