@@ -83,6 +83,10 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Consequences**: CI rejects additions and edits to in-scope source comments while preserving existing occurrences until reviewed.
 - **Detail**: docs/decisions/comment-lint-ratchet.md
 
+## 2026-12-03 — Session heartbeat
+- **Status**: proposed
+- **Context**: AI session active on Selasar development.
+
 ## 2026-12-03 — Preserve verified work across delivery retries
 - **Status**: accepted
 - **Context**: A commit failure could restart implementation and a successful PR could leave manual bookkeeping.

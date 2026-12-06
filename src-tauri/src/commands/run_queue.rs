@@ -38,7 +38,14 @@ use crate::run_executor::{
     RunHandle, RunVerdict,
 };
 use crate::run_recovery;
-use crate::runplan::{self, InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::runplan::non_code::{
+    apply_phase_pipelines, artifact_dir_survives, checked_approved_artifact_path,
+    checked_artifact_path, create_phase_artifact_dir, parse_review, phase_artifact_dir,
+    publish_approved_artifact, read_artifact, validate_phase_pipelines,
+};
+use crate::runplan::{
+    self, InterviewStatus, RunBudgets, RunPhase, RunPhaseStatus, RunPlan, StallPolicy,
+};
 use crate::scheduler;
 use chrono::Utc;
 use serde::Serialize;
@@ -330,19 +337,17 @@ pub(crate) fn ensure_phase_worktree(
 /// project's persistent handoff store. Validation and duplicate detection
 /// live in `handoff`; a missing or mismatched artifact errors so the executor
 /// can park the phase without losing the original.
-fn emit_phase_artifact(
-    root: &Path,
-    worktree: &Path,
-    execution_id: &str,
-    topic: Option<&str>,
-) -> Result<(), AppError> {
-    // Handoffs are opt-in per phase (`prd-agent-handoff` Phase 1): a phase
-    // without a configured topic has no artifact contract, so legacy plans
-    // keep executing unchanged (ADR-3).
-    let Some(topic) = topic else {
-        return Ok(());
-    };
-    handoff::copy_agent_artifact(root, worktree, execution_id, topic)?;
+fn emit_phase_artifact(root: &Path, worktree: &Path, phase: &RunPhase) -> Result<(), AppError> {
+    validate_output_topic(phase, phase.output_type)?;
+    if let Some(topic) = phase.handoff_topic.as_deref() {
+        handoff::copy_agent_artifact(
+            root,
+            worktree,
+            &phase.execution_id,
+            topic,
+            phase.output_type,
+        )?;
+    }
     Ok(())
 }
 
@@ -572,6 +577,14 @@ fn resolved_run_timeout(plan: &RunPlan) -> Duration {
     )
 }
 
+fn resolved_budgets(plan: &RunPlan) -> ResolvedBudgets {
+    ResolvedBudgets {
+        phase_token_cap: resolved_phase_token_cap(plan),
+        phase_wall_clock_secs: resolved_phase_timeout(plan).as_secs(),
+        run_wall_clock_secs: resolved_run_timeout(plan).as_secs(),
+    }
+}
+
 struct RunClock {
     saved_elapsed: Duration,
     started: Instant,
@@ -648,6 +661,40 @@ fn apply_handoff_topics(
     Ok(())
 }
 
+fn validate_output_topic(
+    phase: &RunPhase,
+    output_type: handoff::OutputType,
+) -> Result<(), AppError> {
+    if !output_type.is_code_branch() && phase.handoff_topic.is_none() {
+        return Err(AppError::RunPlan(format!(
+            "phase \"{}\" requires a handoff topic for {} output",
+            phase.execution_id,
+            output_type.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn apply_output_types(
+    plan: &mut RunPlan,
+    output_types: HashMap<String, handoff::OutputType>,
+) -> Result<(), AppError> {
+    for (id, output_type) in output_types {
+        let phase = plan
+            .phases
+            .iter_mut()
+            .find(|phase| phase.execution_id == id)
+            .ok_or_else(|| {
+                AppError::RunPlan(format!(
+                    "output type references phase \"{id}\", which is not part of this plan"
+                ))
+            })?;
+        validate_output_topic(phase, output_type)?;
+        phase.output_type = output_type;
+    }
+    Ok(())
+}
+
 /// Build and persist a new `.loopdeck/run-plan.yaml` from a picker selection
 /// (Phase 5): the phases the user checked, in the order they were selected,
 /// under one queue-time `stall_policy` and draft-PR consent.
@@ -681,6 +728,8 @@ pub async fn create_run_plan(
     // and sparse — phases without an entry stay on the default agent.
     assignments: Option<Vec<runplan::PhaseAgentAssignment>>,
     handoff_topics: Option<Vec<runplan::PhaseHandoffTopic>>,
+    phase_pipelines: Option<Vec<runplan::PhasePipeline>>,
+    output_types: Option<HashMap<String, handoff::OutputType>>,
     // Maximum phases that may execute at once (`prd-parallel-scheduling`
     // Phase 2). `None` keeps the four-phase default; the picker may set any
     // value in 1..=MAX_RUN_MAX_CONCURRENCY.
@@ -795,9 +844,11 @@ pub async fn create_run_plan(
         &execution_ids,
         handoff_topics.unwrap_or_default(),
     )?;
+    apply_output_types(&mut plan, output_types.unwrap_or_default())?;
     if let Some(dependencies) = dependencies {
         plan.set_dependencies(dependencies)?;
     }
+    apply_phase_pipelines(&mut plan, phase_pipelines.unwrap_or_default())?;
     plan.budgets = budgets;
     plan.max_concurrency = max_concurrency;
     // Reject a cycle before it is persisted: a plan with one would hold every
@@ -843,6 +894,7 @@ pub async fn queue_run(
 
     let plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
+    validate_phase_pipelines(&plan)?;
     reconcile_inactive_execution(&root, &plan)?;
 
     if !plan
@@ -931,19 +983,18 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
         handle.root.clone()
     };
 
-    // Phase sessions run in their own isolated worktrees, while legacy/manual
-    // sessions are keyed by the registered root. Signal every active phase
-    // worktree and the legacy plan-level worktree so Stop reaches all
-    // concurrent turns immediately.
     let _ = fire_interrupt(&state, &root)?;
     if let Some(plan) = runplan::load(&root)? {
         if let Some(worktree) = plan.environment.worktree_path.as_ref() {
             let _ = fire_interrupt(&state, worktree)?;
         }
-        for phase in plan.phases.iter().filter(|phase| {
+        for (index, phase) in plan.phases.iter().enumerate().filter(|(_, phase)| {
             scheduler::is_active(phase.status) || phase.status == RunPhaseStatus::Running
         }) {
-            if let Some(worktree) = phase.worktree_path.as_ref() {
+            if !phase.phase_kind.is_code() {
+                let directory = phase_artifact_dir(&root, &plan, index)?;
+                let _ = fire_interrupt(&state, &directory)?;
+            } else if let Some(worktree) = phase.worktree_path.as_ref() {
                 let _ = fire_interrupt(&state, worktree)?;
             }
         }
@@ -1133,16 +1184,8 @@ fn adopt_verified_delivery(
         }
         return Ok(matching_retry.is_some());
     }
-    if !matches!(
-        phase.status,
-        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
-    ) {
-        emit_phase_artifact(
-            root,
-            worktree,
-            &phase.execution_id,
-            phase.handoff_topic.as_deref(),
-        )?;
+    if !terminal {
+        emit_phase_artifact(root, worktree, phase)?;
     }
     let mut latest = runplan::load(root)?
         .filter(|latest| latest.id == plan.id)
@@ -1522,6 +1565,22 @@ pub(crate) enum PhaseRecovery {
 
 fn saved_recovery(root: &Path, plan: &RunPlan, index: usize) -> Result<PhaseRecovery, AppError> {
     let phase = &plan.phases[index];
+    if !phase.phase_kind.is_code() {
+        if artifact_dir_survives(root, &plan.id, index, phase) {
+            return Ok(
+                if phase.session_id.is_some() || phase.resume_session_id.is_some() {
+                    PhaseRecovery::Resume
+                } else {
+                    PhaseRecovery::SavedFiles
+                },
+            );
+        }
+        return Ok(if phase.attempt == 0 {
+            PhaseRecovery::Start
+        } else {
+            PhaseRecovery::Missing
+        });
+    }
     if phase.attempt == 0
         && phase.worktree_path.is_none()
         && plan.environment.worktree_path.is_none()
@@ -2173,8 +2232,9 @@ pub async fn skip_phase_interview(
 struct PhaseTask {
     index: usize,
     execution_id: String,
-    worktree: PathBuf,
-    branch: String,
+    workdir: PathBuf,
+    branch: Option<String>,
+    review_input: Option<ReviewInput>,
     loc: epic::LoopLocation,
     prompt: String,
     agent_config: crate::config::AgentConfig,
@@ -2194,11 +2254,18 @@ struct RecoveredDraft {
     rubric: delivery::RubricResult,
 }
 
+struct ReviewInput {
+    source: usize,
+    path: PathBuf,
+    contents: String,
+}
+
 struct PhaseTurnOutcome {
     index: usize,
     execution_id: String,
-    worktree: PathBuf,
-    branch: String,
+    workdir: PathBuf,
+    branch: Option<String>,
+    review_input: Option<ReviewInput>,
     loc: epic::LoopLocation,
     elapsed: Duration,
     tokens: u64,
@@ -2210,10 +2277,8 @@ struct PhaseTurnOutcome {
     injections: HashMap<String, Vec<handoff::InjectedArtifact>>,
 }
 
-/// Run one phase turn in its own task: bootstrap the phase worktree, spawn
-/// the provider turn under this phase's own token and wall-clock budget, and
-/// return everything the scheduler needs to record the outcome. Never
-/// touches `RunPlan`.
+/// Dispatch the provider within the phase budget. Only code phases need
+/// worktree bootstrap or draft PR recovery.
 async fn run_phase_turn(
     state: &AppState,
     root: &Path,
@@ -2224,7 +2289,11 @@ async fn run_phase_turn(
     let run_remaining = task.run_timeout;
     let (bootstrap_timeout, bootstrap_reason) =
         scheduler::phase_watchdog(task.phase_timeout, run_remaining);
-    let bootstrapped = bootstrap_worktree(&task.worktree, bootstrap_timeout, cancel).await;
+    let bootstrapped = if task.branch.is_some() {
+        bootstrap_worktree(&task.workdir, bootstrap_timeout, cancel).await
+    } else {
+        Ok(BootstrapStop::Completed)
+    };
     let mut recovered_draft = None;
     let outcome = match bootstrapped {
         Ok(BootstrapStop::Completed) => {
@@ -2232,7 +2301,7 @@ async fn run_phase_turn(
             let run_events = task.run_events.clone();
             let turn = start_fresh_and_record_streaming_in_root_with_config_resume(
                 state,
-                &task.worktree,
+                &task.workdir,
                 root,
                 &task.prompt,
                 Some(task.title.clone()),
@@ -2242,7 +2311,7 @@ async fn run_phase_turn(
                 Some(&task.agent_config),
                 // Per-phase control key: sibling phases must never collide on
                 // pending-question, permission, plan, or interrupt slots.
-                Some(&task.worktree),
+                Some(&task.workdir),
                 true,
                 false,
                 task.resume_session_id.as_deref(),
@@ -2255,7 +2324,7 @@ async fn run_phase_turn(
             info!(
                 target: "loopdeck::run_queue",
                 execution_id = %task.execution_id,
-                worktree = %task.worktree.display(),
+                workdir = %task.workdir.display(),
                 watchdog_secs = watchdog_timeout.as_secs(),
                 watchdog_reason,
                 "run queue starting phase turn"
@@ -2263,23 +2332,23 @@ async fn run_phase_turn(
             let result = match race_with_watchdog(watchdog_timeout, turn).await {
                 WatchdogOutcome::Completed(result) => result,
                 WatchdogOutcome::TimedOut => {
-                    let _ = terminate_session(state, &task.worktree);
+                    let _ = terminate_session(state, &task.workdir);
                     let error = AppError::RunPlan(format!(
                         "{watchdog_reason} after {} seconds",
                         watchdog_timeout.as_secs()
                     ));
                     mark_turn_terminal(root, &error);
-                    if task.draft_pr_authorized
-                        && token_budget.used() <= task.token_cap
-                        && !cancel.load(Ordering::SeqCst)
-                    {
+                    if let Some(branch) = task.branch.as_deref().filter(|_| {
+                        task.draft_pr_authorized
+                            && token_budget.used() <= task.token_cap
+                            && !cancel.load(Ordering::SeqCst)
+                    }) {
                         let lookup_budget = run_remaining
                             .saturating_sub(started.elapsed())
                             .min(Duration::from_secs(10));
                         if !lookup_budget.is_zero() {
                             recovered_draft = tokio::time::timeout(lookup_budget, async {
-                                let draft =
-                                    git::lookup_phase_draft(&task.worktree, &task.branch).await?;
+                                let draft = git::lookup_phase_draft(&task.workdir, branch).await?;
                                 let rubric = delivery::rubric_from_phase_draft(
                                     &draft.body,
                                     &task.execution_id,
@@ -2327,8 +2396,9 @@ async fn run_phase_turn(
     PhaseTurnOutcome {
         index: task.index,
         execution_id: task.execution_id,
-        worktree: task.worktree,
+        workdir: task.workdir,
         branch: task.branch,
+        review_input: task.review_input,
         loc: task.loc,
         elapsed: started.elapsed(),
         tokens,
@@ -2354,8 +2424,6 @@ fn build_phase_prompt(
     branch: &str,
 ) -> String {
     let phase = &plan.phases[index];
-    let phase_timeout = resolved_phase_timeout(plan);
-    let run_timeout = resolved_run_timeout(plan);
     let mut prompt = build_combined_phase_prompt(
         &[(
             phase.execution_id.clone(),
@@ -2363,11 +2431,7 @@ fn build_phase_prompt(
             phase.interview.clone(),
         )],
         plan.consent.draft_pr_authorized,
-        ResolvedBudgets {
-            phase_token_cap: resolved_phase_token_cap(plan),
-            phase_wall_clock_secs: phase_timeout.as_secs(),
-            run_wall_clock_secs: run_timeout.as_secs(),
-        },
+        resolved_budgets(plan),
     );
     prompt.push_str(&format!(
         "\n\nThis phase runs in its own worktree on branch `{branch}`, cut from the repository's default branch. Do not merge or rebase onto another phase's branch."
@@ -2392,6 +2456,12 @@ fn build_phase_prompt(
             "\n\nThis phase must write its required contract artifact to `.loopdeck/handoff-artifacts/{topic}.md`. If the general instructions above name a different artifact topic, this configured topic wins. Use YAML frontmatter with `artifact: {topic}`, `author_role` set to the assigned role name or `planner`, `phase: {}`, `type: report`, `created` as today's date, and a one-line `summary`; then include `## Summary` and concise sections matching `docs/epics/role-based-orchestration/handoff-artifact-contract.md`. Do not choose or derive a different topic.",
             phase.execution_id
         ));
+        if let Some(section) = phase.output_type.required_section() {
+            let output_type = phase.output_type.as_str();
+            prompt.push_str(&format!(
+                "\n\nAdd `output_type: {output_type}` to this artifact's YAML frontmatter. Write the output in a nonempty `## {section}` section.",
+            ));
+        }
     }
     let upstream: Vec<(&str, &str)> = phase
         .depends_on
@@ -2469,6 +2539,27 @@ fn end_phase_execution(root: &Path, execution_id: &str, reason: String) -> Resul
     Ok(())
 }
 
+fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), AppError> {
+    let loaded = execution::load(root)?;
+    let owns_current = loaded
+        .state
+        .current
+        .as_ref()
+        .map(|current| current.id == execution_id)
+        .unwrap_or(false);
+    if !owns_current {
+        return Ok(());
+    }
+    let revision = loaded.state.revision;
+    let mut state = loaded.state;
+    if let Some(current) = state.current.as_mut() {
+        current.delivery = None;
+    }
+    let completed = state.complete_current(Utc::now(), None, false)?;
+    execution::save(root, &completed, revision)?;
+    Ok(())
+}
+
 /// Park one phase with a reason, fail its not-yet-started dependents, and
 /// persist. Independent in-flight phases keep running (approved gated-start
 /// answer).
@@ -2520,6 +2611,67 @@ fn record_phase_failure(root: &Path, plan: &RunPlan, index: usize, provider: Pro
     }
 }
 
+fn assess_artifact_phase(
+    root: &Path,
+    plan: &RunPlan,
+    index: usize,
+    review_input: Option<&ReviewInput>,
+    report: &str,
+) -> Result<Option<runplan::Review>, AppError> {
+    if plan.phases[index].phase_kind.is_author() {
+        checked_artifact_path(root, plan, index)?;
+        return Ok(None);
+    }
+    let input = review_input.ok_or_else(|| AppError::RunPlan("review input is missing".into()))?;
+    let (path, contents) = read_artifact(root, plan, input.source)?;
+    if path != input.path || contents != input.contents {
+        return Err(AppError::RunPlan(
+            "the source artifact changed during review".into(),
+        ));
+    }
+    let verdict = parse_review(report)?;
+    if verdict.outcome == "approve" {
+        publish_approved_artifact(root, plan, index, &contents)?;
+    }
+    let artifact_topic = path
+        .strip_prefix(root)
+        .unwrap_or(&path)
+        .display()
+        .to_string();
+    Ok(Some(runplan::Review {
+        artifact_topic,
+        verdict,
+    }))
+}
+
+fn apply_artifact_outcome(
+    root: &Path,
+    plan: &mut RunPlan,
+    outcome: &PhaseTurnOutcome,
+    report: &str,
+) -> Result<(), AppError> {
+    let index = outcome.index;
+    match assess_artifact_phase(root, plan, index, outcome.review_input.as_ref(), report) {
+        Ok(Some(review)) => {
+            let parked = (review.verdict.outcome != "approve").then(|| {
+                format!(
+                    "review {}: {}",
+                    review.verdict.outcome, review.verdict.rationale
+                )
+            });
+            plan.phases[index].reviews.push(review);
+            if let Some(reason) = parked {
+                return park_phase(root, plan, index, reason);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => return park_phase(root, plan, index, error.to_string()),
+    }
+    plan.phases[index].status = RunPhaseStatus::Completed;
+    runplan::save(root, plan)?;
+    complete_artifact_execution(root, &outcome.execution_id)
+}
+
 /// Apply one finished phase turn to the plan. Runs **only** in the scheduler
 /// loop, which serializes every durable write; phase tasks themselves never
 /// touch the plan.
@@ -2547,7 +2699,7 @@ async fn apply_phase_outcome(
         plan.environment.worktree_kept = true;
         scheduler::fail_dependents(plan, &execution_id, &reason);
         runplan::save(root, plan)?;
-        let _ = terminate_session(state, &outcome.worktree);
+        let _ = terminate_session(state, &outcome.workdir);
         end_phase_execution(root, &execution_id, reason)?;
         notify_run_terminal(
             app,
@@ -2558,7 +2710,7 @@ async fn apply_phase_outcome(
         return Ok(());
     }
 
-    let report = match outcome.recovered_draft {
+    let report = match &outcome.recovered_draft {
         Some(recovery) => {
             info!(
                 target: "loopdeck::run_queue",
@@ -2567,34 +2719,41 @@ async fn apply_phase_outcome(
                 "recovered verified draft after the phase watchdog expired"
             );
             Ok((
-                recovery.draft.body,
+                recovery.draft.body.as_str(),
                 Some((
-                    recovery.draft.url,
-                    recovery.rubric,
-                    recovery.draft.head_ref_oid,
+                    recovery.draft.url.clone(),
+                    recovery.rubric.clone(),
+                    recovery.draft.head_ref_oid.clone(),
                 )),
             ))
         }
-        None => outcome.result.map(|response| {
+        None => outcome.result.as_ref().map(|response| {
             if !response.session_id.is_empty() {
-                plan.phases[index].session_id = Some(response.session_id);
+                plan.phases[index].session_id = Some(response.session_id.clone());
             }
-            (response.result, None)
+            (response.result.as_str(), None)
         }),
     };
     match report {
         Ok((report, recovered_delivery)) => {
-            let notes = crate::secret_scan::redact_secrets(&report);
+            let notes = crate::secret_scan::redact_secrets(report);
             plan.phases[index].recovery_notes = Some(notes.chars().take(6000).collect());
+            let locs = [(
+                execution_id.clone(),
+                outcome.loc.clone(),
+                plan.phases[index].interview.clone(),
+            )];
+            let Some(branch) = outcome.branch.as_deref() else {
+                record_handoff_citations(root, plan, &locs, &outcome.injections, report);
+                return apply_artifact_outcome(root, plan, &outcome, report);
+            };
             let verdict = if recovered_delivery.is_some() {
                 Some(RunVerdict::Pass)
             } else {
-                extract_verdict(&report)
+                extract_verdict(report)
             };
             if verdict == Some(RunVerdict::Pass) {
-                let topic = plan.phases[index].handoff_topic.clone();
-                if let Err(error) =
-                    emit_phase_artifact(root, &outcome.worktree, &execution_id, topic.as_deref())
+                if let Err(error) = emit_phase_artifact(root, &outcome.workdir, &plan.phases[index])
                 {
                     return park_phase(
                         root,
@@ -2603,23 +2762,13 @@ async fn apply_phase_outcome(
                         format!("handoff artifact emission failed: {error}"),
                     );
                 }
-                record_handoff_citations(
-                    root,
-                    plan,
-                    &[(
-                        execution_id.clone(),
-                        outcome.loc.clone(),
-                        plan.phases[index].interview.clone(),
-                    )],
-                    &outcome.injections,
-                    &report,
-                );
+                record_handoff_citations(root, plan, &locs, &outcome.injections, report);
             }
             if verdict == Some(RunVerdict::Pass) && plan.consent.draft_pr_authorized {
                 let rubric = recovered_delivery
                     .as_ref()
                     .map(|(_, rubric, _)| rubric.clone())
-                    .or_else(|| delivery::extract_rubric_result(&report, Utc::now()));
+                    .or_else(|| delivery::extract_rubric_result(report, Utc::now()));
                 let location = epic::unique_loop_location(root, &execution_id);
                 if let Some((file, _)) = location.as_ref().ok().filter(|(_, current)| {
                     recovered_delivery.is_none()
@@ -2639,7 +2788,7 @@ async fn apply_phase_outcome(
                 let checked = epic::loop_checked(root, &execution_id);
                 let blocks = delivery::evaluate_delivery_gates(
                     checked.map(|checked| !checked || recovered_delivery.is_some()),
-                    git::current_branch(&outcome.worktree).as_ref() == Some(&outcome.branch),
+                    git::current_branch(&outcome.workdir).as_deref() == Some(branch),
                     checked.is_some(),
                     rubric.as_ref().filter(|rubric| !rubric.criteria.is_empty()),
                 );
@@ -2667,8 +2816,8 @@ async fn apply_phase_outcome(
                 }
                 let mut record = delivery_retry::DeliveryRetryRecord {
                     execution_ids: vec![execution_id.clone()],
-                    branch: outcome.branch,
-                    worktree: outcome.worktree,
+                    branch: branch.to_owned(),
+                    worktree: outcome.workdir,
                     stage: delivery_retry::DeliveryStage::ReadyToCommit,
                     reason: "verified changes are pending delivery".into(),
                     rubric,
@@ -2740,7 +2889,7 @@ async fn apply_phase_outcome(
         Err(AppError::RunSessionUnavailable) => {
             plan.phases[index].session_id = None;
             plan.phases[index].resume_session_id = None;
-            let _ = terminate_session(state, &outcome.worktree);
+            let _ = terminate_session(state, &outcome.workdir);
             park_phase(
                 root,
                 plan,
@@ -2756,7 +2905,7 @@ async fn apply_phase_outcome(
             // morning report can reconstruct AskUserQuestionCard components.
             let payload = match parked_questions_json {
                 Some(ref json) => format!("__QUESTIONS__{json}__END__ {detail}"),
-                None => detail,
+                None => detail.clone(),
             };
             park_phase(root, plan, index, payload)
         }
@@ -2777,7 +2926,7 @@ async fn apply_phase_outcome(
             scheduler::fail_dependents(plan, &execution_id, &message);
             runplan::save(root, plan)?;
             if message.contains("token budget exceeded") {
-                let _ = terminate_session(state, &outcome.worktree);
+                let _ = terminate_session(state, &outcome.workdir);
             }
             end_phase_execution(root, &execution_id, message.clone())?;
             if killed_by_budget {
@@ -2821,7 +2970,9 @@ async fn execute_run(
         saved_elapsed: Duration::from_secs(plan.wall_clock_secs),
         started: Instant::now(),
     };
-    ignore_managed_runs_dir(root);
+    if plan.phases.iter().any(|phase| phase.phase_kind.is_code()) {
+        ignore_managed_runs_dir(root);
+    }
     // A cycle would leave every member Waiting forever; reject before any
     // worktree or provider process exists.
     scheduler::validate_dependency_graph(&plan.phases)?;
@@ -2914,7 +3065,7 @@ async fn execute_run(
                 let _ = started.send((index, id));
             }) {
                 Ok(task) => {
-                    let worktree = task.worktree.clone();
+                    let workdir = task.workdir.clone();
                     let app_handle = app.clone();
                     let run_root = root.to_path_buf();
                     let cancel_flag = Arc::clone(cancel);
@@ -2935,7 +3086,7 @@ async fn execute_run(
                         let state = app_handle.state::<AppState>();
                         run_phase_turn(&state, &run_root, &cancel_flag, task).await
                     });
-                    running.insert(task.id(), (index, worktree));
+                    running.insert(task.id(), (index, workdir));
                 }
                 Err(error) => {
                     let (status, reason) = match error {
@@ -3082,11 +3233,51 @@ enum PhasePrepareError {
     Parked(String),
 }
 
-/// Prepare one ready phase: create or recover its worktree, resolve staffing,
-/// seed upstream artifacts, build the single-phase prompt, and promote it in
-/// `execution.yaml` when the focus pointer is free. Returns the task to spawn.
-/// Persists the phase's worktree identity before the turn starts, so a crash
-/// leaves truthful on-disk state.
+fn review_source(plan: &RunPlan, phase: &runplan::RunPhase) -> Result<usize, AppError> {
+    phase
+        .review_phase_id
+        .as_deref()
+        .and_then(|id| {
+            plan.phases
+                .iter()
+                .position(|source| source.execution_id == id)
+        })
+        .ok_or_else(|| {
+            AppError::RunPlan(format!("review source missing for {}", phase.execution_id))
+        })
+}
+
+fn append_approved_artifacts(
+    root: &Path,
+    plan: &RunPlan,
+    index: usize,
+    prompt: &mut String,
+) -> Result<(), AppError> {
+    for (gate_index, gate) in plan.phases.iter().enumerate().filter(|(_, phase)| {
+        phase.phase_kind == runplan::RunPhaseKind::ReviewGate
+            && plan.phases[index].depends_on.contains(&phase.execution_id)
+    }) {
+        if !gate
+            .reviews
+            .last()
+            .is_some_and(|review| review.verdict.outcome == "approve")
+        {
+            return Err(AppError::RunPlan(format!(
+                "review gate {} has no approval",
+                gate.execution_id
+            )));
+        }
+        let path = checked_approved_artifact_path(root, plan, gate_index)?;
+        prompt.push_str(&format!(
+            "\n\nRead the approved artifact from review gate `{}` at `{}`.",
+            gate.execution_id,
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Prepare the phase's provider directory, input artifacts and prompt.
 fn prepare_phase(
     app: &AppHandle,
     state: &AppState,
@@ -3136,9 +3327,11 @@ fn prepare_phase(
             .map_err(|error| PhasePrepareError::Parked(error.to_string()))?;
         match recovery {
             PhaseRecovery::Missing => {
-                return Err(PhasePrepareError::Parked(
-                    "The phase’s saved worktree is missing.".into(),
-                ));
+                return Err(PhasePrepareError::Parked(if phase.phase_kind.is_code() {
+                    "The phase’s saved worktree is missing.".into()
+                } else {
+                    "The phase’s saved artifact directory is missing.".into()
+                }));
             }
             PhaseRecovery::WrongBranch => {
                 return Err(PhasePrepareError::Parked(
@@ -3153,19 +3346,60 @@ fn prepare_phase(
             PhaseRecovery::Start | PhaseRecovery::Resume | PhaseRecovery::SavedFiles => {}
         }
     }
-    let (worktree, branch, _created) =
-        ensure_phase_worktree(root, plan, index).map_err(|error| match error {
-            AppError::Conflict(reason) => PhasePrepareError::Parked(reason),
-            other => PhasePrepareError::Failed(other.to_string()),
-        })?;
-    plan.phases[index].worktree_path = Some(worktree.clone());
-    plan.phases[index].worktree_branch = Some(branch.clone());
-    if let Err(error) = handoff::seed_worktree_store(root, &worktree) {
-        warn!(
-            "could not seed upstream handoff artifacts into {}: {error}",
-            worktree.display()
+    let kind = plan.phases[index].phase_kind;
+    let (workdir, branch, review_input, mut prompt) = if kind.is_code() {
+        let (worktree, branch, _created) =
+            ensure_phase_worktree(root, plan, index).map_err(|error| match error {
+                AppError::Conflict(reason) => PhasePrepareError::Parked(reason),
+                other => PhasePrepareError::Failed(other.to_string()),
+            })?;
+        plan.phases[index].worktree_path = Some(worktree.clone());
+        plan.phases[index].worktree_branch = Some(branch.clone());
+        if let Err(error) = handoff::seed_worktree_store(root, &worktree) {
+            warn!(
+                "could not seed upstream handoff artifacts into {}: {error}",
+                worktree.display()
+            );
+        }
+        let prompt = build_phase_prompt(plan, index, &loc, &branch);
+        (worktree, Some(branch), None, prompt)
+    } else {
+        let directory = create_phase_artifact_dir(root, plan, index)
+            .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+        let review = if kind == runplan::RunPhaseKind::ReviewGate {
+            let source = review_source(plan, &plan.phases[index])
+                .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+            let source_id = &plan.phases[source].execution_id;
+            let source_loc = epic::find_loop_by_id(root, source_id).ok_or_else(|| {
+                PhasePrepareError::Parked(format!(
+                    "review source phase {source_id:?} is missing from docs/epics/"
+                ))
+            })?;
+            let (path, contents) = read_artifact(root, plan, source)
+                .map_err(|error| PhasePrepareError::Parked(error.to_string()))?;
+            Some((
+                ReviewInput {
+                    source,
+                    path,
+                    contents,
+                },
+                source_loc,
+            ))
+        } else {
+            None
+        };
+        let prompt = run_executor::build_artifact_phase_prompt(
+            plan,
+            index,
+            &loc,
+            &directory,
+            review
+                .as_ref()
+                .map(|(input, location)| (input.path.as_path(), location)),
+            resolved_budgets(plan),
         );
-    }
+        (directory, None, review.map(|(input, _)| input), prompt)
+    };
     let injections = handoff_injections(
         root,
         plan,
@@ -3178,8 +3412,9 @@ fn prepare_phase(
     .map_err(|error| {
         PhasePrepareError::Parked(format!("handoff artifact injection failed: {error}"))
     })?;
-    let mut prompt = build_phase_prompt(plan, index, &loc, &branch);
-    if plan.phases[index].recovery_requested || plan.phases[index].resume_session_id.is_some() {
+    if kind.is_code()
+        && (plan.phases[index].recovery_requested || plan.phases[index].resume_session_id.is_some())
+    {
         for (label, args) in [
             (
                 "Retained worktree changes",
@@ -3190,7 +3425,7 @@ fn prepare_phase(
                 vec!["log", "-5", "--format=%h %s"],
             ),
         ] {
-            let text = git::checked(&worktree, &args).map_err(PhasePrepareError::Parked)?;
+            let text = git::checked(&workdir, &args).map_err(PhasePrepareError::Parked)?;
             if !text.trim().is_empty() {
                 let text = crate::secret_scan::redact_secrets(&text);
                 prompt.push_str(&format!(
@@ -3200,9 +3435,22 @@ fn prepare_phase(
             }
         }
     }
+    if !kind.is_code() {
+        if let Some(notes) = &plan.phases[index].recovery_notes {
+            prompt.push_str(&format!("\nLast worker report (context):\n{notes}"));
+        }
+    }
     if let Some(artifacts) = injections.get(&execution_id) {
+        if !kind.is_code() {
+            prompt.push_str(&format!(
+                "\n\nRead handoff paths relative to the project root `{}`. Cite paths as shown below.",
+                root.display()
+            ));
+        }
         prompt.push_str(&handoff::render_injection(&execution_id, artifacts));
     }
+    append_approved_artifacts(root, plan, index, &mut prompt)
+        .map_err(|error| PhasePrepareError::Parked(error.to_string()))?;
     let phase = &mut plan.phases[index];
     let resume_session_id = phase.resume_session_id.take().or_else(|| {
         if phase.recovery_requested {
@@ -3243,7 +3491,7 @@ fn prepare_phase(
             app.clone(),
             root.to_string_lossy().into_owned(),
             execution_id.clone(),
-            worktree.to_string_lossy().into_owned(),
+            workdir.to_string_lossy().into_owned(),
             crate::phase_activity::log_path(root, &plan.id, index, phase.attempt.saturating_add(1))
                 .unwrap_or_else(|error| {
                     warn!("could not locate phase activity: {error}");
@@ -3256,8 +3504,9 @@ fn prepare_phase(
     Ok(PhaseTask {
         index,
         execution_id,
-        worktree,
+        workdir,
         branch,
+        review_input,
         title: loc.title.clone(),
         loc,
         prompt,
@@ -3319,6 +3568,112 @@ mod unattended_tests {
             false,
             &[],
         )
+    }
+
+    #[test]
+    fn artifact_recovery_uses_the_saved_directory_without_git() {
+        let root = std::env::temp_dir().join(format!("loopdeck-recovery-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let mut plan = parked_chain();
+        plan.phases[0].phase_kind = runplan::RunPhaseKind::Content;
+
+        assert_eq!(
+            saved_recovery(&root, &plan, 0).unwrap(),
+            PhaseRecovery::Start
+        );
+
+        plan.phases[0].attempt = 1;
+        assert_eq!(
+            saved_recovery(&root, &plan, 0).unwrap(),
+            PhaseRecovery::Missing
+        );
+
+        create_phase_artifact_dir(&root, &plan, 0).unwrap();
+        assert_eq!(
+            saved_recovery(&root, &plan, 0).unwrap(),
+            PhaseRecovery::SavedFiles
+        );
+
+        plan.phases[0].session_id = Some("saved-session".into());
+        assert_eq!(
+            saved_recovery(&root, &plan, 0).unwrap(),
+            PhaseRecovery::Resume
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn artifacts_without_git_are_released_only_after_approval() {
+        let root = std::env::temp_dir().join(format!("loopdeck-artifact-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let mut plan = parked_chain();
+        apply_phase_pipelines(
+            &mut plan,
+            vec![
+                runplan::PhasePipeline {
+                    execution_id: "phase-a".into(),
+                    phase_kind: runplan::RunPhaseKind::Content,
+                    review_phase_id: None,
+                },
+                runplan::PhasePipeline {
+                    execution_id: "phase-b".into(),
+                    phase_kind: runplan::RunPhaseKind::ReviewGate,
+                    review_phase_id: Some("phase-a".into()),
+                },
+            ],
+        )
+        .unwrap();
+        let draft_dir = create_phase_artifact_dir(&root, &plan, 0).unwrap();
+        let review_dir = create_phase_artifact_dir(&root, &plan, 1).unwrap();
+        assert_ne!(draft_dir, review_dir);
+        assert!(assess_artifact_phase(&root, &plan, 0, None, "**Verdict:** PASS").is_err());
+
+        let draft = draft_dir.join("artifact.md");
+        std::fs::write(&draft, "# Reviewed draft\n").unwrap();
+        assert!(
+            assess_artifact_phase(&root, &plan, 0, None, "Draft is ready.")
+                .unwrap()
+                .is_none()
+        );
+        let (path, contents) = read_artifact(&root, &plan, 0).unwrap();
+        let input = ReviewInput {
+            source: 0,
+            path,
+            contents,
+        };
+        let review = assess_artifact_phase(
+            &root,
+            &plan,
+            1,
+            Some(&input),
+            "**Review:** revise\n**Rationale:** Add an example.",
+        )
+        .unwrap()
+        .unwrap();
+        plan.phases[1].reviews.push(review);
+        let mut prompt = String::new();
+        assert!(append_approved_artifacts(&root, &plan, 2, &mut prompt).is_err());
+        assert!(!review_dir.join("approved.md").exists());
+
+        let approval = "**Review:** approve\n**Rationale:** Meets the brief.";
+        std::fs::write(&draft, "# Changed during review\n").unwrap();
+        assert!(assess_artifact_phase(&root, &plan, 1, Some(&input), approval).is_err());
+        std::fs::write(&draft, &input.contents).unwrap();
+        let review = assess_artifact_phase(&root, &plan, 1, Some(&input), approval)
+            .unwrap()
+            .unwrap();
+        plan.phases[1].reviews.push(review);
+        append_approved_artifacts(&root, &plan, 2, &mut prompt).unwrap();
+        let approved = review_dir.join("approved.md");
+        assert!(prompt.contains(approved.to_str().unwrap()));
+        std::fs::write(draft, "# Changed after approval\n").unwrap();
+        assert_eq!(std::fs::read_to_string(approved).unwrap(), input.contents);
+        assert!(!root.join(".git").exists());
+        assert!(plan
+            .phases
+            .iter()
+            .all(|phase| phase.worktree_path.is_none()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn active_execution(id: &str) -> ExecutionState {
@@ -3558,6 +3913,7 @@ mod unattended_tests {
                 author_role: "planner".into(),
                 phase: "phase-a".into(),
                 artifact_type: handoff::ArtifactType::Plan,
+                output_type: handoff::OutputType::CodeBranch,
                 created: chrono::NaiveDate::from_ymd_opt(2026, 10, 30).unwrap(),
                 summary: "Upstream plan.".into(),
                 cites: vec![],
@@ -3657,6 +4013,74 @@ mod unattended_tests {
             .phases
             .iter()
             .all(|phase| phase.handoff_topic.is_none()));
+    }
+
+    #[test]
+    fn phase_prompt_uses_the_configured_output_contract() {
+        use handoff::OutputType;
+
+        let mut plan = parked_chain();
+        plan.phases[0].handoff_topic = Some("project-brief".into());
+        plan.phases[1].handoff_topic = Some("project-draft".into());
+        plan.phases[2].handoff_topic = Some("delivery-report".into());
+        apply_output_types(
+            &mut plan,
+            HashMap::from([
+                ("phase-a".into(), OutputType::Doc),
+                ("phase-b".into(), OutputType::Content),
+            ]),
+        )
+        .unwrap();
+
+        let loc = epic::LoopLocation {
+            epic: "test-epic".into(),
+            prd: "test-prd".into(),
+            phase: "Phase 1".into(),
+            title: "Test phase".into(),
+        };
+        for (index, topic, output_type, section) in [
+            (0, "project-brief", "doc", "Document"),
+            (1, "project-draft", "content", "Draft"),
+        ] {
+            let prompt = build_phase_prompt(&plan, index, &loc, "test-branch");
+            assert!(prompt.contains(&format!(".loopdeck/handoff-artifacts/{topic}.md")));
+            assert!(prompt.contains(&format!("`output_type: {output_type}`")));
+            assert!(prompt.contains(&format!("a nonempty `## {section}` section")));
+            assert!(prompt.contains("`type: report`"));
+        }
+
+        assert_eq!(plan.phases[2].output_type, OutputType::CodeBranch);
+        let legacy = build_phase_prompt(&plan, 2, &loc, "test-branch");
+        assert!(legacy.contains(".loopdeck/handoff-artifacts/delivery-report.md"));
+        assert!(!legacy.contains("output_type:"));
+    }
+
+    #[test]
+    fn output_type_requires_a_known_phase_and_topic_for_non_code() {
+        use handoff::OutputType;
+
+        let mut plan = parked_chain();
+        let unknown = apply_output_types(
+            &mut plan,
+            HashMap::from([("not-in-plan".into(), OutputType::Doc)]),
+        )
+        .unwrap_err();
+        assert!(unknown.to_string().contains("not part of this plan"));
+
+        let missing_topic = apply_output_types(
+            &mut plan,
+            HashMap::from([("phase-a".into(), OutputType::Content)]),
+        )
+        .unwrap_err();
+        assert!(missing_topic
+            .to_string()
+            .contains("requires a handoff topic"));
+        assert_eq!(plan.phases[0].output_type, OutputType::CodeBranch);
+        apply_output_types(
+            &mut plan,
+            HashMap::from([("phase-a".into(), OutputType::CodeBranch)]),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -3913,8 +4337,19 @@ mod unattended_tests {
         plan.phases[0].worktree_branch = Some(branch.clone());
         plan.phases[0].status = RunPhaseStatus::Queued;
         plan.phases[0].resume_session_id = Some("codex:saved".into());
+        plan.phases[0].handoff_topic = Some("recovered-doc".into());
+        plan.phases[0].output_type = handoff::OutputType::Doc;
         runplan::save(&dir, &plan).unwrap();
         std::fs::write(worktree.join("local.txt"), "keep me").unwrap();
+        let artifact_dir = worktree.join(".loopdeck/handoff-artifacts");
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        std::fs::write(
+            artifact_dir.join("recovered-doc.md"),
+            "---\nartifact: recovered-doc\nauthor_role: planner\nphase: sample/recovered\n\
+             type: report\noutput_type: doc\ncreated: 2026-11-28\nsummary: Recovered document\n\
+             ---\n## Summary\nRecovered document.\n\n## Document\nRecovered output.\n",
+        )
+        .unwrap();
 
         let make_evidence = |commit: String| {
             let rubric = delivery::rubric_from_phase_draft(
@@ -3951,6 +4386,11 @@ mod unattended_tests {
         let commit = git::head_commit(&worktree).unwrap();
         assert!(adopt_verified_delivery(&dir, &plan, 0, make_evidence(commit.clone())).unwrap());
         assert_eq!(delivery_retry::load_all(&dir).unwrap(), vec![retry]);
+        let artifact = handoff::load_artifact(&dir, "recovered-doc")
+            .unwrap()
+            .unwrap();
+        assert_eq!(artifact.record.output_type, handoff::OutputType::Doc);
+        assert!(artifact.body.contains("## Document\nRecovered output."));
         let updated = runplan::load(&dir).unwrap().unwrap();
         assert_eq!(updated.phases[0].status, RunPhaseStatus::Delivered);
         assert!(updated.phases[0].resume_session_id.is_none());

@@ -597,10 +597,14 @@ export interface RunEnvironment {
   worktree_kept: boolean;
 }
 
+export type OutputType = "code-branch" | "doc" | "content";
+
 /** One queued phase, joined to the spec/execution layer by its stable
  * execution ID (never a free-text phase name). */
 export interface RunPhase {
   execution_id: string;
+  phase_kind?: RunPhaseKind;
+  review_phase_id?: string;
   status: RunPhaseStatus;
   /** Provider dispatch count, retained across interruption and continuation. */
   attempt: number;
@@ -631,6 +635,8 @@ export interface RunPhase {
    * (`prd-agent-handoff` Phase 1). Absent = the phase has no artifact
    * contract; the executor emits nothing for it. */
   handoff_topic?: string;
+  /** Defaults to `code-branch` when omitted. */
+  output_type?: OutputType;
   /** This phase's own isolated worktree (`prd-parallel-scheduling`). One
    * worktree per in-flight phase keeps provider sessions keyed honestly. */
   worktree_path?: string;
@@ -658,6 +664,14 @@ export interface PhaseAgentAssignment {
 export interface PhaseHandoffTopic {
   execution_id: string;
   topic: string;
+}
+
+export type RunPhaseKind = "code-branch" | "doc" | "content" | "review-gate";
+
+export interface PhasePipeline {
+  execution_id: string;
+  phase_kind: RunPhaseKind;
+  review_phase_id?: string;
 }
 
 /** The centrally persisted run plan; legacy YAML is imported once. */
@@ -726,6 +740,7 @@ export interface PhaseReportEntry {
   assigned_agent?: string;
   /** Extracted from Completed phases that shipped a draft PR. */
   draft_pr_url?: string;
+  artifact_path?: string;
   /** Verbatim park/kill/fail reason from `park_payload`. */
   reason?: string;
   /** Per-role attribution: the roster entry name captured at queue time.

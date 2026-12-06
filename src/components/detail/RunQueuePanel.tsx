@@ -77,6 +77,7 @@ export function RunQueuePanel({
     executionId: string;
     attempt: number;
     availability: "savedFiles" | "missing" | "wrongBranch";
+    isArtifact: boolean;
   } | null>(null);
 
   const loadPlan = useCallback(async () => {
@@ -190,7 +191,13 @@ export function RunQueuePanel({
       if (availability === "resume" || availability === "start") {
         await queuePhaseRetry(runId, executionId);
       } else {
-        setRecoveryPrompt({ runId, executionId, attempt: phase.attempt, availability });
+        setRecoveryPrompt({
+          runId,
+          executionId,
+          attempt: phase.attempt,
+          availability,
+          isArtifact: (phase.phase_kind ?? "code-branch") !== "code-branch",
+        });
       }
     } catch (err) {
       toast.error("Couldn’t check phase recovery", { description: (err as AppError).message ?? String(err) });
@@ -428,7 +435,8 @@ export function RunQueuePanel({
               <span className="text-[10px] text-muted-foreground">
                 {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
                 {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
-                {plan.environment.worktree_kept ? " · worktree kept for review" : ""}
+                {plan.environment.worktree_kept && (plan.environment.worktree_path || plan.phases.some((phase) => phase.worktree_path))
+                  ? " · worktree kept for review" : ""}
               </span>
             </div>
             {isRunning ? (
@@ -450,7 +458,7 @@ export function RunQueuePanel({
                   <button
                     onClick={handleRetryFailed}
                     disabled={retryingAll}
-                    title={`Continue ${retryableCount} unfinished phase(s) using the retained worktree and saved progress`}
+                    title={`Continue ${retryableCount} unfinished phase(s) from saved progress`}
                     className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {retryingAll ? (
@@ -550,14 +558,17 @@ export function RunQueuePanel({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {recoveryPrompt?.availability === "missing" ? "The phase’s saved worktree is missing"
+              {recoveryPrompt?.availability === "missing"
+                ? recoveryPrompt.isArtifact ? "The phase’s artifact folder is missing" : "The phase’s saved worktree is missing"
                 : recoveryPrompt?.availability === "wrongBranch" ? "The saved worktree is on a different branch"
                 : "The previous agent session can’t be resumed"}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {recoveryPrompt?.availability === "savedFiles"
-                ? "Your files and commits are still in the phase’s worktree. Continuing starts a new agent with those files and the saved failure details. It may repeat some steps in this phase. Completed phases stay completed."
-                : "Restore the phase’s worktree and branch before retrying. You can still inspect the previous attempt in the execution feed."}
+                ? "Continuing starts a new agent with the phase’s saved files and failure details. It may repeat steps in this phase. Completed phases stay completed."
+                : recoveryPrompt?.isArtifact
+                  ? "Restore the phase’s artifact folder before retrying. You can inspect the previous attempt in the execution feed."
+                  : "Restore the phase’s worktree and branch before retrying. You can inspect the previous attempt in the execution feed."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -673,6 +684,8 @@ function MorningReport({
                       <ExternalLink size={10} />
                       Draft PR
                     </a>
+                  ) : phase.artifact_path ? (
+                    <code className="block break-all text-[10px]">{phase.artifact_path}</code>
                   ) : phase.reason ? (
                     <span className="truncate block" title={phase.reason}>
                       {phase.reason.length > 80 ? `${phase.reason.slice(0, 80)}…` : phase.reason}

@@ -28,8 +28,10 @@ import type {
   NamedAgentConfig,
   PendingQuestionEntry,
   PhaseAgentAssignment,
+  PhasePipeline,
   PrdLoop,
   RunBudgets,
+  RunPhaseKind,
   RunPlan,
   StallPolicy,
 } from "../../types";
@@ -40,6 +42,17 @@ const STEPS = ["Phases", "Interviews", "Consent"] as const;
 /** Radix Select can't carry an empty string as an item value, so the default
  *  agent (no per-phase assignment) travels as this sentinel. */
 const DEFAULT_AGENT = "__default__";
+
+const PHASE_KIND_LABEL: Record<RunPhaseKind, string> = {
+  "code-branch": "Code branch",
+  doc: "Document",
+  content: "Content",
+  "review-gate": "Review gate",
+};
+
+function isArtifactAuthor(kind?: RunPhaseKind): boolean {
+  return kind === "doc" || kind === "content";
+}
 
 /** Queueable (id-bearing, unchecked, not-in-history) loops flattened with
  *  their epic/PRD/phase breadcrumbs, in authored order — the picker list. */
@@ -109,6 +122,7 @@ export function PlanTonightWizard({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [selected, setSelected] = useState<string[]>([]);
   const [predecessorByPhase, setPredecessorByPhase] = useState<Record<string, string>>({});
+  const [kindByPhase, setKindByPhase] = useState<Record<string, RunPhaseKind>>({});
   /** Per-phase agent assignment (prd-role-foundations Phase 4):
    *  executionId → roster id. Absent = the default agent. */
   const [agentByPhase, setAgentByPhase] = useState<Record<string, string>>({});
@@ -131,6 +145,7 @@ export function PlanTonightWizard({
 
   const idToTitle = useMemo(() => buildIdToTitle(epics), [epics]);
   const entries = useMemo(() => pickerEntries(epics), [epics]);
+  const includesCode = selected.some((id) => (kindByPhase[id] ?? "code-branch") === "code-branch");
 
   // Load the roster once per open for the per-phase agent picker.
   useEffect(() => {
@@ -149,6 +164,7 @@ export function PlanTonightWizard({
     setStep(1);
     setSelected([]);
     setPredecessorByPhase({});
+    setKindByPhase({});
     setAgentByPhase({});
     setDraftPrAuthorized(true);
     setCreating(false);
@@ -229,20 +245,38 @@ export function PlanTonightWizard({
       if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) {
         throw new Error("Concurrent phases must be a whole number from 1 to 16");
       }
+      const pipelines: PhasePipeline[] = [];
+      const dependencies: Record<string, string[]> = {};
+      for (const [index, id] of selected.entries()) {
+        const kind = kindByPhase[id] ?? "code-branch";
+        const earlier = selected.slice(0, index);
+        const eligible = kind === "review-gate"
+          ? earlier.filter((phaseId) => isArtifactAuthor(kindByPhase[phaseId]))
+          : earlier;
+        const predecessor = phasePredecessor(eligible, predecessorByPhase[id]);
+        dependencies[id] = predecessor ? [predecessor] : [];
+        if (kind === "review-gate" && !predecessor) {
+          throw new Error("Select a document or content phase before its review gate.");
+        }
+        if (kind !== "code-branch") {
+          pipelines.push({
+            execution_id: id,
+            phase_kind: kind,
+            review_phase_id: kind === "review-gate" ? predecessor : undefined,
+          });
+        }
+      }
       const created = await api.createRunPlan(
         projectPath,
         selected,
         stallPolicy,
-        draftPrAuthorized,
+        includesCode && draftPrAuthorized,
         budgetsFromInputs(),
         assignmentsFromSelection(),
         [],
         concurrency,
-        Object.fromEntries(selected.map((id, index) => {
-          const earlier = selected.slice(0, index);
-          const predecessor = phasePredecessor(earlier, predecessorByPhase[id]);
-          return [id, predecessor ? [predecessor] : []];
-        })),
+        dependencies,
+        pipelines,
       );
       setPlan(created);
       setStep(2);
@@ -390,6 +424,15 @@ export function PlanTonightWizard({
             <StepPhases
               entries={entries}
               selected={selected}
+              kindByPhase={kindByPhase}
+              onSetKind={(id, kind) => {
+                setKindByPhase((previous) => ({ ...previous, [id]: kind }));
+                setPredecessorByPhase((previous) => {
+                  const next = { ...previous };
+                  delete next[id];
+                  return next;
+                });
+              }}
               predecessorByPhase={predecessorByPhase}
               onSetPredecessor={(id, predecessor) =>
                 setPredecessorByPhase((previous) => ({ ...previous, [id]: predecessor }))
@@ -401,6 +444,7 @@ export function PlanTonightWizard({
               stallPolicy={stallPolicy}
               setStallPolicy={setStallPolicy}
               draftPrAuthorized={draftPrAuthorized}
+              includesCode={includesCode}
               setDraftPrAuthorized={setDraftPrAuthorized}
               phaseTokenCap={phaseTokenCap}
               setPhaseTokenCap={setPhaseTokenCap}
@@ -502,6 +546,8 @@ export function PlanTonightWizard({
 function StepPhases({
   entries,
   selected,
+  kindByPhase,
+  onSetKind,
   predecessorByPhase,
   onSetPredecessor,
   idToTitle,
@@ -511,6 +557,7 @@ function StepPhases({
   stallPolicy,
   setStallPolicy,
   draftPrAuthorized,
+  includesCode,
   setDraftPrAuthorized,
   phaseTokenCap,
   setPhaseTokenCap,
@@ -524,6 +571,8 @@ function StepPhases({
 }: {
   entries: PickerEntry[];
   selected: string[];
+  kindByPhase: Record<string, RunPhaseKind>;
+  onSetKind: (id: string, kind: RunPhaseKind) => void;
   predecessorByPhase: Record<string, string>;
   onSetPredecessor: (id: string, predecessor: string) => void;
   idToTitle: Record<string, string>;
@@ -533,6 +582,7 @@ function StepPhases({
   stallPolicy: StallPolicy;
   setStallPolicy: (v: StallPolicy) => void;
   draftPrAuthorized: boolean;
+  includesCode: boolean;
   setDraftPrAuthorized: (v: boolean) => void;
   phaseTokenCap: string;
   setPhaseTokenCap: (v: string) => void;
@@ -556,7 +606,12 @@ function StepPhases({
             const id = loop.id!;
             const index = selected.indexOf(id);
             const earlier = selected.slice(0, Math.max(index, 0));
-            const predecessor = phasePredecessor(earlier, predecessorByPhase[id]);
+            const kind = kindByPhase[id] ?? "code-branch";
+            const isReview = kind === "review-gate";
+            const eligible = isReview
+              ? earlier.filter((phaseId) => isArtifactAuthor(kindByPhase[phaseId]))
+              : earlier;
+            const predecessor = phasePredecessor(eligible, predecessorByPhase[id]);
             const showGroup = group !== lastGroup;
             lastGroup = group;
             return (
@@ -575,19 +630,39 @@ function StepPhases({
                   />
                   <span className="min-w-0 flex-1 text-foreground">{loop.title}</span>
                 </label>
-                {index > 0 && (
+                {index !== -1 && (
                   <div className="mb-1 ml-6 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-                    <span className="shrink-0">Starts after</span>
+                    <span className="shrink-0">Phase type</span>
+                    <Select value={kind} onValueChange={(value) => onSetKind(id, value as RunPhaseKind)}>
+                      <SelectTrigger aria-label={`Phase type for ${loop.title}`} className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(PHASE_KIND_LABEL).map(([value, label]) => (
+                          <SelectItem key={value} value={value}>{label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {index !== -1 && isReview && eligible.length === 0 && (
+                  <p className="mb-1 ml-6 text-[11px] text-muted-foreground">
+                    Select a document or content phase before this review gate.
+                  </p>
+                )}
+                {eligible.length > 0 && (
+                  <div className="mb-1 ml-6 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                    <span className="shrink-0">{isReview ? "Reviews" : "Starts after"}</span>
                     <Select
                       value={predecessor ?? "independent"}
                       onValueChange={(value) => onSetPredecessor(id, value === "independent" ? "" : value)}
                     >
-                      <SelectTrigger aria-label={`Dependency for ${loop.title}`} className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
+                      <SelectTrigger aria-label={`${isReview ? "Artifact phase" : "Dependency"} for ${loop.title}`} className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="independent">No dependency</SelectItem>
-                        {earlier.map((phaseId) => (
+                        {!isReview && <SelectItem value="independent">No dependency</SelectItem>}
+                        {eligible.map((phaseId) => (
                           <SelectItem key={phaseId} value={phaseId}>
                             {idToTitle[phaseId] ?? phaseId}
                           </SelectItem>
@@ -640,15 +715,17 @@ function StepPhases({
               <SelectItem value="halt">Halt on stall</SelectItem>
             </SelectContent>
           </Select>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={draftPrAuthorized}
-              onChange={(e) => setDraftPrAuthorized(e.target.checked)}
-              className="size-3.5"
-            />
-            Open draft PR automatically
-          </label>
+          {includesCode && (
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={draftPrAuthorized}
+                onChange={(e) => setDraftPrAuthorized(e.target.checked)}
+                className="size-3.5"
+              />
+              Open draft PR automatically
+            </label>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <label className="flex items-center gap-1">
@@ -683,7 +760,7 @@ function StepPhases({
           </label>
           <label
             className="flex items-center gap-1"
-            title="Phases with satisfied dependencies run at the same time, each in its own worktree. 1 = sequential."
+            title="Phases with satisfied dependencies can run at the same time. Use 1 to run phases in sequence."
           >
             Concurrent phases
             <input
@@ -862,6 +939,7 @@ function StepConsent({
   hasPendingInterview: boolean;
 }) {
   const idToAgentName = Object.fromEntries(agents.map((a) => [a.id, a.name]));
+  const includesCode = plan.phases.some((phase) => (phase.phase_kind ?? "code-branch") === "code-branch");
   return (
     <div className="space-y-4">
       <div>
@@ -875,6 +953,11 @@ function StepConsent({
               <span className="min-w-0 flex-1 truncate text-foreground" title={phase.execution_id}>
                 {idToTitle[phase.execution_id] ?? phase.execution_id}
               </span>
+              {phase.phase_kind && phase.phase_kind !== "code-branch" && (
+                <span className="shrink-0 text-[10px] text-muted-foreground">
+                  {PHASE_KIND_LABEL[phase.phase_kind]}
+                </span>
+              )}
               {/* Per-role attribution (prd-role-foundations Phase 4). */}
               {phase.assigned_agent && (
                 <span
@@ -899,9 +982,11 @@ function StepConsent({
         <SummaryRow label="Stall policy">
           {plan.stall_policy === "halt" ? "Halt on stall" : "Continue independent phases"}
         </SummaryRow>
-        <SummaryRow label="Draft PRs">
-          {plan.consent.draft_pr_authorized ? "Authorized" : "Not authorized"}
-        </SummaryRow>
+        {includesCode && (
+          <SummaryRow label="Draft PRs">
+            {plan.consent.draft_pr_authorized ? "Authorized" : "Not authorized"}
+          </SummaryRow>
+        )}
         <SummaryRow label="Tokens / phase">
           {(plan.budgets.per_phase_token_cap ?? 0).toLocaleString()}
         </SummaryRow>

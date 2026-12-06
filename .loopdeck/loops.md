@@ -9,6 +9,8 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #127 against main and preserve verified code delivery alongside artifact phase recovery.
+
 - [x] Surface the last queued run, recorded work locations, and recovery actions on Project Overview.
 - [x] Verify live Codex recovery in the macOS app after a forced quit with an uncommitted edit and resume from Project Overview.
 - [x] Add direct Resume to Project Overview and verify that the Morning Report treats recovered phases as queued.
