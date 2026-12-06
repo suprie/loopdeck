@@ -38,6 +38,9 @@ pub(crate) fn phase_checkout<'a>(
     plan: &'a RunPlan,
     phase: &'a RunPhase,
 ) -> (Option<&'a Path>, Option<&'a str>) {
+    if !phase.phase_kind.is_code() {
+        return (None, None);
+    }
     if phase.worktree_path.is_some() || phase.worktree_branch.is_some() {
         (
             phase.worktree_path.as_deref(),

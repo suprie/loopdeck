@@ -1372,7 +1372,6 @@ impl ClaudeSession {
         let turn_deadline = tokio::time::Instant::now() + TURN_DEADLINE;
         self.begin_run_event_segment();
         let result = async {
-            // ---- write the user turn to stdin ----
             let stdin = self
                 .stdin
                 .as_mut()
@@ -1523,7 +1522,6 @@ impl ClaudeSession {
             // mode — see `ensure_permission_mode`.
             self.ensure_permission_mode(plan_mode).await?;
 
-            // ---- write the user turn to stdin ----
             let stdin = self
                 .stdin
                 .as_mut()
@@ -2122,8 +2120,6 @@ mod tests {
         Arc::new(StdMutex::new(None))
     }
 
-    // ── bounded line reader (PRD FR4) ───────────────────────────────────
-
     /// Wrap raw bytes in the same `BufReader<Cursor>` shape `read_bounded_line`
     /// is built for, so the unit tests exercise the real async path.
     fn buf_reader(bytes: &'static [u8]) -> tokio::io::BufReader<std::io::Cursor<&'static [u8]>> {
@@ -2196,8 +2192,6 @@ mod tests {
         assert!(matches!(read, BoundedRead::Line));
         assert_eq!(&buf, b"tail-no-newline");
     }
-
-    // ── park_until (absolute turn deadline) ────────────────────────────
 
     #[test]
     fn turn_deadline_is_a_finite_backstop() {

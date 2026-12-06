@@ -314,6 +314,7 @@ export function projectRunEvent(
     case "terminal":
       return terminalState(state, payload, event);
 
+    case "tool_result":
     case "unsupported":
       // The legacy stores have no surface for an explicit capability gap; it
       // stays available to consumers that render it (morning report).

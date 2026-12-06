@@ -23,6 +23,7 @@ mod operational_store;
 mod paths;
 mod permission;
 mod persist;
+mod phase_activity;
 mod progress;
 mod project;
 #[allow(dead_code)]
@@ -40,6 +41,7 @@ mod secret_scan;
 mod secrets;
 mod skills;
 mod state_cli;
+mod task_run;
 #[allow(dead_code)]
 mod transition;
 
@@ -172,6 +174,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
+        .manage(task_run::TaskRuntime::default())
         .manage(AppState {
             config: Mutex::new(config),
             claude_sessions: Mutex::new(HashMap::new()),
@@ -184,6 +187,12 @@ pub fn run() {
             multi_agent_manifest_locks: Mutex::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
+            task_run::list_local_tasks,
+            task_run::launch_local_task,
+            task_run::retry_local_task,
+            task_run::stop_local_task,
+            task_run::answer_local_task,
+            task_run::local_task_diff,
             // Composer + scan (composer.rs)
             commands::composer::list_dir_entries,
             commands::composer::search_project_files,
@@ -240,12 +249,16 @@ pub fn run() {
             commands::run_queue::answer_parked_question,
             commands::run_queue::update_run_budgets,
             commands::run_queue::requeue_run_phase,
+            commands::run_queue::get_phase_recovery,
+            commands::run_queue::get_phase_activity,
+            commands::run_queue::get_phase_recovery,
             commands::run_queue::relink_delivered_phase,
             commands::run_queue::requeue_failed_run_phases,
             // Delivery reconciliation (prd-verified-delivery-reconciliation)
             commands::delivery::get_delivery_report,
             commands::delivery::run_delivery_rubric,
             commands::delivery::detect_external_worktrees,
+            commands::delivery::relocate_legacy_run_worktree,
             commands::delivery::retry_delivery,
             // Run queue pre-flight interview — prd-run-queue Phase 3
             commands::run_queue::run_phase_interview,

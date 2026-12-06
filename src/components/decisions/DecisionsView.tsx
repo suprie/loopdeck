@@ -5,14 +5,12 @@ import * as api from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import { PageHeader } from "../layout/AppShell";
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 interface EnrichedDecision extends Decision {
   projectName: string;
   projectPath: string;
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 const STATUS_COLOR: Record<Decision["status"], string> = {
   proposed: "text-[var(--warning)]",
@@ -26,25 +24,20 @@ const STATUS_BG: Record<Decision["status"], string> = {
   superseded: "bg-muted/50 border-border",
 };
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function DecisionsView() {
   const projects = useAppStore((s) => s.projects);
 
-  // ── Data ──
   const [decisions, setDecisions] = useState<EnrichedDecision[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // ── Filters ──
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<Decision["status"] | "all">("all");
   const [projectFilter, setProjectFilter] = useState<string | "all">("all");
 
-  // ── Expanded detail ──
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
 
-  // ── Load all decisions from all projects ────────────────────────────────
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +82,6 @@ export function DecisionsView() {
     return () => { cancelled = true; };
   }, [projects]);
 
-  // ── Derived: unique projects that have decisions ────────────────────────
 
   const decisionProjects = useMemo(() => {
     const seen = new Set<string>();
@@ -103,7 +95,6 @@ export function DecisionsView() {
     return list;
   }, [decisions]);
 
-  // ── Filtered decisions ──────────────────────────────────────────────────
 
   const filtered = useMemo(() => {
     let result = decisions;
@@ -128,7 +119,6 @@ export function DecisionsView() {
     return result;
   }, [decisions, statusFilter, projectFilter, search]);
 
-  // ── Group by month ──────────────────────────────────────────────────────
 
   const grouped = useMemo(() => {
     const map = new Map<string, EnrichedDecision[]>();
@@ -147,7 +137,6 @@ export function DecisionsView() {
   const hasData = decisions.length > 0;
   const hasFiltered = filtered.length > 0;
 
-  // ── Render ─────────────────────────────────────────────────────────────
 
   return (
     <div className="flex-1 flex flex-col min-h-0">

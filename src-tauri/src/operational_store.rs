@@ -17,7 +17,7 @@ const SCHEMA_VERSION: i64 = 1;
 // operations on worker threads; providers never hold this lock while running.
 static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn app_database_path(_project: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn app_database_path(_project: &Path) -> Result<PathBuf, AppError> {
     #[cfg(test)]
     {
         use std::sync::OnceLock;
@@ -211,6 +211,78 @@ pub(crate) fn save_document(project: &Path, kind: &str, payload: &str) -> Result
     let kind = kind.to_string();
     let payload = payload.to_string();
     sync(move || save_document_at(db_path, project, kind, payload))
+}
+
+pub(crate) fn update_document(
+    project: &Path,
+    kind: &str,
+    legacy_path: &Path,
+    update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
+) -> Result<(), AppError> {
+    load_document(project, kind, legacy_path)?;
+    update_current_document(project, kind, update)
+}
+
+pub(crate) fn load_current_document(
+    project: &Path,
+    kind: &str,
+) -> Result<Option<String>, AppError> {
+    let db_path = app_database_path(project)?;
+    let key = project_key(project);
+    let kind = kind.to_owned();
+    sync(move || async move {
+        let pool = open(db_path).await?;
+        sqlx::query_scalar(
+            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
+        )
+        .bind(key)
+        .bind(kind)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))
+    })
+}
+
+pub(crate) fn update_current_document(
+    project: &Path,
+    kind: &str,
+    update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
+) -> Result<(), AppError> {
+    let db_path = app_database_path(project)?;
+    let key = project_key(project);
+    let kind = kind.to_owned();
+    sync(move || async move {
+        let pool = open(db_path).await?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+        let prior: Option<String> = sqlx::query_scalar(
+            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
+        )
+        .bind(&key)
+        .bind(&kind)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+        let payload = update(prior.as_deref())?;
+        sqlx::query(
+            "INSERT INTO operational_documents (project_key, kind, payload, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(project_key, kind) DO UPDATE SET payload = excluded.payload,
+                updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(kind)
+        .bind(payload)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|error| AppError::OperationalStore(error.to_string()))
+    })
 }
 
 pub(crate) fn save_revisioned_document(

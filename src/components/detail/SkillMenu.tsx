@@ -3,7 +3,6 @@ import { Sparkles, Loader2 } from "lucide-react";
 import type { SkillEntry } from "../../types";
 import { listSkills } from "../../lib/tauri";
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 /** A detected `/`-skill span in the draft, with the text typed after the `/`
  *  — the client-side substring filter applied to the fetched skills' names and
@@ -59,7 +58,6 @@ export interface UseSkillDiscoveryResult {
   setSelectedIndex: (i: number) => void;
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
  * Parse the draft at the caret for an active `/`-skill span.
@@ -85,7 +83,6 @@ function detectSkill(draft: string, caret: number): SkillSpan | null {
   return { at: i, end: caret, query };
 }
 
-// ── Hook ─────────────────────────────────────────────────────────────────────
 
 /**
  * Drives the `/`-skill discovery lifecycle: trigger detection, a single fetch
@@ -288,7 +285,6 @@ export function useSkillDiscovery({
   };
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export interface SkillMenuProps {
   open: boolean;

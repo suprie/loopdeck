@@ -13,7 +13,6 @@ import {
 import { useAppStore } from "./store/appStore";
 import { AppShell } from "./components/layout/AppShell";
 
-// ── View imports ─────────────────────────────────────────────────────────────
 
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { ActivityFeed } from "./components/activity/ActivityFeed";
@@ -25,7 +24,6 @@ import { ImportFlow } from "./components/import/ImportFlow";
 import { Settings } from "./components/settings/Settings";
 import { SpecEditorPage } from "./components/spec/SpecEditorPage";
 
-// ── Root layout (AppShell) ───────────────────────────────────────────────────
 
 function AppShellLayout() {
   const error = useAppStore((s) => s.error);
@@ -50,7 +48,6 @@ function AppShellLayout() {
   );
 }
 
-// ── 404 / error boundaries ───────────────────────────────────────────────────
 
 function NotFoundComponent() {
   return (
@@ -100,7 +97,6 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   );
 }
 
-// ── Route tree ───────────────────────────────────────────────────────────────
 
 const rootRoute = createRootRoute({
   component: AppShellLayout,
@@ -190,7 +186,6 @@ const memoryHistory = createMemoryHistory({
   initialEntries: ["/"],
 });
 
-// ── Router instance ──────────────────────────────────────────────────────────
 
 export const router = createRouter({
   routeTree,
@@ -205,6 +200,5 @@ declare module "@tanstack/react-router" {
   }
 }
 
-// ── Re-exports for convenience ───────────────────────────────────────────────
 export { RouterProvider, Outlet, useNavigate, useParams, Link };
 export { useRouterState };

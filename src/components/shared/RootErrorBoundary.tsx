@@ -6,41 +6,10 @@ interface RootErrorBoundaryProps {
 }
 
 interface RootErrorBoundaryState {
-  /** The caught error, or `null` while the tree is healthy. */
   error: Error | null;
-  /** Bumped on "Try again" to force a remount of the child subtree via `key`. */
   resetKey: number;
 }
 
-/**
- * Top-level React error boundary.
- *
- * Mounted above `<App>` in `main.tsx` so a render-time crash anywhere in the
- * app tree — `ThemeProvider`, `RouterProvider`, `Toaster`, or any view
- * component — surfaces a recoverable fallback instead of a blank white screen.
- * The router's own `errorComponent` (`router.tsx`) only catches errors thrown
- * *inside* a route; this boundary catches the pre-router and shell-setup
- * failures it can't reach.
- *
- * Recovery is best-effort:
- * - **Reload app** — `window.location.reload()`; guaranteed recovery. Selasar
- *   is offline-first, so on-disk data (`.loopdeck/`, `config.yaml`, the
- *   local `agent_token` file) survives a full reload untouched.
- * - **Try again** — clears the boundary and remounts the subtree (the bumped
- *   `resetKey` is applied as a `Fragment` `key`). This drops transient React
- *   state and re-runs render; a *deterministic* crash will trip the boundary
- *   again immediately, leaving the user no worse off and pointed at Reload.
- *
- * Note: React error boundaries catch render / lifecycle / constructor errors
- * only — not async, event-handler, or `useEffect`-callback errors. Those are
- * surfaced through the app's existing error banner (`appStore.error`) and
- * toasts; this boundary is the last line of defense for the render path.
- *
- * The fallback is intentionally self-contained: no Tauri, router, theme, or
- * store dependencies, so it renders even when the providers it normally wraps
- * are the thing that crashed. It relies only on the base OKLCH tokens declared
- * in `:root` (`styles.css`), which are present without `ThemeProvider`.
- */
 export class RootErrorBoundary extends Component<
   RootErrorBoundaryProps,
   RootErrorBoundaryState
@@ -52,8 +21,6 @@ export class RootErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    // Surface to the devtools console / any future error reporter. Deliberately
-    // not rethrown — the boundary owns the fallback.
     console.error("[RootErrorBoundary] Uncaught render error:", error, info);
   }
 
@@ -78,8 +45,6 @@ export class RootErrorBoundary extends Component<
       );
     }
 
-    // A keyed Fragment remounts the whole app subtree on "Try again" without
-    // adding an extra DOM node to the tree.
     return <Fragment key={resetKey}>{this.props.children}</Fragment>;
   }
 }

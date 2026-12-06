@@ -150,6 +150,10 @@ pub struct RunPhase {
     #[serde(default)]
     pub recovery_requested: bool,
     #[serde(default)]
+    pub allow_fresh_recovery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_notes: Option<String>,
+    #[serde(default)]
     pub interview: Vec<PinnedAnswer>,
     /// Set by `run_phase_interview`/`skip_phase_interview` (Phase 3). Starts
     /// `Pending` for every newly queued phase.
@@ -349,8 +353,6 @@ pub fn save_to_path(path: &Path, plan: &RunPlan) -> Result<(), AppError> {
     persist::atomic_write(path, &yaml)?;
     Ok(())
 }
-
-// ── Morning report (prd-wake-up Phase 2) ────────────────────────────────────
 
 /// Derived verdict label for one phase, extracted from its terminal state
 /// without re-running the verifier. The morning report presents, never re-judges.

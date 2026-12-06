@@ -138,6 +138,15 @@ pub enum RunEventPayload {
     Tool {
         name: String,
         input_redacted: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool_call_id: Option<String>,
+    },
+    ToolResult {
+        tool_call_id: Option<String>,
+        output_redacted: String,
+        exit_code: Option<i32>,
+        failed: bool,
     },
     Decision {
         decision_id: String,

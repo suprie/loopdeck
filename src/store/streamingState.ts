@@ -100,7 +100,6 @@ interface StreamingStateMap {
   /** Per-project streaming state, keyed by absolute project path. */
   byPath: Record<string, StreamingState>;
 
-  // ── Reads ──
   get: (path: string) => StreamingState;
 
   // ── Mutations (per-path) ──

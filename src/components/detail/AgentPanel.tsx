@@ -25,7 +25,6 @@ interface AgentPanelProps {
   projectPath: string;
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
  * Coerce any rejection into a human-readable string.
@@ -74,10 +73,8 @@ function fmtWhen(iso: string): string {
   });
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function AgentPanel({ projectPath }: AgentPanelProps) {
-  // ── Transcript ──
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -261,7 +258,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
   // streaming bubble from a prior active turn so the read is clean.
   const isActiveView = selectedId === "active";
 
-  // ── Conversation loading ────────────────────────────────────────────────
 
   /** Load a specific conversation's turns by id into state. */
   const loadConversation = useCallback(
@@ -490,7 +486,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     };
   }, [projectPath]);
 
-  // ── Auto-fire Start from dashboard CTA ──────────────────────────────────
 
   useEffect(() => {
     if (pendingAgentStart && pendingAgentStart === projectPath) {
@@ -500,7 +495,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAgentStart, projectPath]);
 
-  // ── Streaming orchestration ──────────────────────────────────────────────
 
   /**
    * Shared streaming turn runner.
@@ -1035,7 +1029,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     await loadConversation(id);
   }
 
-  // ── Loading state ───────────────────────────────────────────────────────
 
   if (loading) {
     return (
@@ -1046,7 +1039,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     );
   }
 
-  // ── Render ──────────────────────────────────────────────────────────────
 
   return (
     // Root spans the full content area and is the positioning context for the

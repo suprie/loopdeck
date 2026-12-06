@@ -1,11 +1,6 @@
 # Decisions
 
-_Older decisions archived to [decisions-archive.md](./decisions-archive.md)._ 
-
-## 2026-10-14 — Provider events use a versioned semantic envelope
-- **Status**: accepted
-- **Context**: Claude and Codex need a shared durable event meaning before replay and persistence migration.
-- **Consequences**: Added version-1 `RunEvent` with explicit capability gaps, redacted durable fields, diagnostic-only raw references, and exactly-one terminal rules; legacy provider events remain until normalization.
+_Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 
 ## 2026-10-14 — SQLite is the target operational store with compatibility exports
 - **Status**: accepted
@@ -78,6 +73,43 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: A child completion ended an unattended parent turn before it returned a verification verdict.
 - **Consequences**: Route turn notifications by thread and turn ID. Retain child tool context for approval requests.
 
+## 2026-11-29 — Session heartbeat
+- **Status**: proposed
+- **Context**: AI session active on Selasar development.
+
+## 2026-12-02 — Ratchet source comments against the target revision
+- **Status**: accepted
+- **Context**: Existing comments need review and permanent removals.
+- **Consequences**: CI rejects additions and edits to in-scope source comments while preserving existing occurrences until reviewed.
+- **Detail**: docs/decisions/comment-lint-ratchet.md
+
 ## 2026-12-03 — Session heartbeat
 - **Status**: proposed
 - **Context**: AI session active on Selasar development.
+
+## 2026-12-03 — Preserve verified work across delivery retries
+- **Status**: accepted
+- **Context**: A commit failure could restart implementation and a successful PR could leave manual bookkeeping.
+- **Consequences**: Delivery retries use a saved Git checkpoint, and structured completion drives progress by stable PRD loop ID.
+- **Detail**: docs/epics/reliable-delivery-bookkeeping/prd-verified-delivery-reconciliation.md
+
+## 2026-12-03 — Replay Run Queue phase attempts and confirm fresh recovery
+- **Status**: accepted
+- **Context**: Investigating a failed phase requires its earlier tool results and a clear explanation of what retry will reuse.
+- **Consequences**: The Run Queue reads redacted activity from per-attempt logs in app data. If the provider cannot resume the saved session, the phase pauses until the user confirms a new agent on the verified worktree.
+
+## 2026-12-05 — Relocate idle legacy run worktrees on request
+- **Status**: accepted
+- **Context**: Moving a worktree with a saved run or delivery checkpoint would invalidate its recorded path.
+- **Consequences**: The Delivery Report offers an explicit Git move for clean legacy run worktrees. Worktrees referenced by runs, retries, or the last handoff stay at their recorded paths.
+
+## 2026-12-05 — Apply current delivery gates to legacy retries
+- **Status**: accepted
+- **Context**: Older retry records could adopt a PR by branch name alone and edit the authored checklist before saving completion.
+- **Consequences**: Retry and Project Overview recovery require passing evidence and a matching PR head. They save a finalization checkpoint before recording completion by stable ID. An unlinked recovered PR stays Delivered pending relinking.
+
+## 2026-12-06 — Start LoopDeck runs from a task
+- **Status**: proposed
+- **Context**: PRD and model verdict dependencies can leave work parked, and phase review adds overhead.
+- **Consequences**: Runs would save their own task, attempt outcomes, and check evidence, with one review item per diff.
+- **Detail**: docs/decisions/task-first-run-workflow.md

@@ -4,8 +4,6 @@ use crate::persist;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-// ── Embedded skill content (compile-time via include_str!) ──
-
 const SKILL_ORCHESTRATOR: &str =
     include_str!("../../templates/skills/loopdeck-orchestrator/SKILL.md");
 const SKILL_RUST_EXPERT: &str =
@@ -34,16 +32,12 @@ const SKILL_OPEN_PR: &str = include_str!("../../templates/skills/loopdeck-open-p
 const SKILL_PRD_VERIFIER: &str =
     include_str!("../../templates/skills/loopdeck-prd-verifier/SKILL.md");
 
-// ── Embedded hook scripts ──
-
 const HOOK_STOP_PY: &str = include_str!("../../templates/hooks/loopdeck-stop-hook.py");
 const HOOK_MEMORY_WRITE_SH: &str = include_str!("../../templates/hooks/loopdeck-memory-write.sh");
 const HOOK_ORCHESTRATOR_START_PY: &str =
     include_str!("../../templates/hooks/orchestrator-start.py");
 const HOOK_DECISIONS_CAP_PY: &str = include_str!("../../templates/hooks/loopdeck-decisions-cap.py");
 const HOOK_DIRTY_FLAG_PY: &str = include_str!("../../templates/hooks/loopdeck-dirty-flag.py");
-
-// ── Skill name constants (directory names) ──
 
 const NAME_ORCHESTRATOR: &str = "loopdeck-orchestrator";
 const NAME_RUST_EXPERT: &str = "loopdeck-rust-expert";
@@ -345,8 +339,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
     std::fs::create_dir_all(&claude_dir)?;
     std::fs::create_dir_all(&loopdeck_hooks_dir)?;
 
-    // ── Copy hook scripts into .loopdeck/hooks/ (idempotent) ──
-
     let stop_hook_path = loopdeck_hooks_dir.join("loopdeck-stop-hook.py");
     if !stop_hook_path.exists() {
         std::fs::write(&stop_hook_path, HOOK_STOP_PY)?;
@@ -371,8 +363,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
     if !dirty_flag_path.exists() {
         std::fs::write(&dirty_flag_path, HOOK_DIRTY_FLAG_PY)?;
     }
-
-    // ── Build / update .claude/settings.json ──
 
     let settings_path = claude_dir.join("settings.json");
 
@@ -421,8 +411,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
             }
         }
     }
-
-    // ── PreToolUse hook (matcher: "Skill") ──
 
     {
         let hooks = &mut root["hooks"];
@@ -478,8 +466,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
             }
         }
     }
-
-    // ── PostToolUse hook (matcher: "Edit|Write|MultiEdit") ──
 
     {
         let hooks = &mut root["hooks"];
@@ -643,8 +629,6 @@ mod tests {
         dir
     }
 
-    // ── determine_skills tests ──
-
     #[test]
     fn test_core_skills_always_included() {
         let dir = temp_dir();
@@ -765,8 +749,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── copy_skills tests ──
-
     #[test]
     fn test_copy_skills_creates_files() {
         let dir = temp_dir();
@@ -838,8 +820,6 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── version-aware refresh + manifest tests ──
 
     #[test]
     fn test_version_refresh_overwrites_managed_skill() {
@@ -951,8 +931,6 @@ mod tests {
         assert!(version_gt("0.0.1", "garbage")); // malformed → 0.0.0
         assert!(!version_gt("garbage", "0.0.1"));
     }
-
-    // ── setup_hooks tests ──
 
     #[test]
     fn test_setup_hooks_creates_settings_json() {

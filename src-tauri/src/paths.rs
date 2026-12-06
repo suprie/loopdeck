@@ -21,8 +21,6 @@ use crate::config::GlobalConfig;
 use crate::error::AppError;
 use std::path::{Component, Path, PathBuf};
 
-// ── Registered-root resolution ─────────────────────────────────────────────
-
 /// Canonicalize a raw project-path argument to an absolute, normalized form
 /// and confirm it is an existing directory.
 ///
@@ -64,8 +62,6 @@ pub fn resolve_registered_root(config: &GlobalConfig, raw: &str) -> Result<PathB
         )))
     }
 }
-
-// ── Contained relative-path resolution ─────────────────────────────────────
 
 /// Resolve a relative path beneath `root`, rejecting traversal and symlink
 /// escape.
@@ -209,8 +205,6 @@ mod tests {
         config
     }
 
-    // ── canonical_root ─────────────────────────────────────────────────
-
     #[test]
     fn canonical_root_resolves_existing_dir() {
         let dir = scratch("canon_ok");
@@ -241,8 +235,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── resolve_registered_root ────────────────────────────────────────
-
     #[test]
     fn resolve_registered_root_accepts_registered() {
         let dir = scratch("reg_ok");
@@ -265,8 +257,6 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── resolve_within — must_exist (reads / listings) ─────────────────
 
     #[test]
     fn resolve_within_read_accepts_nested_existing() {
@@ -327,8 +317,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── resolve_within — !must_exist (writes) ──────────────────────────
-
     #[test]
     fn resolve_within_write_accepts_new_nested_file() {
         // A brand-new file under an existing parent: canonicalize the parent,
@@ -382,8 +370,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
     }
-
-    // ── canonicalize_prefix ────────────────────────────────────────────
 
     #[test]
     fn canonicalize_prefix_handles_missing_leaf_and_parent() {

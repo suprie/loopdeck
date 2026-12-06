@@ -74,18 +74,6 @@ pub(crate) fn extract_verdict(text: &str) -> Option<RunVerdict> {
     }
 }
 
-/// Extract the explicit artifact marker required for an unattended draft PR.
-/// Only a marker line counts, so an URL quoted in reasoning is never mistaken
-/// for proof that a draft was created.
-pub(crate) fn extract_draft_pr_url(text: &str) -> Option<String> {
-    text.lines().rev().find_map(|line| {
-        let value = line.trim().strip_prefix("**Draft PR:**")?.trim();
-        let url = value.split_whitespace().next()?;
-        (url.starts_with("https://github.com/") && url.contains("/pull/"))
-            .then(|| url.trim_end_matches(['.', ',', ')', ']']).to_string())
-    })
-}
-
 /// Resolved (default-applied) budget values for one run, injected into the
 /// phase prompt's run-metadata block. `prd-unattended-ship.md`'s PR body
 /// requires "run metadata (phase id, budgets used)" — the *caps this run
@@ -228,7 +216,7 @@ pub(crate) fn build_combined_phase_prompt(
              overnight run. Use the `loopdeck-orchestrator` skill conventions. \
              This single session covers {count} queued loops — implement all of \
              them below, in order, one after another, before running \
-             verify→ship once at the end for the combined changes.",
+             verification once at the end for the combined changes.",
             count = phases.len(),
         )
     };
@@ -243,10 +231,10 @@ pub(crate) fn build_combined_phase_prompt(
 
     let queued_work = if phases.len() == 1 {
         "the requested loop above is authoritative. Implement only its project \
-         changes, then run the full verify→ship flow (Phases 6-7) once"
+         changes, then run verification (Phase 6) once"
     } else {
         "the queued loops above are authoritative. Implement only the requested \
-         project changes, then run the full verify→ship flow (Phases 6-7) once, \
+         project changes, then run verification (Phase 6) once, \
          covering all loops above"
     };
     prompt.push_str(&format!(
@@ -267,53 +255,16 @@ pub(crate) fn build_combined_phase_prompt(
          already stated it earlier in the turn.",
     );
     if draft_pr_authorized {
-        let phase_lines = phases
-            .iter()
-            .map(|(execution_id, loc, _)| {
-                format!(
-                    "  - `{execution_id}` — \"{title}\" ({epic} / {prd} / {phase})",
-                    title = loc.title,
-                    epic = loc.epic,
-                    prd = loc.prd,
-                    phase = loc.phase,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
         prompt.push_str(&format!(
-            " — this run was pre-authorized at queue time to open a draft pull \
-             request unattended (RunConsent.draft_pr_authorized = true). When you \
-             reach the `loopdeck-open-pr` skill, this prompt is your explicit \
-             pre-authorization for its unattended path: skip Phase 4's interactive \
-             confirmation and run Phase 6 as `gh pr create --draft` (no `--web`). \
-             The PR must be opened as a draft only — never mark it ready for \
-             review or merge it. If Phase 6's `**Verdict:**` is not PASS, stop \
-             before invoking `loopdeck-open-pr` at all. Before any push, run the \
-             unattended open-pr skill's required staged-diff secret scan; a hit \
-             must abort the draft PR and report a parked phase, never be ignored. \
-             The delivery commit's message must include a concise rubric summary \
-             line (e.g. `Rubric: PASS — 7/7 criteria`) alongside the PR body's \
-             fuller evidence. The PR body's `## Verify Verdict` section must \
-             reproduce, verbatim, \
-             the per-criterion table and `**Verdict:**` line from the \
-             `loopdeck-prd-verifier` report you already produced earlier in this \
-             turn. The PR body's `## Run metadata` section must state this exact \
-             run metadata (do not invent or recompute it):\n\
-             - Phases:\n{phase_lines}\n\
-             - Budgets: {token_cap} tokens total · {phase_secs}s wall-clock cap for \
-             this turn · {run_secs}s total-run wall-clock cap\n\n\
-             As soon as draft creation returns the URL, stop calling tools and end your final response with an \
-             exact `**Draft PR:** https://github.com/<owner>/<repo>/pull/<number>` \
-             line so the executor can retain the review artifact.",
-            token_cap = budgets.phase_token_cap,
-            phase_secs = budgets.phase_wall_clock_secs,
-            run_secs = budgets.run_wall_clock_secs,
+            "\n\nLoopDeck will handle delivery after verification. Leave the verified files in \
+             this worktree. Do not commit, push, or open a PR. Include the full per-criterion \
+             verifier table in your final response, followed by the exact verdict. \
+             Phase budget: {} tokens and {} seconds. Total run budget: {} seconds.",
+            budgets.phase_token_cap, budgets.phase_wall_clock_secs, budgets.run_wall_clock_secs,
         ));
     } else {
         prompt.push_str(
-            " — no human is present to gate a PR open, so stop after Phase 6's \
-             `**Verdict:**` line unless the plan's consent explicitly authorizes a \
-             draft PR.",
+            " — stop after Phase 6's `**Verdict:**` line. Do not commit or push these changes.",
         );
     }
 
@@ -625,6 +576,8 @@ pub(crate) fn build_run_plan(
                 status: RunPhaseStatus::Queued,
                 attempt: 0,
                 recovery_requested: false,
+                allow_fresh_recovery: false,
+                recovery_notes: None,
                 interview: Vec::new(),
                 interview_status: InterviewStatus::Pending,
                 depends_on: if i == 0 {
@@ -884,7 +837,7 @@ mod tests {
         assert!(prompt.contains("Pre-flight interview"));
         assert!(prompt.contains("Which stall policy?"));
         assert!(prompt.contains("halt"));
-        assert!(prompt.contains("verify→ship flow (Phases 6-7) once"));
+        assert!(prompt.contains("verification (Phase 6) once"));
         assert!(prompt.contains("main checkout is the run's control plane"));
         assert!(
             prompt.contains("Do not read, write, commit, or use those local control-plane files")
@@ -948,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn build_phase_prompt_authorized_grants_draft_pr_skip() {
+    fn build_phase_prompt_leaves_verified_changes_for_delivery() {
         let loc = LoopLocation {
             epic: "e".into(),
             prd: "p".into(),
@@ -956,36 +909,9 @@ mod tests {
             title: "t".into(),
         };
         let prompt = build_phase_prompt("e/p-1", &loc, &[], true, test_budgets());
-        assert!(
-            prompt.contains("pre-authorized at queue time to open a draft pull request unattended")
-        );
-        assert!(prompt.contains("skip Phase 4's interactive confirmation"));
-        assert!(prompt.contains("--draft"));
-        assert!(prompt.contains("no `--web`"));
-        assert!(prompt.contains("never mark it ready for review or merge it"));
-        assert!(!prompt.contains("stop after Phase 6's `**Verdict:**` line unless"));
-    }
-
-    #[test]
-    fn build_phase_prompt_authorized_includes_verdict_table_and_run_metadata_instructions() {
-        let loc = LoopLocation {
-            epic: "overnight-orchestration".into(),
-            prd: "prd-unattended-ship".into(),
-            phase: "Phase 2".into(),
-            title: "Draft-PR autonomy".into(),
-        };
-        let budgets = ResolvedBudgets {
-            phase_token_cap: 500_000,
-            phase_wall_clock_secs: 5_400,
-            run_wall_clock_secs: 28_800,
-        };
-        let prompt = build_phase_prompt("prd-unattended-ship/phase-2", &loc, &[], true, budgets);
-        assert!(prompt.contains("## Verify Verdict"));
-        assert!(prompt.contains("## Run metadata"));
-        assert!(prompt.contains("prd-unattended-ship/phase-2"));
-        assert!(prompt.contains("500000 tokens total"));
-        assert!(prompt.contains("5400s wall-clock cap for this turn"));
-        assert!(prompt.contains("28800s total-run wall-clock cap"));
+        assert!(prompt.contains("LoopDeck will handle delivery after verification"));
+        assert!(prompt.contains("Do not commit, push, or open a PR"));
+        assert!(prompt.contains("full per-criterion verifier table"));
     }
 
     fn test_budgets() -> ResolvedBudgets {
@@ -1232,8 +1158,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── phases_blocked_by_park ──────────────────────────────────────────
-
     fn queued(id: &str, depends_on: &[&str]) -> runplan::RunPhase {
         runplan::RunPhase {
             execution_id: id.to_string(),
@@ -1308,8 +1232,6 @@ mod tests {
         blocked.sort();
         assert_eq!(blocked, vec!["p2".to_string(), "p3".to_string()]);
     }
-
-    // ── build_run_plan ──────────────────────────────────────────────────
 
     #[test]
     fn build_run_plan_chains_depends_on_in_selection_order() {
@@ -1407,8 +1329,6 @@ mod tests {
         assert!(plan.phases[0].assigned_agent_id.is_none());
         assert!(plan.phases[0].assigned_agent_name.is_none());
     }
-
-    // ── Integration tests for executor state machine ───────────────────
 
     /// Test helper: create a minimal RunPlan with phases in specified statuses.
     fn make_plan_with_statuses(phases: Vec<(&str, RunPhaseStatus, Vec<&str>)>) -> RunPlan {

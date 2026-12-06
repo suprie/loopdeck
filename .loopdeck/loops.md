@@ -9,13 +9,18 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #127 against main and preserve verified code delivery alongside artifact phase recovery.
+
 - [x] Surface the last queued run, recorded work locations, and recovery actions on Project Overview.
 - [x] Verify live Codex recovery in the macOS app after a forced quit with an uncommitted edit and resume from Project Overview.
 - [x] Add direct Resume to Project Overview and verify that the Morning Report treats recovered phases as queued.
 - [x] Reconcile verified existing pull requests on Project Overview and show retained staged, unstaged, and untracked worktree changes.
 - [x] Add phase-level recovery guidance for provider errors, interruptions, and delivery on Project Overview.
+- [ ] Continue semantic review of the remaining source comments with `/delete-comment`. See [the first pass](../docs/comment-audit.md).
 - [ ] Split oversized execution/session modules, especially commands/run_queue.rs, commands/agent.rs, claude_session.rs, codex_session.rs, epic.rs, and run_executor.rs.
 - [ ] Smoke-test queued-loop continuation with live Codex/Claude after interruption; verify retained edits and shared state.
+- [ ] Smoke-test the verified commit retry and post-PR completion with a live draft PR.
+- [x] Add safe legacy run worktree relocation and fix delivery reporting for retained branches.
 - [x] Repair draft delivery after the phase watchdog and rerun both independent phases to completion.
 - [x] Address PR #113 review findings for planning, phase isolation, restart recovery, budgets, and delivery retries.
 - [x] Resolve PR #113 against agent-handoff support on main; preserve bounded injection, citation attribution, and waiting-phase restart recovery.
@@ -40,6 +45,16 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - [ ] Human smoke of `DeliveryReportTab` (RetryCard/HandoffBanner) in the running app (Tauri webview not drivable headless)
 
 ## History
+
+### 2026-12-06 — Recheck verified delivery before completion
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Revalidate the saved pull request URL, branch, and head commit immediately before recording delivery completion. Add a retry regression for a changed PR head and remove comments rejected by CI.
+
+### 2026-12-06 — Trial task-first Codex runs
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Added PRD-free Codex tasks to Project Overview with isolated worktrees, saved diffs, and recovery reasons, then verified the workflow with a live Codex run in a temporary repository.
 
 ### 2026-11-24 — Harden operational state import and recovery
 - **Status**: completed

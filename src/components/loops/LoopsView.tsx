@@ -6,24 +6,20 @@ import { useAppStore } from "../../store/appStore";
 import { PageHeader } from "../layout/AppShell";
 import { cn } from "../../lib/utils";
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 interface EnrichedLoopStatus extends LoopStatus {
   projectName: string;
   projectPath: string;
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function LoopsView() {
   const projects = useAppStore((s) => s.projects);
 
-  // ── Data ──
   const [loopStatuses, setLoopStatuses] = useState<EnrichedLoopStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // ── Expanded cards ──
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
 
   // ── Load all loop statuses from all projects ────────────────────────────
@@ -74,7 +70,6 @@ export function LoopsView() {
     return () => { cancelled = true; };
   }, [projects]);
 
-  // ── Stats ───────────────────────────────────────────────────────────────
 
   const stats = useMemo(() => {
     const active = loopStatuses.filter((l) => l.current?.status === "in_progress");
@@ -91,7 +86,6 @@ export function LoopsView() {
 
   const hasData = loopStatuses.length > 0;
 
-  // ── Render ─────────────────────────────────────────────────────────────
 
   return (
     <div className="flex-1 flex flex-col min-h-0">

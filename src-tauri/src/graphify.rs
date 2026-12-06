@@ -276,8 +276,6 @@ fn parse_report_date(content: &str) -> Option<String> {
     }
 }
 
-// ── Tests ────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;

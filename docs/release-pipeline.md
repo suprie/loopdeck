@@ -85,7 +85,7 @@ which attaches each artifact to a **GitHub Release** named after the tag.
 - `releaseDraft: false`, `prerelease: false` — tagging publishes.
 - `permissions: contents: write` — required to upload release assets.
 - Signing env vars are **omitted** (not set to empty secrets), so the bundler
-  emits an unsigned `.dmg` (see the long comment in `build.yml`).
+  emits an unsigned `.dmg`. See the [release and CI ADR](decisions/release-and-ci-checks.md).
 
 ## 4. Pipeline stages
 
@@ -230,10 +230,13 @@ distribution reach justifies it:
 
 1. Acquire an Apple Developer ID Application certificate + notarization
    credentials.
-2. Add the six repo secrets documented in the long comment in `build.yml`
-   (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
-   `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`) — all six are required
-   together.
+2. Add all six repository secrets:
+   - `APPLE_CERTIFICATE` is the base64-encoded Developer ID Application `.p12`.
+   - `APPLE_CERTIFICATE_PASSWORD` is the export password for the `.p12`.
+   - `APPLE_SIGNING_IDENTITY` is the Developer ID Application identity.
+   - `APPLE_ID` is the notarization account.
+   - `APPLE_PASSWORD` is the app-specific password.
+   - `APPLE_TEAM_ID` is the 10-character team identifier.
 3. Re-add the matching `env:` lines under the build step. `tauri-bundler` will
    then sign + notarize, and the Gatekeeper bypass in the install contract can
    be dropped.

@@ -49,6 +49,8 @@ import type {
   PlanApprovalDecision,
   SkillEntry,
   LogInfo,
+  LocalTaskView,
+  LocalTaskDiff,
 } from "../types";
 
 /**
@@ -402,8 +404,22 @@ export async function updateRunBudgets(path: string, budgets: RunBudgets): Promi
 export async function requeueRunPhase(
   path: string,
   executionId: string,
+  expectedRunId?: string,
+  freshRecoveryAttempt?: number,
 ): Promise<RunPlan> {
-  return invoke<RunPlan>("requeue_run_phase", { path, executionId });
+  return invoke<RunPlan>("requeue_run_phase", { path, executionId, expectedRunId, freshRecoveryAttempt });
+}
+
+export function getPhaseRecovery(path: string, runId: string, executionId: string) {
+  return invoke<"start" | "resume" | "savedFiles" | "missing" | "wrongBranch">(
+    "get_phase_recovery", { path, runId, executionId },
+  );
+}
+
+export function getPhaseActivity(path: string, runId: string, executionId: string, attempt: number, offset: number) {
+  return invoke<{ events: import("../types/runEvent").RunEvent[]; next_offset: number; has_more: boolean }>(
+    "get_phase_activity", { path, runId, executionId, attempt, offset },
+  );
 }
 
 /** Repair the PRD link for delivered work without rerunning the agent. */
@@ -464,7 +480,6 @@ export async function skipPhaseInterview(
   return invoke<RunPlan>("skip_phase_interview", { path, executionId });
 }
 
-// ── Delivery reconciliation (prd-verified-delivery-reconciliation) ────
 
 /**
  * Build the pre-mutation verification and discrepancy report: the active
@@ -493,6 +508,14 @@ export async function runDeliveryRubric(path: string): Promise<RubricResult> {
  */
 export async function detectExternalWorktrees(path: string): Promise<ExternalWorktree[]> {
   return invoke<ExternalWorktree[]>("detect_external_worktrees", { path });
+}
+
+export async function relocateLegacyRunWorktree(
+  path: string,
+  worktree: string,
+  branch: string,
+): Promise<void> {
+  return invoke<void>("relocate_legacy_run_worktree", { path, worktree, branch });
 }
 
 /**
@@ -688,7 +711,6 @@ export async function clearAuthToken(): Promise<void> {
   return invoke<void>("clear_auth_token");
 }
 
-// ── Named agent roster ────────────────────────────────────────────────────
 
 const agentRosterClient = createAgentRosterClient((command, args) =>
   invoke(command, args),
@@ -759,7 +781,6 @@ export async function revealLogDir(): Promise<void> {
   return invoke<void>("reveal_log_dir");
 }
 
-// ── Agent session commands ─────────────────────────────────────────────────
 
 /**
  * Start the next development loop for a project.
@@ -827,7 +848,6 @@ export async function agentStartLoopStreaming(
   return invoke<void>("agent_start_loop_streaming", { path, onEvent });
 }
 
-// ── Multi-agent loop commands ─────────────────────────────────────────────
 
 /**
  * Start one logical loop as independently isolated sub-runs, one per assigned
@@ -1262,4 +1282,32 @@ export async function searchProjectFiles(
  */
 export async function listSkills(path: string): Promise<SkillEntry[]> {
   return invoke<SkillEntry[]>("list_skills", { path });
+}
+
+export function listLocalTasks(path: string): Promise<LocalTaskView[]> {
+  return invoke("list_local_tasks", { path });
+}
+
+export function launchLocalTask(path: string, prompt: string, check?: string): Promise<void> {
+  return invoke("launch_local_task", { path, prompt, check });
+}
+
+export function retryLocalTask(path: string, id: string, resume = false): Promise<void> {
+  return invoke("retry_local_task", { path, id, resume });
+}
+
+export function stopLocalTask(id: string): Promise<void> {
+  return invoke("stop_local_task", { id });
+}
+
+export function answerLocalTask(
+  id: string,
+  requestId: string,
+  answers: AskUserQuestionAnswers,
+): Promise<void> {
+  return invoke("answer_local_task", { id, requestId, answers });
+}
+
+export function localTaskDiff(path: string, id: string): Promise<LocalTaskDiff> {
+  return invoke("local_task_diff", { path, id });
 }

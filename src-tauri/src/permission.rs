@@ -22,8 +22,6 @@
 
 use serde_json::Value;
 
-// ── Decision ───────────────────────────────────────────────────────────────
-
 /// The outcome of a permission check.
 ///
 /// `Deny` carries a human-readable reason surfaced to the model (as the
@@ -57,8 +55,6 @@ impl Decision {
         matches!(self, Decision::Deny(_))
     }
 }
-
-// ── Policy ─────────────────────────────────────────────────────────────────
 
 /// The effective permission mode for un-ruled, floor-clearing tool calls.
 ///
@@ -190,8 +186,6 @@ impl PermissionPolicy {
     }
 }
 
-// ── Role-scoped bash allow-patterns ────────────────────────────────────────
-
 /// Whether every stage of `command` is covered by the role's bash patterns.
 /// Compound commands (`a && b`, pipes, `;`) require *each* stage to match —
 /// a covered prefix must not smuggle an uncovered second command past the
@@ -227,8 +221,6 @@ fn bash_allow_matches(pattern: &str, stage: &str) -> bool {
         stage == pattern
     }
 }
-
-// ── Manual approval set ────────────────────────────────────────────────────
 
 /// Tools that mutate the filesystem or execute commands / hit the network and
 /// therefore require explicit human approval before the agent may run them.
@@ -273,8 +265,6 @@ pub fn requires_manual_approval(tool_name: &str) -> bool {
 fn is_mcp_tool(tool_name: &str) -> bool {
     tool_name.starts_with("mcp__")
 }
-
-// ── Destructive floor ──────────────────────────────────────────────────────
 
 /// The destructive floor inspects the parsed argv of every pipeline stage,
 /// not the raw command string. It exists for the case where a user clicks
@@ -687,8 +677,6 @@ fn check_destructive_floor(tool_name: &str, input: &Value) -> Option<String> {
     None
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,8 +686,6 @@ mod tests {
     fn bash(command: &str) -> (&'static str, Value) {
         ("Bash", json!({ "command": command }))
     }
-
-    // ── Decision helpers ────────────────────────────────────────────────
 
     #[test]
     fn decision_behavior_and_reason() {
@@ -712,8 +698,6 @@ mod tests {
         assert_eq!(deny.reason(), "nope");
         assert!(deny.is_deny());
     }
-
-    // ── role-scoped autonomy (prd-role-foundations Phase 3) ────────────
 
     fn rules(tools: &[&str], bash_allow: &[&str]) -> RoleRules {
         RoleRules {
@@ -803,8 +787,6 @@ mod tests {
         assert_eq!(policy.decide("Edit", &json!({})), Decision::Allow);
     }
 
-    // ── requires_manual_approval ───────────────────────────────────────
-
     #[test]
     fn mutating_tools_require_approval() {
         for tool in ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch"] {
@@ -849,8 +831,6 @@ mod tests {
         assert!(!requires_manual_approval("BASH"));
     }
 
-    // ── MCP tools are always gated ─────────────────────────────────────
-
     #[test]
     fn mcp_tools_require_approval_regardless_of_capability() {
         // MCP tool capabilities are opaque to Selasar — a server can expose
@@ -878,8 +858,6 @@ mod tests {
         assert!(!requires_manual_approval("mcprunner__x"));
         assert!(!requires_manual_approval("mcp_other"));
     }
-
-    // ── allow-by-default posture (the v1 default) ──────────────────────
 
     #[test]
     fn confirm_changes_lets_read_only_tools_through() {
@@ -937,8 +915,6 @@ mod tests {
         }
     }
 
-    // ── deny-by-default posture (exercised for completeness) ───────────
-
     #[test]
     fn deny_mode_denies_unknown_commands() {
         let policy = PermissionPolicy::with_mode(PermissionMode::Deny);
@@ -958,8 +934,6 @@ mod tests {
             other => panic!("expected Deny, got {other:?}"),
         }
     }
-
-    // ── autonomous mode (per-project unattended operation) ─────────────
 
     #[test]
     fn autonomous_is_autonomous_reports_true() {
@@ -1034,8 +1008,6 @@ mod tests {
         }
     }
 
-    // ── floor edge cases ───────────────────────────────────────────────
-
     #[test]
     fn floor_is_case_insensitive_and_trims_leading_whitespace() {
         let policy = PermissionPolicy::confirm_changes();
@@ -1084,8 +1056,6 @@ mod tests {
             Decision::Allow
         );
     }
-
-    // ── strengthened floor (argv analysis) ─────────────────────────────
 
     #[test]
     fn rm_with_separate_flags_is_caught() {

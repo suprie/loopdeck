@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import type { Epic } from "../types";
+import type { Epic, LoopProgress, PrdLoop, ProgressCount } from "../types";
 
 /** Tailwind-aware className combiner. */
 export function cn(...inputs: ClassValue[]) {
@@ -17,7 +17,6 @@ export function slugify(title: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-// ── Epic ordering ────────────────────────────────────────────────────────────
 
 /** Primary sort rank: active work first, completed last. */
 export const EPIC_STATUS_RANK: Record<string, number> = {
@@ -26,6 +25,25 @@ export const EPIC_STATUS_RANK: Record<string, number> = {
   abandoned: 2,
   completed: 3,
 };
+
+export function statusFromProgress<T extends string>(
+  authored: T,
+  progress?: ProgressCount,
+): T | "completed" | "in_progress" {
+  if (authored === "abandoned" || authored === "cancelled" || !progress?.total) {
+    return authored;
+  }
+  if (progress.completed === progress.total) return "completed";
+  if (progress.completed > 0) return "in_progress";
+  return authored === "completed" ? "in_progress" : authored;
+}
+
+export function loopIsComplete(loop: PrdLoop, progress?: LoopProgress): boolean {
+  if (progress && progress.execution !== "planned") {
+    return progress.execution === "completed";
+  }
+  return loop.checked || loop.done_in_history;
+}
 
 export const EPIC_STATUS_LABEL: Record<string, string> = {
   in_progress: "In Progress",

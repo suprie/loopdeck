@@ -25,8 +25,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-// ── Types ──────────────────────────────────────────────────────────────────
-
 /// The on-disk identifier for one conversation.
 ///
 /// `"active"` is the live transcript (`active.jsonl`); any other value is an
@@ -369,8 +367,6 @@ impl ConversationTurn {
     }
 }
 
-// ── Path helpers ───────────────────────────────────────────────────────────
-
 /// `<repo>/.loopdeck/sessions/`
 fn sessions_dir(repo_path: &Path) -> std::path::PathBuf {
     repo_path.join(".loopdeck").join("sessions")
@@ -393,8 +389,6 @@ fn file_for_id(repo_path: &Path, id: &str) -> std::path::PathBuf {
         sessions_dir(repo_path).join(format!("{id}.jsonl"))
     }
 }
-
-// ── Public API ─────────────────────────────────────────────────────────────
 
 /// Load the active conversation transcript.
 ///
@@ -844,8 +838,6 @@ fn truncate_preview(text: &str) -> String {
     s
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,8 +856,6 @@ mod tests {
             total_cost_usd: 0.005,
         }
     }
-
-    // ── load_conversation ──────────────────────────────────────────────
 
     #[test]
     fn load_missing_file_returns_empty() {
@@ -1185,8 +1175,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── orphan filtering (crash-safety fallout) ───────────────────────
-
     #[test]
     fn load_drops_trailing_orphaned_user_turns() {
         // Simulates a turn killed mid-flight: user prompt appended, no reply.
@@ -1314,8 +1302,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── reconcile_interrupted (interruption recovery) ─────────────────
 
     #[test]
     fn reconcile_appends_marker_for_trailing_orphan() {
@@ -1519,8 +1505,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── append_terminal_if_orphan (reason-specific terminal turns) ──────
-
     #[test]
     fn append_terminal_writes_process_exited_kind() {
         let dir = temp_repo();
@@ -1622,8 +1606,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── last_session_id ────────────────────────────────────────────────
-
     #[test]
     fn last_session_id_none_when_empty() {
         let dir = temp_repo();
@@ -1694,8 +1676,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── append_turn ────────────────────────────────────────────────────
-
     #[test]
     fn append_creates_sessions_dir() {
         // Project with no .loopdeck/sessions at all.
@@ -1707,8 +1687,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── archive_conversation ───────────────────────────────────────────
 
     #[test]
     fn archive_noop_when_no_active() {
@@ -1765,8 +1743,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── list_conversations / load_conversation_by_id ───────────────────
 
     #[test]
     fn list_returns_empty_when_no_sessions_dir() {
@@ -1985,8 +1961,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── promote_to_active / session_id_for_conversation ────────────────
 
     #[test]
     fn promote_to_active_is_noop_for_active() {

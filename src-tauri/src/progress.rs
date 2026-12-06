@@ -87,6 +87,7 @@ pub struct ProgressSnapshot {
 struct IndexedState {
     execution: ExecutionStatus,
     commit: Option<String>,
+    pr_url: Option<String>,
     title: String,
 }
 
@@ -104,16 +105,12 @@ pub fn snapshot_with_provider(
 ) -> Result<ProgressSnapshot, AppError> {
     let epics = epic::parse_epics(repo_path);
     let loaded = execution::load(repo_path)?;
+    let mut snapshot = derive(repo_path, &epics, &loaded.state, provider);
+    snapshot.execution_file_present = loaded.file_present;
     if !loaded.file_present {
-        return Ok(ProgressSnapshot {
-            loops: BTreeMap::new(),
-            prds: BTreeMap::new(),
-            epics: BTreeMap::new(),
-            unmatched: Vec::new(),
-            execution_file_present: false,
-        });
+        snapshot.loops.clear();
     }
-    Ok(derive(repo_path, &epics, &loaded.state, provider))
+    Ok(snapshot)
 }
 
 fn derive(
@@ -134,11 +131,12 @@ fn derive(
             let mut prd_progress = ProgressCount::default();
             for phase in &prd.phases {
                 for item in &phase.loops {
+                    prd_progress.total += 1;
                     let Some(id) = item.id.as_deref() else {
+                        prd_progress.completed += usize::from(item.checked || item.done_in_history);
                         continue;
                     };
                     spec_ids.insert(id.to_string());
-                    prd_progress.total += 1;
                     let indexed = index.get(id);
                     let execution = indexed
                         .map(|value| value.execution)
@@ -152,7 +150,10 @@ fn derive(
                     let commit = indexed.and_then(|value| value.commit.clone());
                     let commit_reachability =
                         git::commit_reachability(repo_path, commit.as_deref());
+                    let has_pr = indexed
+                        .is_some_and(|value| value.pr_url.is_some() && value.commit.is_some());
                     let local_delivery = match (execution, commit_reachability) {
+                        (ExecutionStatus::Completed, _) if has_pr => DeliveryStatus::InReview,
                         (ExecutionStatus::Completed, CommitReachability::Reachable) => {
                             DeliveryStatus::Committed
                         }
@@ -166,7 +167,7 @@ fn derive(
                             "Authored checkbox is checked, but structured execution has not completed"
                                 .to_string(),
                         ),
-                        (false, ExecutionStatus::Completed) => Some(
+                        (false, ExecutionStatus::Completed) if !has_pr => Some(
                             "Implemented in structured execution; authored checkbox remains unchecked"
                                 .to_string(),
                         ),
@@ -217,7 +218,8 @@ fn enrich_delivery(
     local: DeliveryStatus,
     provider: Option<&dyn DeliveryProvider>,
 ) -> DeliveryStatus {
-    let (Some(provider), Some(commit), DeliveryStatus::Committed) = (provider, commit, local)
+    let (Some(provider), Some(commit), DeliveryStatus::Committed | DeliveryStatus::InReview) =
+        (provider, commit, local)
     else {
         return local;
     };
@@ -245,7 +247,15 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                     Outcome::Completed => ExecutionStatus::Completed,
                     Outcome::Abandoned => ExecutionStatus::Abandoned,
                 },
-                commit: item.git.as_ref().map(|git| git.commit.clone()),
+                commit: item.git.as_ref().map(|git| git.commit.clone()).or_else(|| {
+                    item.delivery
+                        .as_ref()
+                        .and_then(|links| links.commit.clone())
+                }),
+                pr_url: item
+                    .delivery
+                    .as_ref()
+                    .and_then(|links| links.pr_url.clone()),
                 title: item.title.clone(),
             },
         );
@@ -260,6 +270,7 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                 IndexedState {
                     execution: ExecutionStatus::Queued,
                     commit: None,
+                    pr_url: None,
                     title: item.title.clone(),
                 },
             );
@@ -275,6 +286,7 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                 IndexedState {
                     execution: ExecutionStatus::InProgress,
                     commit: None,
+                    pr_url: None,
                     title: item.title.clone(),
                 },
             );

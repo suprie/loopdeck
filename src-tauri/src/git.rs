@@ -36,6 +36,40 @@ fn git_command(repo_path: &Path) -> Option<Command> {
     Some(cmd)
 }
 
+pub(crate) fn checked(repo_path: &Path, args: &[&str]) -> Result<String, String> {
+    let operation = args.first().ok_or("missing Git operation")?;
+    let mut command = git_command(repo_path).ok_or_else(|| "Git is unavailable".to_string())?;
+    command.env("GIT_TERMINAL_PROMPT", "0").args(args);
+    let output = if matches!(*operation, "commit" | "push") {
+        delivery_output(command)
+    } else {
+        command.output()
+    }
+    .map_err(|error| format!("git {operation}: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = crate::secret_scan::redact_secrets(&detail);
+        let detail = detail.trim().chars().take(4000).collect::<String>();
+        return Err(format!("git {operation}: {detail}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub(crate) fn delivery_output(command: Command) -> std::io::Result<std::process::Output> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut child = tokio::process::Command::from(command);
+        child.kill_on_drop(true);
+        tokio::time::timeout(std::time::Duration::from_secs(60), child.output())
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "delivery command timed out")
+            })?
+    })
+}
+
 /// Return the main checkout for a linked worktree root.
 pub(crate) fn linked_main_checkout(repo_path: &Path) -> Option<PathBuf> {
     // Git also discovers repositories from their subdirectories. Only roots
@@ -313,23 +347,13 @@ pub fn head_on_remote(repo_path: &Path) -> bool {
     }
 }
 
-/// Push a branch to `origin`, setting its upstream. Used only by the
-/// idempotent delivery retry (`retry-recovery`) to resume from the
-/// `committed` stage — never force, never rewrite.
-pub fn push_branch(repo_path: &Path, branch: &str) -> Result<(), String> {
-    let mut command = git_command(repo_path)
-        .ok_or_else(|| "git is unavailable; cannot push delivery branch".to_string())?;
-    let output = command
-        .args(["push", "-u", "origin", branch])
-        .output()
-        .map_err(|e| format!("failed to spawn git push: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git push failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
+pub(crate) fn push_verified_commit(
+    repo_path: &Path,
+    branch: &str,
+    commit: &str,
+) -> Result<(), String> {
+    let refspec = format!("{commit}:refs/heads/{branch}");
+    checked(repo_path, &["push", "origin", &refspec]).map(|_| ())
 }
 
 /// The commit currently checked out in `repo_path`, if any.
@@ -377,28 +401,6 @@ pub fn commit_on_branch(repo_path: &Path, branch: &str, commit: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The open pull-request URL for `branch`, if the `gh` CLI and GitHub auth
-/// are available. Never errors on "no gh"/"no auth" — absent tooling simply
-/// means no PR evidence, which callers treat as "not delivered yet".
-pub fn open_pr_for_branch(repo_path: &Path, branch: &str) -> Option<String> {
-    let output = Command::new("gh")
-        .args([
-            "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1",
-        ])
-        .current_dir(repo_path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let parsed: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).ok()?;
-    parsed
-        .first()
-        .and_then(|pr| pr.get("url"))
-        .and_then(|url| url.as_str())
-        .map(str::to_string)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PhaseDraft {
@@ -434,6 +436,91 @@ fn matching_pull_request(
     });
     let draft = matches.next()?;
     matches.next().is_none().then_some(draft)
+}
+
+pub(crate) fn find_delivery_draft(
+    worktree: &Path,
+    branch: &str,
+    commit: &str,
+) -> Result<Option<PhaseDraft>, String> {
+    let gh = crate::binary::resolve_command("gh").map_err(|error| error.to_string())?;
+    let mut command = Command::new(gh);
+    command
+        .args([
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "url,body,isDraft,isCrossRepository,headRefName,headRefOid",
+            "--limit",
+            "2",
+        ])
+        .env_remove("GH_REPO")
+        .env("GH_PROMPT_DISABLED", "1")
+        .current_dir(worktree);
+    let output = delivery_output(command)
+        .map_err(|error| format!("could not inspect existing pull requests: {error}"))?;
+    if !output.status.success() {
+        return Err("could not inspect existing pull requests with gh".into());
+    }
+    let drafts: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("could not read existing pull requests: {error}"))?;
+    if drafts.is_empty() {
+        return Ok(None);
+    }
+    matching_pull_request(&output.stdout, branch, commit, true)
+        .map(Some)
+        .ok_or_else(|| {
+            "an existing pull request does not match the verified draft branch and commit".into()
+        })
+}
+
+pub(crate) fn verified_pull_request(
+    worktree: &Path,
+    branch: &str,
+    commit: &str,
+    draft_url: Option<&str>,
+) -> Result<String, String> {
+    let gh = crate::binary::resolve_command("gh").map_err(|error| error.to_string())?;
+    let mut command = Command::new(gh);
+    command.args(["pr", "view"]);
+    if let Some(url) = draft_url {
+        command.arg(url);
+    }
+    command
+        .args([
+            "--json",
+            "url,state,isDraft,isCrossRepository,headRefName,headRefOid",
+        ])
+        .env_remove("GH_REPO")
+        .env("GH_PROMPT_DISABLED", "1")
+        .current_dir(worktree);
+    let output = delivery_output(command)
+        .map_err(|error| format!("cannot inspect the pull request: {error}"))?;
+    if !output.status.success() {
+        return Err("no confirmed pull request found for this checkout".into());
+    }
+    let pr: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("cannot read pull request evidence: {error}"))?;
+    if pr["headRefName"].as_str() == Some(branch)
+        && pr["headRefOid"].as_str() == Some(commit)
+        && matches!(pr["state"].as_str(), Some("OPEN" | "MERGED"))
+        && pr["isCrossRepository"].as_bool() == Some(false)
+        && draft_url.is_none_or(|url| {
+            pr["isDraft"].as_bool() == Some(true) && pr["url"].as_str() == Some(url)
+        })
+    {
+        if let Some(url) = pr["url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://") && url.contains("/pull/"))
+        {
+            return Ok(url.into());
+        }
+    }
+    Err("the pull request does not match the current branch and commit".into())
 }
 
 /// Inspect an already-published draft. The caller bounds the lookup; dropping
@@ -1191,8 +1278,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── UncommittedStats ──
-
     #[test]
     fn test_parse_shortstat_insertions_only() {
         assert_eq!(
@@ -1278,8 +1363,6 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── test helpers ──
 
     fn init_repo(dir: &Path) {
         let _ = Command::new("git")

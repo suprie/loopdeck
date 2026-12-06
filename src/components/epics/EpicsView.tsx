@@ -9,14 +9,13 @@ import {
   CheckCircle2,
   Circle,
 } from "lucide-react";
-import type { Epic, Prd, PrdLoop, ProgressCount } from "../../types";
+import type { Epic, LoopProgress, Prd, PrdLoop, ProgressCount } from "../../types";
 import * as api from "../../lib/tauri";
-import { EPIC_STATUS_LABEL, EPIC_STATUS_RANK, sortEpics } from "../../lib/utils";
+import { EPIC_STATUS_LABEL, EPIC_STATUS_RANK, loopIsComplete, sortEpics, statusFromProgress } from "../../lib/utils";
 import { useAppStore } from "../../store/appStore";
 import { PageHeader } from "../layout/AppShell";
 import { Progress } from "../ui/progress";
 
-// ── Types ────────────────────────────────────────────────────────────────────
 
 interface EnrichedEpic extends Epic {
   projectName: string;
@@ -24,9 +23,10 @@ interface EnrichedEpic extends Epic {
   /** Derived from execution.yaml plus authored fallback for loops without a
    * structured record; undefined for projects still in legacy/empty mode. */
   derivedProgress?: ProgressCount;
+  prdProgress?: Record<string, ProgressCount>;
+  loopProgress?: Record<string, LoopProgress>;
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 const EPIC_STATUS_COLOR: Record<string, string> = {
   proposed: "var(--warning)",
@@ -65,17 +65,14 @@ function epicProgress(epic: EnrichedEpic): { done: number; total: number } {
   return { done, total };
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
 
 export function EpicsView() {
   const projects = useAppStore((s) => s.projects);
 
-  // ── Data ──
   const [byStatus, setByStatus] = useState<[string, EnrichedEpic[]][]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // ── Expanded detail ──
   const [expandedEpic, setExpandedEpic] = useState<string | null>(null);
   const [expandedPrd, setExpandedPrd] = useState<string | null>(null);
   const [collapsedStatuses, setCollapsedStatuses] = useState<Set<string>>(
@@ -107,8 +104,10 @@ export function EpicsView() {
                 ...e,
                 projectName: p.name,
                 projectPath: p.path,
-                derivedProgress:
-                  snapshot?.execution_file_present ? snapshot.epics[e.slug] : undefined,
+                status: statusFromProgress(e.status, snapshot?.epics[e.slug]),
+                derivedProgress: snapshot?.epics[e.slug],
+                prdProgress: snapshot?.prds,
+                loopProgress: snapshot?.loops,
               });
             }
           }
@@ -164,7 +163,6 @@ export function EpicsView() {
     });
   };
 
-  // ── Render ─────────────────────────────────────────────────────────────
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -270,7 +268,6 @@ export function EpicsView() {
   );
 }
 
-// ── Epic card ────────────────────────────────────────────────────────────────
 
 function EpicCard({
   epic,
@@ -373,6 +370,8 @@ function EpicCard({
               <PrdRow
                 key={key}
                 prd={prd}
+                loopProgress={epic.loopProgress}
+                progress={epic.prdProgress?.[`${epic.slug}/${prd.slug}`]}
                 expanded={prdExpanded}
                 onToggle={() => onTogglePrd(key)}
               />
@@ -384,9 +383,14 @@ function EpicCard({
   );
 }
 
-// ── PRD row (within an expanded epic) ────────────────────────────────────────
 
-function PrdRow({ prd, expanded, onToggle }: { prd: Prd; expanded: boolean; onToggle: () => void }) {
+function PrdRow({ prd, progress, loopProgress, expanded, onToggle }: {
+  prd: Prd;
+  progress?: ProgressCount;
+  loopProgress?: Record<string, LoopProgress>;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   return (
     <div className="rounded-lg border border-border/60 bg-surface/40">
       <button
@@ -403,7 +407,7 @@ function PrdRow({ prd, expanded, onToggle }: { prd: Prd; expanded: boolean; onTo
           className="shrink-0 text-[10px] font-medium uppercase tracking-wider"
           style={{ color: "var(--muted-foreground)" }}
         >
-          {prd.status}
+          {statusFromProgress(prd.status, progress).replace("_", " ")}
         </span>
         <ChevronDown
           className={`size-3 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
@@ -419,7 +423,7 @@ function PrdRow({ prd, expanded, onToggle }: { prd: Prd; expanded: boolean; onTo
               </h4>
               <ul className="space-y-1">
                 {phase.loops.map((loop, i) => (
-                  <LoopItem key={i} loop={loop} />
+                  <LoopItem key={i} loop={loop} progress={loop.id ? loopProgress?.[loop.id] : undefined} />
                 ))}
               </ul>
             </div>
@@ -432,8 +436,8 @@ function PrdRow({ prd, expanded, onToggle }: { prd: Prd; expanded: boolean; onTo
 
 // ── Loop item (read-only in the cross-project view) ──────────────────────────
 
-function LoopItem({ loop }: { loop: PrdLoop }) {
-  const done = loop.checked || loop.done_in_history;
+function LoopItem({ loop, progress }: { loop: PrdLoop; progress?: LoopProgress }) {
+  const done = loopIsComplete(loop, progress);
   return (
     <li className="flex items-start gap-2 text-xs text-foreground leading-relaxed">
       {done ? (

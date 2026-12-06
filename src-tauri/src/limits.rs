@@ -26,8 +26,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-// ── Recursive discovery scan (`scanner::scan_directory`) ───────────────────
-
 /// Max directory entries visited during a single discovery scan.
 ///
 /// Bounds the `walkdir` traversal against a pathologically wide/deep tree
@@ -50,8 +48,6 @@ pub const SCAN_MAX_RESULTS: usize = 5_000;
 /// default scan depth; only an adversarially large root hits it.
 pub const SCAN_MAX_DURATION: Duration = Duration::from_secs(30);
 
-// ── `@`-mention search walk (`commands::walk_root`) ───────────────────────
-
 /// Max depth the `@`-mention search descends.
 ///
 /// `walk_root` recurses with no inherent depth bound; a deeply-nested project
@@ -70,8 +66,6 @@ pub const SEARCH_MAX_ENTRIES: usize = 100_000;
 /// The autocomplete popup is expected to feel instant; a walk that exceeds
 /// this returns what it has and stops.
 pub const SEARCH_MAX_DURATION: Duration = Duration::from_secs(10);
-
-// ── File-size budgets (loaded wholly into memory) ──────────────────────────
 
 /// Max bytes read from a README for description generation.
 ///
@@ -92,8 +86,6 @@ pub const EXECUTION_MAX_BYTES: u64 = 1024 * 1024;
 /// A queued run plus its pinned interview answers and park payloads; 1 MiB
 /// matches `EXECUTION_MAX_BYTES` and is far beyond any real overnight run.
 pub const RUN_PLAN_MAX_BYTES: u64 = 1024 * 1024;
-
-// ── Unattended-run budgets (`prd-unattended-ship`) ─────────────────────────
 
 /// Default hard cap for all tokens reported by a single phase turn.
 ///
@@ -143,8 +135,6 @@ pub const SKILL_MAX_BYTES: u64 = 256 * 1024;
 /// oldest.
 pub const TRANSCRIPT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-// ── NDJSON stream line budget (`claude` CLI) ───────────────────────────────
-
 /// Max bytes of a single NDJSON line from the `claude` CLI stream.
 ///
 /// A tool result that embeds a huge file (or a runaway `result` event) could
@@ -181,8 +171,6 @@ pub const ATTACHMENTS_MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 /// of tiny images, which the byte budgets alone would happily allow.
 pub const ATTACHMENTS_MAX_COUNT: usize = 8;
 
-// ── Agent response accumulation (`agents::ResponseAccumulator`) ────────────
-
 /// Max content blocks recorded in one accumulated turn.
 ///
 /// Bounds the persisted `blocks` / `tool_calls` vecs against a runaway agent
@@ -198,8 +186,6 @@ pub const ACCUMULATOR_MAX_BLOCKS: usize = 5_000;
 /// [`ACCUMULATOR_MAX_BLOCKS`]. Past this, further content is dropped and the
 /// response is stamped with a truncation marker.
 pub const ACCUMULATOR_MAX_BYTES: usize = 16 * 1024 * 1024;
-
-// ── Bounded file-read helper ───────────────────────────────────────────────
 
 /// Read up to `max_bytes` from `path` into a `String`, decoding lossily.
 ///

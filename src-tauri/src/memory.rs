@@ -8,8 +8,6 @@ use crate::persist;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-// ── Types ────────────────────────────────────────────────────────────
-
 /// A single architectural decision record.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Decision {
@@ -66,8 +64,6 @@ pub struct LoopStatus {
     #[serde(default)]
     pub history: Vec<Loop>,
 }
-
-// ── Public API ───────────────────────────────────────────────────────
 
 /// Parse `.loopdeck/decisions.md` into structured decision records.
 ///
@@ -200,8 +196,6 @@ fn checklist_prefix_len(line: &str) -> Option<(usize, bool)> {
         None
     }
 }
-
-// ── Parsing internals ────────────────────────────────────────────────
 
 /// Parse decisions.md content into Decision records.
 fn parse_decisions_content(content: &str) -> Vec<Decision> {
@@ -470,8 +464,6 @@ fn parse_loop_from_heading_and_body(entry: &str) -> Option<Loop> {
     })
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────
-
 /// Split a heading like "2026-06-22 — Title Here" into (date, title).
 pub(crate) fn split_heading(heading: &str) -> Option<(String, String)> {
     // Try em-dash first, then en-dash, then hyphen with spaces.
@@ -526,8 +518,6 @@ fn join_lines(lines: &[&str]) -> String {
     result.trim().to_string()
 }
 
-// ── Tests ────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,8 +528,6 @@ mod tests {
         let name = dir.file_name().unwrap().to_string_lossy().to_string();
         (dir, name)
     }
-
-    // ── Decisions tests ──────────────────────────────────────────
 
     #[test]
     fn test_empty_decisions_file() {
@@ -655,8 +643,6 @@ Migration from Context API was straightforward.
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── Loops tests ──────────────────────────────────────────────
 
     #[test]
     fn test_empty_loops_file() {
@@ -775,8 +761,6 @@ _No active loop._
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // ── ensure_memory_files tests ─────────────────────────────────
-
     #[test]
     fn test_ensure_memory_files_creates_files() {
         let (dir, _name) = create_temp_repo();
@@ -812,8 +796,6 @@ _No active loop._
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── Edge case tests ──────────────────────────────────────────
 
     #[test]
     fn test_malformed_decision_heading_skipped() {
@@ -883,8 +865,6 @@ _No active loop._
         assert_eq!(status.history[2].status, "abandoned");
     }
 
-    // ── Edge case: hyphen separator ───────────────────────────────
-
     #[test]
     fn test_decision_with_hyphen_separator() {
         let content = "\
@@ -900,8 +880,6 @@ _No active loop._
         assert_eq!(decisions[0].title, "Title with hyphen");
     }
 
-    // ── Edge case: empty file ─────────────────────────────────────
-
     #[test]
     fn test_empty_file_returns_empty() {
         let decisions = parse_decisions_content("");
@@ -912,8 +890,6 @@ _No active loop._
         assert!(loops.next_steps.is_empty());
         assert!(loops.history.is_empty());
     }
-
-    // ── Edge case: no headings ────────────────────────────────────
 
     #[test]
     fn test_no_headings_returns_empty() {
@@ -958,8 +934,6 @@ _No active loop._
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // ── toggle_loop_step tests ───────────────────────────────────
 
     #[test]
     fn test_toggle_loop_step_unchecked_to_checked() {

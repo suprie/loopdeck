@@ -366,7 +366,6 @@ export function Settings() {
   );
 }
 
-// ── Diagnostics ──────────────────────────────────────────────────────────────
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -462,7 +461,6 @@ function Diagnostics() {
   );
 }
 
-// ── Field primitive ──────────────────────────────────────────────────────────
 
 function Field({
   label,

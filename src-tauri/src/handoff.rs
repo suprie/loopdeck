@@ -883,21 +883,47 @@ fn render_artifact(artifact: &Artifact) -> Result<String, AppError> {
 }
 
 pub fn load(repo_path: &Path) -> Result<Option<HandoffRecord>, AppError> {
-    let path = handoff_path(repo_path);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let contents = std::fs::read_to_string(&path)?;
-    Ok(serde_yaml::from_str(&contents)?)
+    let contents = crate::operational_store::load_document(
+        repo_path,
+        "delivery_handoff",
+        &handoff_path(repo_path),
+    )?;
+    contents
+        .as_deref()
+        .map(serde_yaml::from_str)
+        .transpose()
+        .map_err(AppError::from)
 }
 
 pub fn save(repo_path: &Path, record: &HandoffRecord) -> Result<(), AppError> {
-    let path = handoff_path(repo_path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    crate::operational_store::save_document(
+        repo_path,
+        "delivery_handoff",
+        &serde_yaml::to_string(record)?,
+    )
+}
+
+pub(crate) fn record_delivery(
+    root: &Path,
+    branch: &str,
+    worktree: &Path,
+    pr_url: &str,
+) -> Result<(), AppError> {
+    if load(root)?
+        .is_some_and(|record| record.delivered_branch == branch && record.pr_url == pr_url)
+    {
+        return Ok(());
     }
-    std::fs::write(&path, serde_yaml::to_string(record)?)?;
-    Ok(())
+    save(
+        root,
+        &HandoffRecord {
+            delivered_branch: branch.into(),
+            pr_url: pr_url.into(),
+            worktree: worktree.into(),
+            next_base: crate::git::default_branch(root).unwrap_or_else(|| "main".into()),
+            delivered_at: chrono::Utc::now(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -929,14 +955,15 @@ mod tests {
     }
 
     #[test]
-    fn save_creates_the_loopdeck_dir() {
+    fn save_keeps_handoff_out_of_the_checkout() {
         let dir = std::env::temp_dir()
             .join(format!("loopdeck-handoff-nested-{}", uuid::Uuid::new_v4()))
             .join("repo");
         std::fs::create_dir_all(&dir).unwrap();
 
         save(&dir, &record()).unwrap();
-        assert!(handoff_path(&dir).exists());
+        assert!(!handoff_path(&dir).exists());
+        assert_eq!(load(&dir).unwrap(), Some(record()));
 
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
@@ -1259,8 +1286,6 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    // ── Downstream injection (`prd-agent-handoff` Phase 2) ──────────────
-
     #[test]
     fn render_injection_names_the_store_path_role_and_citation_rule() {
         let plan = artifact("upstream-plan", "epic/plan", ArtifactType::Plan);
@@ -1315,8 +1340,6 @@ mod tests {
         assert!(error.to_string().contains("is missing from the store"));
         std::fs::remove_dir_all(dir).ok();
     }
-
-    // ── Citation coverage (`prd-agent-handoff` Phase 3) ─────────────────
 
     fn response_with_citations(block: &str) -> String {
         format!("Implementation done.\n\n## Handoff citations\n{block}\n")

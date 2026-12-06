@@ -281,8 +281,6 @@ pub async fn clear_auth_token(state: State<'_, AppState>) -> Result<(), AppError
     }
 }
 
-// ── Diagnostics ─────────────────────────────────────────────────────────────
-
 /// Return a snapshot of the log directory for the Settings → Diagnostics panel:
 /// the folder path, the retained log files + their sizes, the total size, and
 /// the retention cap. Reads file *names/sizes only* — never contents — so the

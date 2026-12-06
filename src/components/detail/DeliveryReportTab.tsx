@@ -11,6 +11,7 @@ import {
   ShieldQuestion,
 } from "lucide-react";
 import type {
+  AppError,
   DeliveryReportResponse,
   ExternalWorktree,
   GateBlock,
@@ -23,22 +24,13 @@ import * as api from "../../lib/tauri";
 import { LoadingSpinner } from "../shared/LoadingSpinner";
 import { toast } from "sonner";
 
-/**
- * Delivery verification & discrepancy report —
- * `prd-verified-delivery-reconciliation` Phase 1. Shows, before any delivery
- * mutation, what the persisted links (branch, PRD, rubric, PR) claim for each
- * loop, where those claims disagree with live Git / checklist state, and
- * which delivery gates would block right now. The "Run verification" action
- * triggers a fresh PRD-rubric run (agent verifier turn) and retains the
- * result. The bottom section lists external legacy worktrees — detected and
- * classified only, never moved or deleted here (Phase 2).
- */
 export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
   const [report, setReport] = useState<DeliveryReportResponse | null>(null);
   const [external, setExternal] = useState<ExternalWorktree[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningRubric, setRunningRubric] = useState(false);
   const [retryingBranch, setRetryingBranch] = useState<string | null>(null);
+  const [relocatingPath, setRelocatingPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -51,7 +43,7 @@ export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
       setExternal(worktrees);
       setError(null);
     } catch (err) {
-      setError(String(err));
+      setError((err as AppError).message ?? String(err));
     } finally {
       setLoading(false);
     }
@@ -71,7 +63,7 @@ export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
       );
       await refresh();
     } catch (err) {
-      toast.error(`Rubric run failed: ${String(err)}`);
+      toast.error("Verification failed", { description: (err as AppError).message ?? String(err) });
     } finally {
       setRunningRubric(false);
     }
@@ -81,12 +73,29 @@ export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
     setRetryingBranch(branch);
     try {
       const outcome = await api.retryDelivery(projectPath, branch);
-      toast.success(retryToast(outcome));
+      if (outcome.kind === "still_blocked") {
+        toast.error(retryToast(outcome));
+      } else {
+        toast.success(retryToast(outcome));
+      }
       await refresh();
     } catch (err) {
-      toast.error(`Delivery retry failed: ${String(err)}`);
+      toast.error("Delivery retry failed", { description: (err as AppError).message ?? String(err) });
     } finally {
       setRetryingBranch(null);
+    }
+  };
+
+  const handleRelocate = async (worktree: string, branch: string) => {
+    setRelocatingPath(worktree);
+    try {
+      await api.relocateLegacyRunWorktree(projectPath, worktree, branch);
+      toast.success(`Moved ${branch} to .loopdeck/runs/`);
+      await refresh();
+    } catch (err) {
+      toast.error("Worktree move blocked", { description: (err as AppError).message ?? String(err) });
+    } finally {
+      setRelocatingPath(null);
     }
   };
 
@@ -162,7 +171,11 @@ export function DeliveryReportTab({ projectPath }: { projectPath: string }) {
         </details>
       )}
 
-      <ExternalWorktreesSection worktrees={external} />
+      <ExternalWorktreesSection
+        worktrees={external}
+        relocatingPath={relocatingPath}
+        onRelocate={handleRelocate}
+      />
     </section>
   );
 }
@@ -287,32 +300,53 @@ function RubricTable({ rubric }: { rubric: RubricResult }) {
   );
 }
 
-function ExternalWorktreesSection({ worktrees }: { worktrees: ExternalWorktree[] | null }) {
+function ExternalWorktreesSection({
+  worktrees,
+  relocatingPath,
+  onRelocate,
+}: {
+  worktrees: ExternalWorktree[] | null;
+  relocatingPath: string | null;
+  onRelocate: (worktree: string, branch: string) => Promise<void>;
+}) {
   if (!worktrees) return null;
   return (
     <div className="rounded-lg border border-[color:var(--border)] p-3 text-xs">
       <h4 className="font-semibold">External worktrees ({worktrees.length})</h4>
       <p className="text-[color:var(--muted-foreground)]">
-        Outside the managed `.loopdeck/runs/` directory. Detected and classified —
-        never moved or deleted automatically.
+        These worktrees are outside the managed .loopdeck/runs/ directory.
       </p>
       {worktrees.length === 0 ? (
         <p className="mt-2 text-[color:var(--muted-foreground)]">
-          None found — every linked worktree is managed.
+          No external worktrees found.
         </p>
       ) : (
         <ul className="mt-2 space-y-1">
-          {worktrees.map((wt) => (
-            <li key={wt.path} className="flex flex-wrap items-center gap-x-2">
-              <span className="rounded bg-[color-mix(in_oklab,var(--warning)_12%,transparent)] px-1.5 py-0.5 text-[color:var(--warning)]">
-                {wt.label}
-              </span>
-              <span className="font-mono">{wt.path}</span>
-              {wt.branch && (
-                <span className="text-[color:var(--muted-foreground)]">({wt.branch})</span>
-              )}
-            </li>
-          ))}
+          {worktrees.map((wt) => {
+            const branch = wt.branch;
+            return (
+              <li key={wt.path} className="flex flex-wrap items-center gap-2">
+                <span className="rounded bg-[color-mix(in_oklab,var(--warning)_12%,transparent)] px-1.5 py-0.5 text-[color:var(--warning)]">
+                  {wt.label}
+                </span>
+                <span className="min-w-0 break-all font-mono">{wt.path}</span>
+                {branch && (
+                  <span className="text-[color:var(--muted-foreground)]">({branch})</span>
+                )}
+                {wt.classification === "legacy_run" && branch?.startsWith("run/") && (
+                  <button
+                    type="button"
+                    className="rounded-md border border-border px-2 py-1 font-medium hover:bg-accent disabled:opacity-50"
+                    aria-label={`Move ${branch} into .loopdeck/runs/`}
+                    disabled={relocatingPath !== null}
+                    onClick={() => void onRelocate(wt.path, branch)}
+                  >
+                    {relocatingPath === wt.path ? "Moving…" : "Move to managed runs"}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -389,7 +423,7 @@ function RetryCard({
 function retryToast(outcome: RetryOutcome): string {
   switch (outcome.kind) {
     case "requeued":
-      return `Requeued ${outcome.execution_ids.length} phase(s) for a fresh run — nothing had been committed.`;
+      return `Requeued ${outcome.execution_ids.length} phase(s) to continue from the retained worktree.`;
     case "delivery_completed":
       return `Delivery completed — draft PR ready (resumed from ${outcome.resumed_from.replace("_", " ")}).`;
     case "still_blocked":
