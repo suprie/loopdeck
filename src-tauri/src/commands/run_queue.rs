@@ -2554,8 +2554,7 @@ fn apply_phase_outcome(
                 extract_verdict(report)
             };
             if verdict == Some(RunVerdict::Pass) {
-                if let Err(error) =
-                    emit_phase_artifact(root, &outcome.workdir, &plan.phases[index])
+                if let Err(error) = emit_phase_artifact(root, &outcome.workdir, &plan.phases[index])
                 {
                     return park_phase(
                         root,

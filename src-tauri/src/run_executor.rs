@@ -182,7 +182,10 @@ pub(crate) fn build_artifact_phase_prompt(
         RunPhaseKind::ReviewGate => {
             let (artifact, author_spec) =
                 reviewed_artifact.expect("review gate has a validated author artifact");
-            let author_id = phase.review_phase_id.as_deref().expect("review gate has an author");
+            let author_id = phase
+                .review_phase_id
+                .as_deref()
+                .expect("review gate has an author");
             prompt.push_str(&format!(
                 "\n\nReview `{artifact}` without editing it. Check it against the criteria for \
                  `{author_id}` in `{project}/docs/epics/{author_epic}/{author_prd}.md` \
