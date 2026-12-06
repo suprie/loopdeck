@@ -249,7 +249,6 @@ pub fn run() {
             commands::run_queue::recovery::requeue_run_phase,
             commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::get_phase_activity,
-            commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::relink_delivered_phase,
             commands::run_queue::recovery::requeue_failed_run_phases,
             // Delivery reconciliation (prd-verified-delivery-reconciliation)
