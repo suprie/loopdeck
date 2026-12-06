@@ -49,9 +49,9 @@ pub(crate) fn codex_questions(params: &Value) -> Vec<AskUserQuestionSpec> {
 pub(super) fn first_turn_prompt(charter: Option<String>, task: &str) -> String {
     match charter {
         Some(charter) => {
-            format!("{charter}\n\n## LoopDeck interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}")
+            format!("{charter}\n\n## Selasar interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}")
         }
-        None => format!("## LoopDeck interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}"),
+        None => format!("## Selasar interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}"),
     }
 }
 

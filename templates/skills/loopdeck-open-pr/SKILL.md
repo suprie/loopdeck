@@ -9,7 +9,7 @@ allowed-tools: [Read, Bash, Grep]
 Open a reviewable pull request for the work on the current branch. The skill is
 **stack-agnostic**: it infers the Test plan from the project's build markers, so
 it works on a Go, Rust, Node, Android/JVM, Maven, PHP, Swift, iOS, Ruby, Python,
-or Elixir project — never hardcoded to one stack. LoopDeck imports any of those,
+or Elixir project — never hardcoded to one stack. Selasar imports any of those,
 so the skill must not assume which one.
 
 This skill is the **auto-commit hook point** for an orchestrated feature: the
@@ -125,7 +125,7 @@ Then read:
   and any `**PRD**:` / `**Epic**:` / `Source:` back-reference (the orchestrator
   writes these on promote) feeds the **PRD** section.
 
-If `.loopdeck/` does not exist (not a LoopDeck-tracked project), the Summary,
+If `.loopdeck/` does not exist (not a Selasar-tracked project), the Summary,
 Decisions, and PRD sections degrade to commit-derived content and an `N/A` PRD —
 the skill still works.
 
@@ -273,7 +273,7 @@ prefer `pnpm`; `yarn.lock` → prefer `yarn`.
 
 Before printing anything, check whether **the prompt that invoked this skill**
 explicitly states that this run was pre-authorized at queue time to open a
-draft pull request unattended (LoopDeck's run-queue executor writes this
+draft pull request unattended (Selasar's run-queue executor writes this
 exact framing into the turn prompt when `RunConsent.draft_pr_authorized` was
 set at queue time — see `run_executor.rs::build_phase_prompt`). Do **not**
 infer this from context, tone, or the absence of a human in the

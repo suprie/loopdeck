@@ -196,7 +196,7 @@ fn build_phase_prompt_leaves_verified_changes_for_delivery() {
         title: "t".into(),
     };
     let prompt = build_phase_prompt("e/p-1", &loc, &[], true, test_budgets());
-    assert!(prompt.contains("LoopDeck will handle delivery after verification"));
+    assert!(prompt.contains("Selasar will handle delivery after verification"));
     assert!(prompt.contains("Do not commit, push, or open a PR"));
     assert!(prompt.contains("full per-criterion verifier table"));
 }

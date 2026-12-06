@@ -16,8 +16,8 @@ use crate::permission::PermissionPolicy;
 use std::path::Path;
 use tauri::ipc::Channel;
 
-/// Shared writing policy for every LoopDeck-managed agent session.
-pub(crate) const WRITING_GUIDANCE: &str = "## LoopDeck writing style\n\
+/// Shared writing policy for every Selasar-managed agent session.
+pub(crate) const WRITING_GUIDANCE: &str = "## Selasar writing style\n\
 Use ASD-STE100 Simplified Technical English principles for user-facing explanations and reports. \
 Use short sentences, active voice, simple words, and consistent technical terms. \
 Give one instruction or one topic in each sentence. \

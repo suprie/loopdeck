@@ -42,7 +42,7 @@ The skill is mechanics only — it drafts, the human decides. It produces
 
 - **0.2.0 (this PRD)** — the skill itself. Human-invoked via
   `/loopdeck:epic-author`. Writes files under `docs/epics/`.
-- **0.3.0** — the app-invoked PRD-dialogue front-end. LoopDeck launches the
+- **0.3.0** — the app-invoked PRD-dialogue front-end. Selasar launches the
   dialogue from a UI button (e.g. "Draft a new epic…"), streams the
   clarifying-question exchange into a chat surface, and writes the draft.
   The skill's behavior is unchanged; only the invocation surface changes.

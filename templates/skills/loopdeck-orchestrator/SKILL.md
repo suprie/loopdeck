@@ -331,7 +331,7 @@ Based on the Phase 6 verify verdict and the Phase 5 integration results:
 
 | Verdict / Outcome | Action |
 |---------|--------|
-| Verify **PASS** + integration green | Hand the verified work and loop ID to `loopdeck:open-pr`. LoopDeck records completion after the PR exists. |
+| Verify **PASS** + integration green | Hand the verified work and loop ID to `loopdeck:open-pr`. Selasar records completion after the PR exists. |
 | Verify **WARN** (one or more PARTIAL) | Spawn targeted fix agents for the PARTIAL criteria, re-verify. Do **not** ship until WARN clears or the user explicitly accepts the partial. |
 | Verify **BLOCK** (one or more FAIL) | Return to Phase 3 for the failing scope; re-spawn agents with corrected prompts. Do **not** ship. |
 | Integration issues (minor) | Spawn targeted fix agents, re-run affected checks. |
@@ -345,7 +345,7 @@ After a PASS, give `loopdeck:open-pr` the retained worktree, stable loop ID,
 and verifier report. Record any new architectural decisions before the ship
 commit. Keep the loop open until shipping verifies the PR.
 
-When the invoking queued run says LoopDeck handles delivery, stop after Phase 6.
+When the queued run assigns delivery to the executor, stop after Phase 6.
 Return the verifier table and verdict and leave the changes in the worktree.
 
 If shipping stops, resume the shipping step in the same worktree. Inspect Git
@@ -355,7 +355,7 @@ implementation changed after verification.
 If the feature spans multiple PRDs or epics, return to Phase 1 with the next PRD
 after this PRD's work is shipped.
 
-# LoopDeck Memory Convention
+# Selasar Memory Convention
 
 This orchestrator does **not** restate the `.loopdeck/` write formats inline.
 For every memory write — the `decisions.md`, `loops.md`, and `current-loop.md`
