@@ -1,7 +1,9 @@
 use crate::agents::AskUserQuestionSpec;
+use crate::error::AppError;
 use crate::permission::Decision;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone)]
@@ -68,3 +70,57 @@ pub struct ParkSlots<'a> {
 
 /// One-shot Stop bridge; locks are never held across an await.
 pub type InterruptSlot = Arc<StdMutex<Option<oneshot::Sender<()>>>>;
+
+pub(super) const TURN_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug)]
+pub(super) enum ParkOutcome<T> {
+    Answered(T),
+    Cancelled,
+    Expired,
+}
+
+pub(super) async fn park_until<T>(
+    deadline: Option<tokio::time::Instant>,
+    rx: oneshot::Receiver<T>,
+) -> ParkOutcome<T> {
+    let Some(deadline) = deadline else {
+        return match rx.await {
+            Ok(value) => ParkOutcome::Answered(value),
+            Err(_) => ParkOutcome::Cancelled,
+        };
+    };
+    match tokio::time::timeout_at(deadline, rx).await {
+        Ok(Ok(value)) => ParkOutcome::Answered(value),
+        Ok(Err(_)) => ParkOutcome::Cancelled,
+        Err(_) => ParkOutcome::Expired,
+    }
+}
+
+/// Preserve a bounded description for unattended callers when a park expires.
+pub(super) fn turn_deadline_expired_error(
+    pending_detail: &str,
+    questions_json: Option<String>,
+) -> AppError {
+    const MAX_DETAIL_CHARS: usize = 200;
+    let detail: String = if pending_detail.chars().count() > MAX_DETAIL_CHARS {
+        format!(
+            "{}…",
+            pending_detail
+                .chars()
+                .take(MAX_DETAIL_CHARS)
+                .collect::<String>()
+        )
+    } else {
+        pending_detail.to_string()
+    };
+    AppError::TurnParked {
+        detail: format!(
+            "turn deadline ({} minutes) elapsed while parked for a decision — the \
+             project lock was released; the live session survived, so re-send to \
+             resume. Pending: {detail}",
+            TURN_DEADLINE.as_secs() / 60
+        ),
+        parked_questions_json: questions_json,
+    }
+}

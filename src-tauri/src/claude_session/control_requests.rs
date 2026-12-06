@@ -1,21 +1,203 @@
+use super::parking::{park_until, turn_deadline_expired_error, ParkOutcome};
+use super::stream::{read_bounded_line, BoundedRead};
 use super::{
-    park_until, turn_deadline_expired_error, ClaudeSession, ParkOutcome, ParkSlots,
-    PendingPermission, PendingPlan, PendingQuestion, PermissionSlot, PlanSlot, QuestionAnswers,
-    QuestionSlot, ASK_USER_QUESTION_TOOL, EXIT_PLAN_MODE_TOOL,
+    ClaudeSession, ParkSlots, PendingPermission, PendingPlan, PendingQuestion, PermissionSlot,
+    PlanSlot, QuestionAnswers, QuestionSlot, ASK_USER_QUESTION_TOOL, EXIT_PLAN_MODE_TOOL,
 };
 use crate::agents::{
-    parse_ask_user_questions, parse_exit_plan, ClaudeEvent, ControlRequestBody,
-    ControlResponsePayload,
+    parse_ask_user_questions, parse_exit_plan, parse_stream_line, ClaudeEvent, ControlRequestBody,
+    ControlResponsePayload, StreamEvent,
 };
 use crate::error::AppError;
 use crate::permission::Decision;
 use crate::provider_event::DecisionState;
 use std::collections::HashMap;
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+/// A mode switch is a control exchange, not a model turn.
+const SET_PERMISSION_MODE_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl ClaudeSession {
+    pub(super) async fn write_interrupt_control_request(&mut self) -> std::io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "Claude session stdin is closed",
+            )
+        })?;
+        let line = b"{\"type\":\"control_request\",\"request\":{\"subtype\":\"interrupt\"}}\n";
+        tracing::debug!(target: "loopdeck::claude_wire", "sending interrupt control request");
+        let write = async {
+            stdin.write_all(line).await?;
+            stdin.flush().await
+        };
+        write
+            .await
+            .inspect_err(|error| tracing::warn!("Claude interrupt failed: {error}"))
+    }
+
+    /// Enter or leave the CLI's `plan` permission mode for the upcoming turn.
+    ///
+    /// `plan_mode` mirrors Claude Code's own shift-tab toggle: when true, the
+    /// CLI restricts the model to read-only tools plus `ExitPlanMode` (which
+    /// `answer_plan_approval` intercepts) for the duration of plan mode —
+    /// entirely client-enforced, not something Selasar's permission layer has
+    /// to police.
+    ///
+    /// Tracks the last mode we asked for in `plan_mode_active` so this is a
+    /// no-op when nothing changed, and — importantly — so a turn that leaves
+    /// plan mode without ever calling `ExitPlanMode` (Stop, an error, or the
+    /// model just answering directly without proposing anything) is
+    /// defensively reset to `default` the next time a normal (non-plan) send
+    /// goes out. Without this, a stuck `plan_mode_active` would silently keep
+    /// every later turn read-only-restricted with no visible cause. An
+    /// approved `ExitPlanMode` clears the flag itself (the CLI reverts
+    /// internally), so the common path never re-sends here.
+    ///
+    /// **Failure is fatal, by design.** If the write, flush, or response
+    /// validation fails we return `Err` — the caller propagates this as a
+    /// turn failure rather than sending the user's message anyway. The
+    /// alternative (log-and-continue, updating the flag regardless) would let
+    /// a turn silently run under `default` permissions — full edit access —
+    /// right after the user asked for a read-only plan-first review, which is
+    /// exactly the kind of unattended mutation this app's whole
+    /// confirm-before-mutate posture exists to prevent.
+    ///
+    /// **On failure, the cached state is marked unknown (`None`), not left
+    /// unchanged.** `write_set_permission_mode`'s write can succeed and the
+    /// CLI can apply the new mode even when we then fail to *confirm* it (a
+    /// lost/errored/timed-out `control_response`) — so "unchanged" would
+    /// mean "possibly wrong". Marking it unknown forces the *next* call,
+    /// whichever mode it requests, to skip the equality shortcut and always
+    /// re-send + revalidate, rather than trusting stale cached state that may
+    /// no longer match what the live process is actually doing.
+    pub(super) async fn ensure_permission_mode(&mut self, plan_mode: bool) -> Result<(), AppError> {
+        if self.plan_mode_active == Some(plan_mode) {
+            return Ok(());
+        }
+        self.plan_mode_active = None;
+        self.write_set_permission_mode(if plan_mode { "plan" } else { "default" })
+            .await?;
+        self.plan_mode_active = Some(plan_mode);
+        Ok(())
+    }
+
+    /// Write a `set_permission_mode` control_request to the live process and
+    /// wait for the matching `control_response`.
+    ///
+    /// A successful *write* is not the same as a successful mode switch: the
+    /// installed CLI has explicit rejection paths for `set_permission_mode`
+    /// (e.g. "onSetPermissionMode callback not registered"), so we read
+    /// stdout until we see the `control_response` carrying our `request_id`
+    /// and only return `Ok` for `subtype: "success"` — a `subtype: "error"`
+    /// (or a timeout) is surfaced as a real error, which `ensure_permission_mode`
+    /// propagates instead of flipping `plan_mode_active` on an unconfirmed
+    /// change.
+    ///
+    /// This is safe to read here (outside the normal per-turn read loop)
+    /// because no turn is in flight at this call site — it always runs
+    /// before the user-turn line is written (see `ensure_permission_mode`'s
+    /// caller), so the CLI cannot be emitting assistant/result events in this
+    /// window. Any unrelated line encountered while waiting (the one-time
+    /// `system` init line on a fresh process, or a stray non-matching
+    /// response) is skipped rather than treated as the answer, bounded overall
+    /// by [`SET_PERMISSION_MODE_TIMEOUT`].
+    async fn write_set_permission_mode(&mut self, mode: &str) -> Result<(), AppError> {
+        let request_id = format!("set-mode-{}", uuid::Uuid::new_v4());
+        {
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+            let line = serde_json::json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": { "subtype": "set_permission_mode", "mode": mode },
+            });
+            let mut full = line.to_string();
+            full.push('\n');
+            tracing::info!(target: "loopdeck::claude_wire", "→ set_permission_mode control_request: {full}");
+            stdin
+                .write_all(full.as_bytes())
+                .await
+                .map_err(|e| AppError::Agent(format!("set_permission_mode write failed: {e}")))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| AppError::Agent(format!("set_permission_mode flush failed: {e}")))?;
+        }
+
+        let deadline = tokio::time::Instant::now() + SET_PERMISSION_MODE_TIMEOUT;
+        let mut line_bytes: Vec<u8> = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(AppError::Agent(format!(
+                    "set_permission_mode({mode}): no control_response from claude within {}s",
+                    SET_PERMISSION_MODE_TIMEOUT.as_secs()
+                )));
+            }
+            let read = tokio::time::timeout(
+                remaining,
+                read_bounded_line(
+                    &mut self.stdout,
+                    &mut line_bytes,
+                    crate::limits::STREAM_LINE_MAX_BYTES,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                AppError::Agent(format!(
+                    "set_permission_mode({mode}): no control_response from claude within {}s",
+                    SET_PERMISSION_MODE_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| {
+                AppError::Agent(format!("set_permission_mode({mode}): read failed: {e}"))
+            })?;
+
+            match read {
+                BoundedRead::Eof => {
+                    return Err(AppError::Agent(format!(
+                        "claude closed stdout while waiting for the set_permission_mode({mode}) response"
+                    )));
+                }
+                // Discard and keep waiting — an oversized line can't be our
+                // small control_response.
+                BoundedRead::Oversized => continue,
+                BoundedRead::Line => {}
+            }
+
+            let line = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tracing::debug!(target: "loopdeck::claude_wire", "← claude: {trimmed}");
+            match parse_stream_line(trimmed) {
+                Some(StreamEvent::ControlResponse { response })
+                    if response.request_id == request_id =>
+                {
+                    return if response.subtype == "success" {
+                        Ok(())
+                    } else {
+                        Err(AppError::Agent(format!(
+                            "claude rejected set_permission_mode({mode}): {}",
+                            response.error.unwrap_or_else(|| "no reason given".into())
+                        )))
+                    };
+                }
+                // Not our response (the one-time `system` init line on a
+                // fresh process, or an unrelated echo) — keep waiting,
+                // bounded by the deadline above.
+                _ => continue,
+            }
+        }
+    }
+
     pub(super) async fn answer_control_request(
         &mut self,
         request_id: &str,
