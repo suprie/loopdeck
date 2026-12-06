@@ -21,29 +21,23 @@ import "./styles.css";
  * run concurrently with Dashboard's on every cold start — `list_projects`
  * spawns several git subprocesses and walks the tree per registered
  * project, so that's a real duplicate full-repository scan, not a cheap one.
- *
- * On mount, on window focus, and when the tab becomes visible again, this
- * component reconciles "stuck" `AskUserQuestion` prompts across the registry
- * — so a prompt that arrived while the Mac was locked or focus was elsewhere
- * is surfaced (toast + ProjectCard pill + detail-view callout) instead of
- * freezing the agent silently.
  */
 export default function App() {
   const { reconcileStuckSessions } = useStuckSessions();
   useRunQueueEvents();
 
   useEffect(() => {
-    // Initial reconcile on mount, then re-check whenever the window regains
-    // focus or the tab becomes visible again (the "locked Mac / switched
-    // window" recovery path). `pageshow` covers the back-forward cache case.
+    // Recover requests from turns without a live frontend channel.
     reconcileStuckSessions();
     const onFocus = () => reconcileStuckSessions();
     const onVisibility = () => {
       if (document.visibilityState === "visible") reconcileStuckSessions();
     };
+    const refreshTimer = window.setInterval(onVisibility, 2_000);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.clearInterval(refreshTimer);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };

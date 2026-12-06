@@ -51,6 +51,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - **Completed**: 2026-12-06
 - **Summary**: Revalidate the saved pull request URL, branch, and head commit immediately before recording delivery completion. Add a retry regression for a changed PR head and remove comments rejected by CI.
 
+### 2026-12-06 — Surface pending input and expand project conversations
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Added picker and rail indicators, made Stop clear pending requests and record a distinct transcript outcome, and gave the drawer a full-width mode that keeps the active conversation mounted.
+
 ### 2026-12-06 — Trial task-first Codex runs
 - **Status**: completed
 - **Completed**: 2026-12-06

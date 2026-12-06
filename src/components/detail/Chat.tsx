@@ -311,6 +311,11 @@ function TurnBubble({
         {/* Meta row for assistant turns: error flag / duration / usage. */}
         {!isUser && (
           <div className="flex items-center gap-2 mb-1 flex-wrap">
+            {turn.interrupt_kind === "stopped" && (
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Stopped
+              </span>
+            )}
             {isError && (
               <span
                 className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider ${
@@ -333,7 +338,7 @@ function TurnBubble({
                   <>
                     <Clock size={10} /> timed out
                   </>
-                ) : turn.interrupt_kind === "process_exited" ? (
+                ) : turn.interrupt_kind === "interrupted" || turn.interrupt_kind === "process_exited" ? (
                   <>
                     <AlertTriangle size={10} /> interrupted
                   </>

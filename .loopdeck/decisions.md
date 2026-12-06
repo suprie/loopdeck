@@ -2,11 +2,6 @@
 
 _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 
-## 2026-10-14 — SQLite is the target operational store with compatibility exports
-- **Status**: accepted
-- **Context**: `prd-domain-contract` Phase 1 inventory found mutable run, phase, decision, session, and delivery state split across YAML, JSONL, manifests, and `AppState`; the canonical fixture is small, but cross-file atomicity and restart reconciliation are the limiting constraints.
-- **Consequences**: Later persistence work may implement SQLite for mutable operational state, but must preserve authored repository files, import provenance, compatibility exports, backup/restore, and a visible divergence gate. The legacy-to-new identity mapping and irrecoverable in-memory cases are documented in `docs/epics/execution-foundations/migration-map.md`.
-
 ## 2026-10-14 — Transition edges are pure and terminal attempts are immutable
 - **Status**: accepted
 - **Context**: Phase 2 needs one transition contract across interactive, queued, multi-agent, decision, and delivery state before persistence migration.
@@ -113,3 +108,8 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: PRD and model verdict dependencies can leave work parked, and phase review adds overhead.
 - **Consequences**: Runs would save their own task, attempt outcomes, and check evidence, with one review item per diff.
 - **Detail**: docs/decisions/task-first-run-workflow.md
+
+## 2026-12-06 — Keep interactive requests open until answered or stopped
+- **Status**: accepted
+- **Context**: An agent can need input while its chat is out of view.
+- **Consequences**: Rust owns each live request. The picker, rail, and drawer use the same frontend projection. Interactive waits end on a response or Stop, while unattended runs retain their budgets.

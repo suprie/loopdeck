@@ -17,6 +17,7 @@
 //! bricks the UI.
 
 use crate::agents::{ContentBlockRecord, UsageInfo};
+use crate::error::AppError;
 use crate::limits;
 use crate::persist;
 use chrono::Utc;
@@ -154,24 +155,8 @@ pub struct ConversationTurn {
     /// Whether the assistant turn was an error. Always `false` for user turns.
     #[serde(default)]
     pub is_error: bool,
-    /// Sub-classifier for an interrupted assistant turn (i.e. an `is_error`
-    /// turn that never reached a terminal result because the turn was
-    /// abandoned mid-flight). Tells the *reason* the turn didn't complete, so
-    /// the UI can render a truthful message instead of conflating every
-    /// interruption with "the process died":
-    /// - `"process_exited"`: the agent process exited before responding (app
-    ///   restart/crash, force-quit, or a child/transport failure before any
-    ///   `result` event arrived). The historical case — startup reconciliation
-    ///   genuinely can't distinguish, so it uses this default.
-    /// - `"approval_timeout"` / `"question_timeout"`: **legacy only** —
-    ///   written by builds that auto-denied parked approvals/questions on a
-    ///   10-minute `PARKED_SLOT_TIMEOUT`. That limit was removed (parked slots
-    ///   now wait indefinitely until answered or Stopped), so no new turn is
-    ///   written with these kinds. Kept here so old transcripts still render
-    ///   their truthful "timed out" tag.
-    /// - `None` (default): not an interruption — normal turns and legacy
-    ///   transcripts (written before this field existed) load as `None` and the
-    ///   UI treats them as the historical generic interruption if `is_error`.
+    /// Why the turn ended without a reply, when known.
+    /// Legacy transcripts can contain the former process-exit and timeout labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_kind: Option<String>,
     /// Token usage + cost from the assistant turn's `result` event.
@@ -328,33 +313,36 @@ impl ConversationTurn {
         }
     }
 
-    /// Build a synthetic assistant turn marking the preceding user turn as
-    /// **interrupted** — the turn never reached a terminal result because the
-    /// agent process exited mid-turn (app restart/crash, force-quit, or a
-    /// child/transport failure before any `result` event arrived).
-    ///
-    /// This is the terminal state [`append_terminal_if_orphan`] appends so the
-    /// transcript truthfully records incomplete work instead of leaving a
-    /// hanging unanswered prompt. `is_error: true` so the UI renders it with
-    /// the error styling (an interruption *is* a failure to produce a reply);
-    /// the body text makes clear it was an interruption, not a model error. No
-    /// `session_id` — no `result` event arrived to carry one, so a follow-up
-    /// turn re-spawns without `--resume` (matching `last_session_id`, which
-    /// skips turns with no id).
     pub fn interrupted() -> Self {
+        Self::unfinished(
+            "Interrupted — this run ended before the agent finished. Send a new message to continue.".into(),
+            Some("interrupted"),
+            true,
+        )
+    }
+
+    pub(crate) fn terminal_error(error: &AppError) -> Self {
+        match error {
+            AppError::TurnStopped => Self::unfinished(
+                format!("{error} Send a new message to continue."),
+                Some("stopped"),
+                false,
+            ),
+            AppError::TurnInterrupted => Self::interrupted(),
+            AppError::TurnParked { .. } => Self::unfinished(error.to_string(), None, false),
+            _ => Self::unfinished(error.to_string(), None, true),
+        }
+    }
+
+    fn unfinished(text: String, interrupt_kind: Option<&str>, is_error: bool) -> Self {
         Self {
             ts: Utc::now().to_rfc3339(),
-            role: String::from("assistant"),
-            // Assistant turns carry no origin marker.
+            role: "assistant".into(),
             source: String::new(),
-            text: String::from(
-                "⏹ Interrupted — this turn did not complete. The agent process \
-                 exited before responding (app restart/crash or a child \
-                 failure). Send a new message to continue.",
-            ),
+            text,
             session_id: None,
-            is_error: true,
-            interrupt_kind: Some(String::from("process_exited")),
+            is_error,
+            interrupt_kind: interrupt_kind.map(str::to_owned),
             usage: None,
             duration_ms: 0,
             thinking: None,
@@ -441,7 +429,17 @@ fn parse_turns(content: &str) -> Vec<ConversationTurn> {
         .filter(|line| !line.is_empty())
         .filter_map(
             |line| match serde_json::from_str::<ConversationTurn>(line) {
-                Ok(turn) => Some(turn),
+                Ok(mut turn) => {
+                    if turn.interrupt_kind.as_deref() == Some("process_exited")
+                        && turn.text.starts_with("⏹ Interrupted — this turn did not complete. The agent process exited before responding")
+                    {
+                        // Older versions used this message for Stop and errors alike.
+                        let interrupted = ConversationTurn::interrupted();
+                        turn.text = interrupted.text;
+                        turn.interrupt_kind = interrupted.interrupt_kind;
+                    }
+                    Some(turn)
+                }
                 Err(e) => {
                     // A corrupt line mid-file shouldn't hide earlier valid turns.
                     tracing::warn!("skipping malformed conversation line: {e}");
@@ -652,17 +650,7 @@ pub fn archive_conversation(repo_path: &Path) -> Result<(), std::io::Error> {
 // is persisted (PRD FR5 — "persist a separate run record only if
 // transcript-based recovery proves insufficient"; it does not).
 
-/// Mark a trailing orphaned user turn as `interrupted`.
-///
-/// Thin wrapper over [`append_terminal_if_orphan`] that appends the generic
-/// [`ConversationTurn::interrupted`] (process-exited) marker. Startup
-/// reconciliation genuinely can't tell *why* the orphan exists (restart, crash,
-/// force-quit, or a prior-session kill), so it always uses the process-exited
-/// kind — the send-failure path uses [`append_terminal_if_orphan`] directly
-/// with a reason-specific turn (approval timeout, question timeout).
-///
-/// See [`append_terminal_if_orphan`] for the orphan-detection contract and
-/// call-site safety.
+/// Recover an unfinished turn on startup, when its cause is unknown.
 pub fn reconcile_interrupted(repo_path: &Path) -> Result<bool, std::io::Error> {
     append_terminal_if_orphan(repo_path, &ConversationTurn::interrupted())
 }
@@ -1506,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn append_terminal_writes_process_exited_kind() {
+    fn append_terminal_writes_interrupted_kind_when_cause_is_unknown() {
         let dir = temp_repo();
         append_turn(&dir, &ConversationTurn::user("q")).unwrap();
         assert!(append_terminal_if_orphan(&dir, &ConversationTurn::interrupted()).unwrap());
@@ -1514,9 +1502,25 @@ mod tests {
         let turns = load_conversation(&dir);
         assert_eq!(
             turns[1].interrupt_kind.as_deref(),
-            Some("process_exited"),
-            "the generic interrupted() marker is the process-exited kind"
+            Some("interrupted")
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_generic_interruption_does_not_speculate_about_a_crash() {
+        let dir = temp_repo();
+        let mut legacy = ConversationTurn::interrupted();
+        legacy.interrupt_kind = Some("process_exited".into());
+        legacy.text = "⏹ Interrupted — this turn did not complete. The agent process exited before responding (app restart/crash or a child failure). Send a new message to continue.".into();
+        append_turn(&dir, &legacy).unwrap();
+
+        let turns = load_conversation(&dir);
+        assert_eq!(turns[0].interrupt_kind.as_deref(), Some("interrupted"));
+        assert!(!turns[0].text.contains("crash"));
+        assert!(!turns[0].text.contains("stopped"));
+        assert!(std::fs::read_to_string(active_file(&dir)).unwrap().contains("restart/crash"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1573,11 +1577,8 @@ mod tests {
             "normal turn omits interrupt_kind: {normal}"
         );
 
-        let terminal = serde_json::to_string(&ConversationTurn::interrupted()).unwrap();
-        assert!(
-            terminal.contains("\"interrupt_kind\":\"process_exited\""),
-            "terminal turn carries interrupt_kind: {terminal}"
-        );
+        let terminal = serde_json::to_value(ConversationTurn::interrupted()).unwrap();
+        assert_eq!(terminal["interrupt_kind"], "interrupted");
     }
 
     #[test]

@@ -27,13 +27,13 @@ pub use parking::{
     PlanSlot, QuestionAnswer, QuestionAnswers, QuestionSlot,
 };
 
-/// Bounds active stdout reads; parked turns use [`TURN_DEADLINE`] instead.
+/// Bounds active stdout reads while the agent is running.
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A mode switch is a control exchange, not a model turn.
 const SET_PERMISSION_MODE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Absolute cap for all parked time in a turn; expiry releases the project lock.
+/// Backstop for unattended turns parked on a decision.
 const TURN_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 /// The tool name Claude uses when it wants to ask the user a clarifying
@@ -68,8 +68,16 @@ enum ParkOutcome<T> {
     Expired,
 }
 
-/// Uses an absolute deadline so repeated parks cannot extend a turn forever.
-async fn park_until<T>(deadline: tokio::time::Instant, rx: oneshot::Receiver<T>) -> ParkOutcome<T> {
+async fn park_until<T>(
+    deadline: Option<tokio::time::Instant>,
+    rx: oneshot::Receiver<T>,
+) -> ParkOutcome<T> {
+    let Some(deadline) = deadline else {
+        return match rx.await {
+            Ok(value) => ParkOutcome::Answered(value),
+            Err(_) => ParkOutcome::Cancelled,
+        };
+    };
     match tokio::time::timeout_at(deadline, rx).await {
         Ok(Ok(value)) => ParkOutcome::Answered(value),
         Ok(Err(_)) => ParkOutcome::Cancelled,
@@ -446,7 +454,7 @@ impl ClaudeSession {
         request: &ControlRequestBody,
         channel: Option<&Channel<ClaudeEvent>>,
         slots: &ParkSlots<'_>,
-        turn_deadline: tokio::time::Instant,
+        turn_deadline: Option<tokio::time::Instant>,
     ) -> Result<(), AppError> {
         if request.tool_name == EXIT_PLAN_MODE_TOOL {
             return self
@@ -590,7 +598,7 @@ impl ClaudeSession {
         request: &ControlRequestBody,
         channel: Option<&Channel<ClaudeEvent>>,
         plan_slot: &PlanSlot,
-        turn_deadline: tokio::time::Instant,
+        turn_deadline: Option<tokio::time::Instant>,
     ) -> Result<(), AppError> {
         let plan = parse_exit_plan(&request.input).unwrap_or_default();
 
@@ -665,8 +673,6 @@ impl ClaudeSession {
                 .await;
         }
 
-        // Park until the user decides, bounded by the absolute turn deadline —
-        // same backstop and rationale as the question/permission arms.
         let decision = match park_until(turn_deadline, rx).await {
             ParkOutcome::Answered(d) => d,
             ParkOutcome::Cancelled => {
@@ -675,7 +681,7 @@ impl ClaudeSession {
                 ));
             }
             ParkOutcome::Expired => {
-                self.write_interrupt_control_request().await;
+                let _ = self.write_interrupt_control_request().await;
                 return Err(turn_deadline_expired_error(
                     &format!("plan approval — {plan}"),
                     None,
@@ -738,10 +744,7 @@ impl ClaudeSession {
     ///    (shared with `AppState.pending_answers`), where the
     ///    `agent_answer_question` command will find and resolve it.
     /// 3. Emit `ClaudeEvent::AskUserQuestion` so the UI can render the prompt.
-    /// 4. `.await` the receiver, bounded by the absolute `turn_deadline`
-    ///    ([`TURN_DEADLINE`]). A user who answers resolves it; a user who never
-    ///    answers eventually expires the deadline, which writes the graceful
-    ///    `interrupt` control_request and aborts the turn (releasing the lock).
+    /// 4. Wait for the answer. Budgeted runs can also reach their deadline.
     /// 5. On answer, build `updatedInput = original input + { answers }` and
     ///    write back an `allow`-with-`updatedInput` control_response.
     ///
@@ -754,7 +757,7 @@ impl ClaudeSession {
         request: &ControlRequestBody,
         channel: Option<&Channel<ClaudeEvent>>,
         question_slot: &QuestionSlot,
-        turn_deadline: tokio::time::Instant,
+        turn_deadline: Option<tokio::time::Instant>,
     ) -> Result<(), AppError> {
         let questions = parse_ask_user_questions(&request.input);
         if questions.is_empty() {
@@ -814,15 +817,6 @@ impl ClaudeSession {
                 .await;
         }
 
-        // Park until the user answers, bounded by the absolute turn deadline.
-        // The visibility layer (toast / ProjectCard pill / detail-view
-        // callout, reconciled on app launch + window focus + visibilitychange)
-        // surfaces the pending question so it isn't missed, and the normal
-        // escapes are to answer it or hit Stop (which cancels the turn and
-        // drops the sender). The deadline is the last-resort backstop for a
-        // genuinely-abandoned prompt (laptop closed overnight, app
-        // backgrounded) — see `TURN_DEADLINE`. `rx` is a `oneshot::Receiver`,
-        // so `park_until` is cancel-safe.
         let answers = match park_until(turn_deadline, rx).await {
             ParkOutcome::Answered(answers) => answers,
             ParkOutcome::Cancelled => {
@@ -839,7 +833,7 @@ impl ClaudeSession {
                 // aborts cleanly (it survives — the next send resumes the
                 // conversation), then surface an error to release the
                 // per-project lock. See `TURN_DEADLINE`.
-                self.write_interrupt_control_request().await;
+                let _ = self.write_interrupt_control_request().await;
                 let detail = format!(
                     "AskUserQuestion — {}",
                     questions
@@ -916,11 +910,7 @@ impl ClaudeSession {
     /// 2. Create a oneshot; stash the `Sender` in `permission_slot` (shared
     ///    with `AppState.pending_permissions`), where the
     ///    `agent_answer_permission` command will pop it to deliver the verdict.
-    /// 3. `.await` the receiver, bounded by the absolute `turn_deadline`
-    ///    ([`TURN_DEADLINE`]). A user who decides resolves it; a user who
-    ///    never decides eventually expires the deadline, which writes the
-    ///    graceful `interrupt` control_request and aborts the turn (releasing
-    ///    the lock).
+    /// 3. Wait for the decision. Budgeted runs can also reach their deadline.
     /// 4. On `Decision::Allow`, write `allow`; on `Decision::Deny(r)`, write
     ///    `deny(r)`. Then emit a second `PermissionRequest` carrying the
     ///    resolved decision so the UI's pending marker becomes ✓/✗.
@@ -935,7 +925,7 @@ impl ClaudeSession {
         input_str: &str,
         channel: Option<&Channel<ClaudeEvent>>,
         permission_slot: &PermissionSlot,
-        turn_deadline: tokio::time::Instant,
+        turn_deadline: Option<tokio::time::Instant>,
     ) -> Result<(), AppError> {
         // Surface the pending request to the UI BEFORE parking. The streaming
         // bubble renders a pending marker so the user sees what's being asked.
@@ -985,14 +975,6 @@ impl ClaudeSession {
             return Ok(());
         }
 
-        // Park until the user decides, bounded by the absolute turn deadline.
-        // The visibility layer surfaces pending approvals (toast / ProjectCard
-        // pill / detail-view callout, reconciled on app launch + window focus +
-        // visibilitychange) so the user can't miss one, and the normal escapes
-        // are Allow/Deny or Stop (which cancels the turn and drops the sender).
-        // The deadline is the last-resort backstop for a genuinely-abandoned
-        // approval — see `TURN_DEADLINE`. Borrow of `self` is released at the
-        // `.await`, so the writes below can re-take `&mut self`.
         let decision = match park_until(turn_deadline, rx).await {
             ParkOutcome::Answered(d) => d,
             ParkOutcome::Cancelled => {
@@ -1009,7 +991,7 @@ impl ClaudeSession {
                 // process aborts cleanly (it survives — the next send resumes
                 // the conversation), then surface an error to release the
                 // per-project lock. See `TURN_DEADLINE`.
-                self.write_interrupt_control_request().await;
+                let _ = self.write_interrupt_control_request().await;
                 let detail = format!("{} — {input_str}", request.tool_name);
                 return Err(turn_deadline_expired_error(&detail, None));
             }
@@ -1150,38 +1132,18 @@ impl ClaudeSession {
         Ok(())
     }
 
-    /// Write a graceful `interrupt` control_request to the live process.
-    ///
-    /// Called from the streaming read loop when it observes the interrupt
-    /// oneshot fire. This asks the CLI to stop the current turn gracefully
-    /// (the agent finishes any in-flight tool and returns a result) rather
-    /// than us killing the process — so the live session and its context
-    /// survive, and the next send resumes the same conversation. The CLI
-    /// emits a normal `result` event in response; we don't wait for it here
-    /// (the loop returns immediately after, surfacing the interrupt as a
-    /// terminal `Result` + sentinel error).
-    ///
-    /// Best-effort: if stdin is closed (process already dying), the write is
-    /// logged but not fatal — the turn ends either way.
-    async fn write_interrupt_control_request(&mut self) {
-        let Some(stdin) = self.stdin.as_mut() else {
-            tracing::debug!("interrupt: stdin already closed — nothing to write");
-            return;
+    /// Ask Claude to stop the active turn without closing the session.
+    async fn write_interrupt_control_request(&mut self) -> std::io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Claude session stdin is closed")
+        })?;
+        let line = b"{\"type\":\"control_request\",\"request\":{\"subtype\":\"interrupt\"}}\n";
+        tracing::debug!(target: "loopdeck::claude_wire", "sending interrupt control request");
+        let write = async {
+            stdin.write_all(line).await?;
+            stdin.flush().await
         };
-        // The interrupt control_request has no request body beyond the subtype.
-        // No request_id is needed because the CLI doesn't send a matching
-        // control_response for interrupts — it just stops the turn.
-        let line = r#"{"type":"control_request","request":{"subtype":"interrupt"}}"#;
-        let mut full = String::from(line);
-        full.push('\n');
-        tracing::info!(target: "loopdeck::claude_wire", "→ interrupt control_request: {line}");
-        if let Err(e) = stdin.write_all(full.as_bytes()).await {
-            tracing::warn!("interrupt control_request write failed: {e}");
-            return;
-        }
-        if let Err(e) = stdin.flush().await {
-            tracing::warn!("interrupt control_request flush failed: {e}");
-        }
+        write.await.inspect_err(|error| tracing::warn!("Claude interrupt failed: {error}"))
     }
 
     /// Enter or leave the CLI's `plan` permission mode for the upcoming turn.
@@ -1362,14 +1324,7 @@ impl ClaudeSession {
         slots: &ParkSlots<'_>,
         _interrupt_slot: &InterruptSlot,
     ) -> Result<AgentResponse, AppError> {
-        // Active reading is bounded per-`read_line` by READ_LINE_TIMEOUT (a
-        // stuck peer fails loudly). The parked phase (awaiting an
-        // approval/answer, which excludes the read timeout) is bounded by an
-        // absolute, turn-start-relative backstop — TURN_DEADLINE — so a
-        // genuinely-abandoned prompt releases the per-project lock instead of
-        // holding it forever. The deadline is captured here once and threaded
-        // into `answer_control_request` below.
-        let turn_deadline = tokio::time::Instant::now() + TURN_DEADLINE;
+        let turn_deadline = Some(tokio::time::Instant::now() + TURN_DEADLINE);
         self.begin_run_event_segment();
         let result = async {
             let stdin = self
@@ -1507,12 +1462,8 @@ impl ClaudeSession {
         plan_mode: bool,
         token_budget: Option<&TokenBudget>,
     ) -> Result<AgentResponse, AppError> {
-        // Active reading is bounded per-`read_line` by READ_LINE_TIMEOUT (in
-        // the select below); the parked phase — which that select excludes —
-        // is bounded by the absolute TURN_DEADLINE backstop captured here and
-        // threaded into `answer_control_request`. See `send_message` for the
-        // full rationale.
-        let turn_deadline = tokio::time::Instant::now() + TURN_DEADLINE;
+        // Budgeted runs have a watchdog. Interactive turns wait for an answer or Stop.
+        let turn_deadline = token_budget.map(|_| tokio::time::Instant::now() + TURN_DEADLINE);
         let result = async {
             // Enter/leave `plan` permission mode BEFORE writing the user turn
             // line below — the CLI processes stdin strictly in order, so the
@@ -1556,19 +1507,7 @@ impl ClaudeSession {
 
             let mut acc = ResponseAccumulator::new();
             let mut line_bytes: Vec<u8> = Vec::new();
-            loop {
-                // Race the next stdout line against an interrupt. On
-                // interrupt we write the graceful control_request and end the
-                // turn — the live process survives, so the next send resumes
-                // the same conversation. (During a parked approval/question
-                // the loop is off the read, so an interrupt there won't be
-                // observed this turn; the user should deny the card instead.)
-                //
-                // The read is bounded (PRD FR4): `read_bounded_line` caps a
-                // single NDJSON line at STREAM_LINE_MAX_BYTES. It is cancel-safe
-                // (only `fill_buf` is awaited), so dropping it mid-line on
-                // interrupt/timeout leaves the reader consistent for the next
-                // turn — no data lost or duplicated.
+            let interrupted = loop {
                 let read_or_interrupt = tokio::select! {
                     biased; // interrupt wins the race when both are ready
                     res = &mut interrupt_rx => match res {
@@ -1601,39 +1540,8 @@ impl ClaudeSession {
                         Err(e) => return Err(AppError::Agent(format!("read failed: {}", e))),
                     },
                 };
-                // Reclaim the interrupt sender when we leave the loop so a
-                // stale turn-end doesn't leave a dangling sender for the next
-                // turn. (Best-effort: the lock can't deadlock here — no await.)
                 if matches!(read_or_interrupt, ReadOutcome::Interrupted) {
-                    self.write_interrupt_control_request().await;
-                    // Clear the slot so the next turn starts fresh.
-                    let _ = interrupt_slot.lock().ok().and_then(|mut g| g.take());
-                    // Best-effort: flush whatever the turn accumulated so the
-                    // partial transcript is recorded. The terminal result
-                    // event never arrives on interrupt, so we synthesize a
-                    // minimal response + emit Result so the frontend
-                    // reconciles (clears streaming bubble, reloads transcript).
-                    // The provider never sends a terminal line for an
-                    // interrupt, so the normalized stream records the
-                    // LoopDeck-owned outcome here. The terminal gate makes
-                    // this a no-op if a real result already landed.
-                    if let Some(sink) = self.run_events.as_mut() {
-                        sink.terminal(
-                            TerminalOutcome::Interrupted,
-                            Some("turn interrupted by user".into()),
-                        );
-                    }
-                    let partial = acc.clone_partial();
-                    let _ = channel.send(ClaudeEvent::Result {
-                        text: partial.text.clone(),
-                        thinking: partial.thinking.clone(),
-                        result: format!("(interrupted) {}", partial.result),
-                        usage: partial.usage.clone(),
-                        is_error: false,
-                        duration_ms: partial.duration_ms,
-                        session_id: partial.session_id.clone(),
-                    });
-                    return Err(AppError::Agent("turn interrupted by user".into()));
+                    break true;
                 }
                 let n = match read_or_interrupt {
                     ReadOutcome::ReadResult(n) => n,
@@ -1680,7 +1588,7 @@ impl ClaudeSession {
                     if let Some(usage) = &message.usage {
                         let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
                         if budget.add(tokens) {
-                            self.write_interrupt_control_request().await;
+                            let _ = self.write_interrupt_control_request().await;
                             return Err(AppError::Limit(budget.exceeded_message()));
                         }
                     }
@@ -1694,14 +1602,13 @@ impl ClaudeSession {
                     request,
                 } = &stream_event
                 {
-                    self.answer_control_request(
-                        request_id,
-                        request,
-                        Some(channel),
-                        slots,
-                        turn_deadline,
-                    )
-                    .await?;
+                    tokio::select! {
+                        biased;
+                        result = self.answer_control_request(
+                            request_id, request, Some(channel), slots, turn_deadline,
+                        ) => result?,
+                        _ = &mut interrupt_rx => break true,
+                    }
                     continue; // control events are not turn content — keep reading
                 }
 
@@ -1778,8 +1685,40 @@ impl ClaudeSession {
                 let is_result = acc.ingest_event(stream_event);
 
                 if is_result {
-                    break;
+                    break false;
                 }
+            };
+
+            if interrupted {
+                self.write_interrupt_control_request()
+                    .await
+                    .map_err(|error| AppError::Agent(format!("Could not stop Claude: {error}")))?;
+                // Best-effort: flush whatever the turn accumulated so the
+                // partial transcript is recorded. The terminal result
+                // event never arrives on interrupt, so we synthesize a
+                // minimal response + emit Result so the frontend
+                // reconciles (clears streaming bubble, reloads transcript).
+                // The provider never sends a terminal line for an
+                // interrupt, so the normalized stream records the
+                // LoopDeck-owned outcome here. The terminal gate makes
+                // this a no-op if a real result already landed.
+                if let Some(sink) = self.run_events.as_mut() {
+                    sink.terminal(
+                        TerminalOutcome::Interrupted,
+                        Some(AppError::TurnStopped.to_string()),
+                    );
+                }
+                let partial = acc.clone_partial();
+                let _ = channel.send(ClaudeEvent::Result {
+                    text: partial.text.clone(),
+                    thinking: partial.thinking.clone(),
+                    result: AppError::TurnStopped.to_string(),
+                    usage: partial.usage.clone(),
+                    is_error: false,
+                    duration_ms: partial.duration_ms,
+                    session_id: partial.session_id.clone(),
+                });
+                return Err(AppError::TurnStopped);
             }
 
             let response = acc
@@ -2222,12 +2161,99 @@ mod tests {
         assert!(msg.contains('…'), "msg: {msg}");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_interrupts_a_pending_claude_question() {
+        use std::process::Stdio;
+        use tauri::ipc::Channel;
+        use tokio::io::BufReader;
+        use tokio::process::Command;
+
+        let script = r#"
+    IFS= read -r start
+    printf '%s\n' '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which scope?","header":"Scope","multiSelect":false,"options":[{"label":"Small","description":"Small scope"}]}]}}}'
+    IFS= read -r stop
+    case "$stop" in
+        *interrupt*) exit 0 ;;
+        *) exit 1 ;;
+    esac
+    "#;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut session = ClaudeSession {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child: Some(child),
+            stderr_drain: None,
+            policy: PermissionPolicy::confirm_changes(),
+            plan_mode_active: Some(false),
+            run_event_channel: None,
+            run_events: None,
+        };
+        let question = qslot();
+        let slots = ParkSlots {
+            question: &question,
+            permission: &pslot(),
+            plan: &plan_slot(),
+        };
+        let interrupts = islot();
+        let channel = Channel::new(|_| Ok(()));
+        let turn = session.send_message_streaming(
+            "Ask for a choice",
+            &[],
+            &channel,
+            &slots,
+            &interrupts,
+            false,
+            None,
+        );
+        let stop = async {
+            while question.lock().unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+            interrupts.lock().unwrap().take().unwrap().send(()).unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(turn, stop)
+        })
+        .await
+        .expect("Stop should release a parked turn");
+        assert!(matches!(result, Err(AppError::TurnStopped)));
+        assert!(question.lock().unwrap().is_none());
+        let status = tokio::time::timeout(Duration::from_secs(3), session.child.as_mut().unwrap().wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[tokio::test]
+    async fn interactive_park_waits_for_an_answer_without_a_deadline() {
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+
+        let (tx, rx) = oneshot::channel();
+        let mut wait = std::pin::pin!(park_until(None, rx));
+        poll_fn(|cx| {
+            assert!(wait.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tx.send("answer").unwrap();
+        assert!(matches!(wait.await, ParkOutcome::Answered("answer")));
+    }
+
     #[tokio::test]
     async fn park_until_answered_when_receiver_resolves_before_deadline() {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let (tx, rx) = oneshot::channel::<u32>();
         tx.send(42).unwrap();
-        let outcome = park_until(deadline, rx).await;
+        let outcome = park_until(Some(deadline), rx).await;
         match outcome {
             ParkOutcome::Answered(v) => assert_eq!(v, 42),
             other => panic!("expected Answered, got {other:?}"),
@@ -2239,7 +2265,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let (tx, rx) = oneshot::channel::<u32>();
         drop(tx); // sender dropped without sending — receiver resolves to a RecvError
-        let outcome = park_until(deadline, rx).await;
+        let outcome = park_until(Some(deadline), rx).await;
         match outcome {
             ParkOutcome::Cancelled => {}
             other => panic!("expected Cancelled, got {other:?}"),
@@ -2255,7 +2281,7 @@ mod tests {
         // suite for TURN_DEADLINE.
         let past = tokio::time::Instant::now() - Duration::from_secs(60);
         let (_tx, rx) = oneshot::channel::<u32>(); // never answered
-        let outcome = tokio::time::timeout(Duration::from_millis(500), park_until(past, rx))
+        let outcome = tokio::time::timeout(Duration::from_millis(500), park_until(Some(past), rx))
             .await
             .expect("park_until with a past deadline must not hang");
         assert!(matches!(outcome, ParkOutcome::Expired), "got {outcome:?}");

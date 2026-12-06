@@ -329,14 +329,16 @@ pub async fn agent_answer_question(
         guard
             .get(&repo_path)
             .and_then(|slot| {
-                slot.lock()
-                    .ok()
-                    .and_then(|mut g| g.take())
+                let mut pending = slot.lock().ok()?;
+                if pending.as_ref()?.request_id != request_id {
+                    return None;
+                }
+                pending.take()
             })
             .and_then(|pending| pending.sender)
             .ok_or_else(|| {
                 AppError::Agent(
-                    "no pending question for this project (it may have timed out or already been answered)".into(),
+                    "no matching pending question for this project".into(),
                 )
             })?
     };
@@ -413,11 +415,17 @@ pub async fn agent_answer_permission(
             .map_err(|_| AppError::LockError)?;
         guard
             .get(&repo_path)
-            .and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()))
+            .and_then(|slot| {
+                let mut pending = slot.lock().ok()?;
+                if pending.as_ref()?.request_id != request_id {
+                    return None;
+                }
+                pending.take()
+            })
             .and_then(|pending| pending.sender)
             .ok_or_else(|| {
                 AppError::Agent(
-                    "no pending permission approval for this project (it may have timed out or already been answered)".into(),
+                    "no matching pending permission approval for this project".into(),
                 )
             })?
     };
@@ -651,10 +659,7 @@ pub async fn agent_add_allow_rule(
 /// the friendlier contract for a UI button (the user just sees "stopped").
 /// Returns an error only on state corruption (lock poisoned).
 ///
-/// **Limitation:** if the turn is currently parked on an AskUserQuestion or
-/// manual-approval card (off `read_line`), the interrupt isn't observed this
-/// turn — the user should dismiss the card instead. The next turn picks up
-/// the interrupt slot fresh.
+/// Stop also cancels a pending question or approval for this turn.
 #[tauri::command]
 pub async fn agent_interrupt(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
     debug!("agent_interrupt called for path: {path}");
@@ -1241,33 +1246,13 @@ async fn send_streaming_with_retry(
 // Reconciling the orphan to a persisted `interrupted` marker keeps the
 // transcript truthful instead of leaving a hanging unanswered prompt.
 
-/// On a mid-turn send failure, mark the just-orphaned user turn with a
-/// reason-appropriate terminal marker.
-///
-/// All send failures now map to the generic process-exited marker: the
-/// per-park timeout (`ApprovalTimeout` / `QuestionTimeout`) and its distinct
-/// "timed out" markers were removed — parked approvals/questions now wait
-/// indefinitely until answered or Stopped, so the only send failures that
-/// reach here are transport/child/spawn failures (which are genuinely
-/// process-exited-shaped). Old transcripts carrying `interrupt_kind:
-/// "approval_timeout"` / `"question_timeout"` still render their truthful
-/// "timed out" tag (the kinds are kept for backward compatibility).
-///
-/// Best-effort wrapper over [`conversation::append_terminal_if_orphan`]: a
-/// write failure here is only logged, and the caller's original send error
-/// still propagates unchanged. Safe to call from the send-failure path because
-/// the failed send still holds the per-project lock — no concurrent send can
-/// be appending, so the trailing user turn is a genuine orphan, not an
-/// in-flight turn mid-window.
-pub(crate) fn mark_turn_terminal(path: &Path, _err: &AppError) {
-    // Transport failure, child exit, spawn failure — the historical
-    // process-exited marker. Startup reconciliation uses the same kind via
-    // `reconcile_interrupted`.
-    let turn = ConversationTurn::interrupted();
+/// Record the outcome of an unfinished turn while its project lock is held.
+pub(crate) fn mark_turn_terminal(path: &Path, error: &AppError) {
+    let turn = ConversationTurn::terminal_error(error);
     match conversation::append_terminal_if_orphan(path, &turn) {
         Ok(true) => info!(
             "marked terminal turn in transcript ({}): {}",
-            turn.interrupt_kind.as_deref().unwrap_or("interrupted"),
+            turn.interrupt_kind.as_deref().unwrap_or("ended"),
             path.display()
         ),
         Ok(false) => {}
@@ -2092,6 +2077,28 @@ pub(crate) async fn start_fresh_and_record_streaming_in_root_with_config_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_preserves_the_difference_between_stop_and_failure() {
+        let dir = std::env::temp_dir().join(format!("loopdeck-terminal-{}", uuid::Uuid::new_v4()));
+        conversation::append_turn(&dir, &ConversationTurn::user("a stopped run")).unwrap();
+        mark_turn_terminal(&dir, &AppError::TurnStopped);
+        conversation::append_turn(&dir, &ConversationTurn::user("a failed run")).unwrap();
+        mark_turn_terminal(
+            &dir,
+            &AppError::Agent("Claude closed stdout before sending a result event".into()),
+        );
+
+        let turns = conversation::load_conversation(&dir);
+        assert_eq!(turns[1].interrupt_kind.as_deref(), Some("stopped"));
+        assert!(!turns[1].is_error);
+        assert!(turns[1].text.starts_with("You stopped this run."));
+        assert!(turns[3].is_error);
+        assert!(turns[3].text.contains("Claude closed stdout"));
+        assert_ne!(turns[3].interrupt_kind.as_deref(), Some("stopped"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn attachment(data: &str) -> Attachment {
         Attachment {

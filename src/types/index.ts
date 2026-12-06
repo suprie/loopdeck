@@ -180,7 +180,9 @@ export interface AppError {
     | "lockError"
     | "projectAlreadyExists"
     | "conflict"
-    | "agent";
+    | "agent"
+    | "turnStopped"
+    | "turnInterrupted";
 }
 
 /** Global agent configuration (mirrors Rust AgentConfig). */
@@ -1250,18 +1252,8 @@ export interface ConversationTurn {
   session_id?: string;
   /** Whether the assistant turn was an error. Always false for user turns. */
   is_error?: boolean;
-  /**
-   * Sub-classifier for an interrupted assistant turn (an `is_error` turn that
-   * never reached a terminal result). Tells the *reason* so the UI can render a
-   * truthful message instead of blaming every interruption on a process crash:
-   * - `"process_exited"`: the agent process exited before responding.
-   * - `"approval_timeout"`: a parked manual approval expired and was auto-denied.
-   * - `"question_timeout"`: a parked AskUserQuestion expired and was auto-denied.
-   * Undefined on normal turns and on legacy transcripts (written before the
-   * field existed) — the UI treats undefined as the historical generic
-   * interruption when `is_error`.
-   */
-  interrupt_kind?: "process_exited" | "approval_timeout" | "question_timeout";
+  /** Why the run stopped before an assistant reply. Older transcripts retain their original kinds. */
+  interrupt_kind?: "stopped" | "interrupted" | "process_exited" | "approval_timeout" | "question_timeout";
   /** Token usage + cost (assistant turns only, when reported). */
   usage?: UsageInfo;
   /** Wall-clock duration in milliseconds (assistant turns only). */

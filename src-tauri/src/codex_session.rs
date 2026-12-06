@@ -559,6 +559,22 @@ impl CodexSession {
         let mut budget_exceeded: Option<String> = None;
 
         loop {
+            if interrupt_requested {
+                interrupt_deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT
+                });
+                if let Some(turn_id) = active_turn_id.as_deref().filter(|_| !interrupt_sent) {
+                    let id = self.next_id();
+                    self.write_message(json!({
+                        "method": "turn/interrupt",
+                        "id": id,
+                        "params": { "threadId": thread_id, "turnId": turn_id }
+                    }))
+                    .await?;
+                    interrupt_sent = true;
+                    tracing::info!(target: "loopdeck::codex_lifecycle", thread_id, turn_id, "Codex turn interrupt sent");
+                }
+            }
             let stop_deadline = interrupt_deadline;
             let message = tokio::select! {
                 biased;
@@ -577,33 +593,8 @@ impl CodexSession {
                         )),
                     });
                 }
-                interrupt = &mut interrupt_rx, if !interrupt_requested => {
-                    if interrupt.is_ok() {
-                        interrupt_requested = true;
-                        tracing::warn!(
-                            target: "loopdeck::codex_lifecycle",
-                            thread_id,
-                            turn_id = active_turn_id.as_deref().unwrap_or("unknown"),
-                            "Codex turn interrupt requested"
-                        );
-                        interrupt_deadline =
-                            Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                        if let Some(turn_id) = active_turn_id.as_deref() {
-                            let id = self.next_id();
-                            self.write_message(json!({
-                                "method": "turn/interrupt",
-                                "id": id,
-                                "params": { "threadId": thread_id, "turnId": turn_id }
-                            })).await?;
-                            interrupt_sent = true;
-                            tracing::info!(
-                                target: "loopdeck::codex_lifecycle",
-                                thread_id,
-                                turn_id,
-                                "Codex turn interrupt sent"
-                            );
-                        }
-                    }
+                _ = &mut interrupt_rx, if !interrupt_requested => {
+                    interrupt_requested = true;
                     continue;
                 }
                 message = async {
@@ -633,20 +624,6 @@ impl CodexSession {
                     turn_id = active_turn_id.as_deref().unwrap_or("unknown"),
                     "Codex turn start accepted"
                 );
-                if interrupt_requested && !interrupt_sent {
-                    if let Some(turn_id) = active_turn_id.as_deref() {
-                        let id = self.next_id();
-                        self.write_message(json!({
-                            "method": "turn/interrupt",
-                            "id": id,
-                            "params": { "threadId": thread_id, "turnId": turn_id }
-                        }))
-                        .await?;
-                        interrupt_sent = true;
-                        interrupt_deadline =
-                            Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                    }
-                }
                 continue;
             }
 
@@ -654,14 +631,35 @@ impl CodexSession {
                 continue;
             };
             if message.get("id").is_some() {
-                self.handle_server_request(
+                if interrupt_requested {
+                    continue;
+                }
+                let request = self.handle_server_request(
                     &message,
                     channel,
                     question_slot,
                     permission_slot,
                     &item_tools,
-                )
-                .await?;
+                );
+                if matches!(
+                    method,
+                    "item/tool/requestUserInput"
+                        | "item/commandExecution/requestApproval"
+                        | "item/fileChange/requestApproval"
+                        | "item/permissions/requestApproval"
+                ) {
+                    tokio::select! {
+                        biased;
+                        result = request => result?,
+                        _ = &mut interrupt_rx => {
+                            interrupt_requested = true;
+                            let _ = question_slot.lock().ok().and_then(|mut g| g.take());
+                            let _ = permission_slot.lock().ok().and_then(|mut g| g.take());
+                        }
+                    }
+                } else {
+                    request.await?;
+                }
                 continue;
             }
 
@@ -840,18 +838,6 @@ impl CodexSession {
                             if budget.observe_total(tokens) {
                                 budget_exceeded = Some(budget.exceeded_message());
                                 interrupt_requested = true;
-                                interrupt_deadline =
-                                    Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                                if let Some(turn_id) = active_turn_id.as_deref() {
-                                    let id = self.next_id();
-                                    self.write_message(json!({
-                                        "method": "turn/interrupt",
-                                        "id": id,
-                                        "params": { "threadId": thread_id, "turnId": turn_id }
-                                    }))
-                                    .await?;
-                                    interrupt_sent = true;
-                                }
                             }
                         }
                     }
@@ -870,11 +856,20 @@ impl CodexSession {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let is_error = status == "failed";
-                    let result = if is_error && !error_message.is_empty() {
-                        error_message.to_owned()
-                    } else if interrupt_requested || status == "interrupted" {
-                        format!("(interrupted) {text_acc}")
+                    let is_error = matches!(status, "failed" | "killed");
+                    let interrupted = matches!(status, "interrupted" | "cancelled");
+                    let result = if is_error {
+                        if error_message.is_empty() {
+                            "The Codex run failed before completing.".to_owned()
+                        } else {
+                            error_message.to_owned()
+                        }
+                    } else if interrupted {
+                        if interrupt_sent {
+                            AppError::TurnStopped.to_string()
+                        } else {
+                            AppError::TurnInterrupted.to_string()
+                        }
                     } else {
                         final_answer.unwrap_or_else(|| text_acc.clone())
                     };
@@ -888,7 +883,7 @@ impl CodexSession {
                         duration_ms,
                         tool_count = tool_calls.len(),
                         has_error = is_error,
-                        interrupted = interrupt_requested || status == "interrupted",
+                        interrupted,
                         "Codex turn completed event received"
                     );
                     let response = AgentResponse {
@@ -917,27 +912,16 @@ impl CodexSession {
                     if let Some(reason) = budget_exceeded {
                         return Err(AppError::Limit(reason));
                     }
-                    if interrupt_requested || status == "interrupted" {
-                        return Err(AppError::Agent("turn interrupted by user".into()));
+                    if interrupted {
+                        return Err(if interrupt_sent {
+                            AppError::TurnStopped
+                        } else {
+                            AppError::TurnInterrupted
+                        });
                     }
                     return Ok(response);
                 }
                 _ => {}
-            }
-
-            if interrupt_requested && !interrupt_sent {
-                if let Some(turn_id) = active_turn_id.as_deref() {
-                    let id = self.next_id();
-                    self.write_message(json!({
-                        "method": "turn/interrupt",
-                        "id": id,
-                        "params": { "threadId": thread_id, "turnId": turn_id }
-                    }))
-                    .await?;
-                    interrupt_sent = true;
-                    interrupt_deadline =
-                        Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                }
             }
 
             if !start_response_seen && self.child_exited()? {
@@ -2012,46 +1996,19 @@ done
     #[tokio::test]
     async fn child_completion_does_not_finish_parent_turn() {
         let script = r#"
-IFS= read -r request
-printf '%s\n' \
-  '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
-  '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}' \
-  '{"method":"item/agentMessage/delta","params":{"threadId":"child","turnId":"child-turn","delta":"Child summary"}}' \
-  '{"method":"item/completed","params":{"threadId":"child","turnId":"child-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Child summary"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"previous-turn","status":"completed"}}}' \
-  '{"method":"item/agentMessage/delta","params":{"threadId":"parent","turnId":"parent-turn","delta":"Parent evidence"}}' \
-  '{"method":"item/completed","params":{"threadId":"parent","turnId":"parent-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Parent evidence\n**Verdict:** PASS"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"completed"}}}'
-"#;
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut session = CodexSession {
-            stdin: child.stdin.take(),
-            stdout: BufReader::new(child.stdout.take().unwrap()),
-            child: Some(child),
-            code_mode_host: None,
-            stderr_drain: None,
-            stderr_tail: Default::default(),
-            cwd: std::env::temp_dir(),
-            model: None,
-            effort: None,
-            resume_thread_id: None,
-            thread_id: Some("parent".into()),
-            next_request_id: 1,
-            initialized: true,
-            require_native_resume: false,
-            plan_collaboration_mode: None,
-            policy: PermissionPolicy::confirm_changes(),
-            charter_prompt: None,
-            run_event_channel: None,
-            run_events: None,
-        };
+    IFS= read -r request
+    printf '%s\n' \
+      '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
+      '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}' \
+      '{"method":"item/agentMessage/delta","params":{"threadId":"child","turnId":"child-turn","delta":"Child summary"}}' \
+      '{"method":"item/completed","params":{"threadId":"child","turnId":"child-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Child summary"}}}' \
+      '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}' \
+      '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"previous-turn","status":"completed"}}}' \
+      '{"method":"item/agentMessage/delta","params":{"threadId":"parent","turnId":"parent-turn","delta":"Parent evidence"}}' \
+      '{"method":"item/completed","params":{"threadId":"parent","turnId":"parent-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Parent evidence\n**Verdict:** PASS"}}}' \
+      '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"completed"}}}'
+    "#;
+        let mut session = initialized_session(script);
         let question_slot = QuestionSlot::default();
         let permission_slot = PermissionSlot::default();
         let interrupt_slot = InterruptSlot::default();
@@ -2078,6 +2035,83 @@ printf '%s\n' \
             crate::run_executor::extract_verdict(&response.result),
             Some(crate::run_executor::RunVerdict::Pass)
         );
+    }
+
+    #[cfg(unix)]
+    fn initialized_session(script: &str) -> CodexSession {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        CodexSession {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child: Some(child),
+            code_mode_host: None,
+            stderr_drain: None,
+            stderr_tail: Default::default(),
+            cwd: std::env::temp_dir(),
+            model: None,
+            effort: None,
+            resume_thread_id: None,
+            thread_id: Some("parent".into()),
+            next_request_id: 1,
+            initialized: true,
+            require_native_resume: false,
+            plan_collaboration_mode: None,
+            policy: PermissionPolicy::confirm_changes(),
+            charter_prompt: None,
+            run_event_channel: None,
+            run_events: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_interrupts_a_pending_codex_question() {
+        let script = r#"
+    IFS= read -r start
+    printf '%s\n' \
+      '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
+      '{"id":7,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"scope","question":"Which scope?","options":[{"label":"Small"}]}]}}'
+    IFS= read -r stop
+    case "$stop" in
+        *turn/interrupt*)
+            printf '%s\n' '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"interrupted"}}}' ;;
+        *) exit 1 ;;
+    esac
+    "#;
+        let mut session = initialized_session(script);
+        let questions = QuestionSlot::default();
+        let permissions = PermissionSlot::default();
+        let interrupts = InterruptSlot::default();
+
+        let turn = session.send_turn(
+            "Ask for a choice",
+            &[],
+            None,
+            &questions,
+            &permissions,
+            &interrupts,
+            None,
+            false,
+        );
+        let stop = async {
+            while questions.lock().unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+            interrupts.lock().unwrap().take().unwrap().send(()).unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(turn, stop)
+        })
+        .await
+        .expect("Stop should release a parked turn");
+        assert!(matches!(result, Err(AppError::TurnStopped)));
+        assert!(questions.lock().unwrap().is_none());
     }
 
     #[test]
