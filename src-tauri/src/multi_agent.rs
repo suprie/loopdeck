@@ -555,7 +555,7 @@ async fn execute_subrun(
     .await;
     // The session owns its child process. Drop it before even considering
     // worktree removal so no process can retain the linked checkout as cwd.
-    if let Ok(mut sessions) = state.claude_sessions.lock() {
+    if let Ok(mut sessions) = state.sessions.claude_sessions.lock() {
         sessions.remove(&linked.path);
     } else {
         tracing::warn!("could not drop terminal multi-agent session");

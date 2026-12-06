@@ -15,6 +15,37 @@ The backend module split separated provider IPC, transcript recording, queue exe
 - Interactive turns wait for a response or Stop. Budgeted runs keep their deadline. On a deliberate stop, the transcript records the user action. On an observed provider failure, it records the diagnostic. Startup recovery uses a neutral interruption message when the cause is unknown.
 - Claude handles question and plan controls explicitly. Tool approvals consult the destructive-command floor before project autonomy or role rules can allow a call. Provider-specific request and response shapes belong in the session adapters. The queue publishes normalized activity for detached consumers. [Provider event contract](../epics/execution-foundations/provider-event-contract.md)
 
+### Application state and lock ordering
+
+Tauri owns one `AppState`. `AgentSessionRegistry` owns live harness
+sessions and their question, permission, plan, and interrupt slots.
+`RunRegistry` owns live queued-run handles, multi-agent admission, and
+per-project manifest locks. The queued-run handle map starts empty at
+startup. Recovery reconciles persisted phases before the app accepts work.
+[Interrupted-run recovery](../epics/execution-foundations/operational-recovery.md#continue-an-unfinished-queued-loop)
+
+- Release synchronous guards before awaiting. Clone the per-path session or
+  manifest mutex's `Arc` under its registry lock, release the registry lock,
+  then await the per-path mutex. The session registry retains its `Arc` so
+  the provider process survives between turns.
+- When relocating a worktree, resolve the project and release the config
+  guard before locking `runs.run_handles` and then `sessions.claude_sessions`.
+  A session cache miss keeps the session map locked through spawn and insert
+  to prevent duplicate processes for the path. Before spawning, it reads
+  permission policy under `config`, so the session map precedes `config`.
+  Read the agent configuration before taking the session map.
+- Use `try_lock` to inspect a per-path session while holding the session
+  map. Streaming holds the per-path guard for the full turn and can take
+  control maps individually. This serializes turns for one path and lets
+  different paths run concurrently.
+- When observing pending requests across maps, acquire permissions, then
+  answers, then plans. When acquiring a control map and its per-path slot,
+  acquire the map first.
+- Multi-agent retry can acquire the admission-set lock and read `config`
+  while holding the project manifest guard. Interrupt can acquire the
+  interrupt map and slot under the manifest guard. Release the admission-set
+  guard before awaiting the manifest mutex.
+
 ### Agent panel and transcript
 
 - Streaming output and pending interactions live in project-keyed stores so Tauri channel events can reach them after the panel unmounts. Component state writes still require a mounted panel. On return, the panel restores pending cards from backend snapshots and keeps the composer and Start blocked while a turn is parked. Manual approvals and questions can also belong to queued runs, so an empty interactive snapshot leaves cards with a run control path intact. A new plan request ID can replace the previous card after the agent revises its plan. Responses and resolution events match the request being resolved before clearing a card.
