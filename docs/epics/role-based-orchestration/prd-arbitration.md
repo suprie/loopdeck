@@ -63,16 +63,16 @@ Stub — points to resolve while implementing:
 
 ### Phase 1 — Decision-maker runs
 
-- [ ] `arbitration/decision-run-model` Add an arbitration run type where a decision-maker agent consumes competing artifacts or branches and emits a structured verdict with rationale
+- [x] `arbitration/decision-run-model` Add an arbitration run type where a decision-maker agent consumes competing artifacts or branches and emits a structured verdict with rationale
 
 ### Phase 2 — Review gates + escalation
 
-- [ ] `arbitration/review-gate` Add a review-gate phase kind where one role approves, revises, or rejects another role's artifact before downstream phases proceed
-- [ ] `arbitration/escalation-rules` Encode escalation rules that decide when a gate outcome is agent-decided versus parked for the human
+- [x] `arbitration/review-gate` Add a review-gate phase kind where one role approves, revises, or rejects another role's artifact before downstream phases proceed
+- [x] `arbitration/escalation-rules` Encode escalation rules that decide when a gate outcome is agent-decided versus parked for the human
 
 ### Phase 3 — Report
 
-- [ ] `arbitration/report-records` Surface adjudications (decider, options considered, rationale, escalations) in the morning report
+- [x] `arbitration/report-records` Surface adjudications (decider, options considered, rationale, escalations) in the morning report
 
 ### Phase 4 — Tests/verification
 

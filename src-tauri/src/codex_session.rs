@@ -534,7 +534,9 @@ impl CodexSession {
                 } => message?,
             };
 
-            if message.get("id").and_then(Value::as_u64) == Some(request_id) {
+            if message.get("method").is_none()
+                && message.get("id").and_then(Value::as_u64) == Some(request_id)
+            {
                 start_response_seen = true;
                 if let Some(error) = message.get("error") {
                     return Err(AppError::Agent(format_rpc_error(error)));
@@ -567,17 +569,10 @@ impl CodexSession {
                 continue;
             }
 
-            let is_server_request = message.get("id").is_some() && message.get("method").is_some();
-            if !is_server_request {
-                // Dual-emit: notifications convert here. Server requests are
-                // handled below with their richer resolved tool context so a
-                // pending approval is never emitted twice.
-                if let Some(sink) = self.run_events.as_mut() {
-                    sink.convert_codex_message(&message);
-                }
-            }
-
-            if is_server_request {
+            let Some(method) = message.get("method").and_then(Value::as_str) else {
+                continue;
+            };
+            if message.get("id").is_some() {
                 self.handle_server_request(
                     &message,
                     channel,
@@ -589,10 +584,35 @@ impl CodexSession {
                 continue;
             }
 
-            let Some(method) = message.get("method").and_then(Value::as_str) else {
-                continue;
-            };
             let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let event_thread_id = params.get("threadId").and_then(Value::as_str);
+            let event_turn_id = params
+                .get("turnId")
+                .or_else(|| params.pointer("/turn/id"))
+                .and_then(Value::as_str);
+            let other_thread = event_thread_id.is_some_and(|id| id != thread_id);
+            let other_turn = active_turn_id
+                .as_deref()
+                .zip(event_turn_id)
+                .is_some_and(|(active, event)| active != event);
+            if other_thread || other_turn {
+                // Child approvals still need the tool context, but child events
+                // must not affect the parent transcript, budget, or completion.
+                if other_thread && method == "item/started" {
+                    if let Some(item) = params.get("item") {
+                        if let (Some(id), Some(tool)) =
+                            (item.get("id").and_then(Value::as_str), tool_from_item(item))
+                        {
+                            item_tools.insert(id.to_owned(), tool);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if let Some(sink) = self.run_events.as_mut() {
+                sink.convert_codex_message(&message);
+            }
             match method {
                 "turn/started" => {
                     active_turn_id = params
@@ -1890,6 +1910,76 @@ done
         assert!(!missing_resume_thread(&AppError::Agent(
             "authentication failed".into()
         )));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_completion_does_not_finish_parent_turn() {
+        let script = r#"
+IFS= read -r request
+printf '%s\n' \
+  '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
+  '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}' \
+  '{"method":"item/agentMessage/delta","params":{"threadId":"child","turnId":"child-turn","delta":"Child summary"}}' \
+  '{"method":"item/completed","params":{"threadId":"child","turnId":"child-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Child summary"}}}' \
+  '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}' \
+  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"previous-turn","status":"completed"}}}' \
+  '{"method":"item/agentMessage/delta","params":{"threadId":"parent","turnId":"parent-turn","delta":"Parent evidence"}}' \
+  '{"method":"item/completed","params":{"threadId":"parent","turnId":"parent-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Parent evidence\n**Verdict:** PASS"}}}' \
+  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"completed"}}}'
+"#;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut session = CodexSession {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child: Some(child),
+            code_mode_host: None,
+            stderr_drain: None,
+            cwd: std::env::temp_dir(),
+            model: None,
+            effort: None,
+            resume_thread_id: None,
+            thread_id: Some("parent".into()),
+            next_request_id: 1,
+            initialized: true,
+            plan_collaboration_mode: None,
+            policy: PermissionPolicy::confirm_changes(),
+            charter_prompt: None,
+            run_event_channel: None,
+            run_events: None,
+        };
+        let question_slot = QuestionSlot::default();
+        let permission_slot = PermissionSlot::default();
+        let interrupt_slot = InterruptSlot::default();
+        let response = tokio::time::timeout(
+            Duration::from_secs(3),
+            session.send_turn(
+                "Verify the phase",
+                &[],
+                None,
+                &question_slot,
+                &permission_slot,
+                &interrupt_slot,
+                None,
+                false,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(response.text, "Parent evidence");
+        assert_eq!(response.result, "Parent evidence\n**Verdict:** PASS");
+        assert_eq!(
+            crate::run_executor::extract_verdict(&response.result),
+            Some(crate::run_executor::RunVerdict::Pass)
+        );
     }
 
     #[test]

@@ -4,40 +4,37 @@ import type { RunQueueStatus } from "../types";
 
 const POLL_MS = 5000;
 
-/**
- * Polls `getRunStatus` for one project — the drawer's night-variant signal
- * (`prd-night-run-surfaces` Phase 1). Same cadence and IPC `RunQueuePanel`
- * already uses; the drawer needs the full status (plan + `active`), not just
- * the boolean `useNightRunStatuses` distills for the rail doors.
- *
- * Returns null before the first load (or when no project is selected); a
- * failed poll keeps the last known status — a transient IPC error shouldn't
- * flip the drawer back to the standard variant mid-run.
- */
-export function useRunStatus(projectPath: string | null): RunQueueStatus | null {
-  const [status, setStatus] = useState<RunQueueStatus | null>(null);
+export function useRunStatus(projectPath: string | null, revision: number) {
+  const [snapshot, setSnapshot] = useState<{
+    path: string;
+    status: RunQueueStatus | null;
+    failed: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (!projectPath) {
-      setStatus(null);
-      return;
-    }
+    if (!projectPath) return;
     let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try {
-        const s = await api.getRunStatus(projectPath);
-        if (!disposed) setStatus(s);
-      } catch (err) {
-        console.warn("getRunStatus failed", err);
+        const status = await api.getRunStatus(projectPath);
+        if (!disposed) setSnapshot({ path: projectPath, status, failed: false });
+      } catch {
+        if (!disposed) setSnapshot(previous => ({
+          path: projectPath,
+          status: previous?.path === projectPath ? previous.status : null,
+          failed: true,
+        }));
+      } finally {
+        if (!disposed) timer = setTimeout(load, POLL_MS);
       }
     };
-    load();
-    const id = setInterval(load, POLL_MS);
+    void load();
     return () => {
       disposed = true;
-      clearInterval(id);
+      clearTimeout(timer);
     };
-  }, [projectPath]);
+  }, [projectPath, revision]);
 
-  return status;
+  return snapshot?.path === projectPath ? snapshot : null;
 }
