@@ -140,12 +140,6 @@ pub fn run() {
         }
     }
 
-    // Same restart-recovery reasoning as the transcript reconciliation above,
-    // for `prd-run-queue` Phase 2's run plans: a `Running` phase left on disk
-    // by a killed/crashed process is not actually running on this fresh
-    // process (`AppState.runs.run_handles` starts empty) — downgrade it to
-    // `Interrupted` so it's requeueable instead of the plan silently claiming
-    // forward progress that never happened.
     for project in &config.projects {
         match run_executor::reconcile_running_phases(&project.path) {
             Ok(true) => tracing::info!(

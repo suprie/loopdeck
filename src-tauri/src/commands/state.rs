@@ -1,27 +1,3 @@
-//! Shared `AppState`, the IPC-facing entry types, and the plumbing shared
-//! across every command module.
-//!
-//! # Lock ordering
-//!
-//! - Release all synchronous guards before awaiting. Clone the per-path Arc
-//!   under the session or manifest map guard and release that guard before
-//!   awaiting the per-path mutex.
-//! - Worktree relocation takes `runs.run_handles` before
-//!   `sessions.claude_sessions`. Release the config guard before taking
-//!   either lock. A session cache miss reads the permission policy under
-//!   the session map guard, so it takes the session map before `config`.
-//! - While holding the session map, probe per-path sessions only with
-//!   `try_lock`.
-//!   A turn holds its per-path session guard across streaming and can
-//!   acquire the control slot maps one at a time.
-//! - When observing several pending maps together, take permissions, then
-//!   answers, then plans. When both a control slot map and a slot are
-//!   needed, take the map before the per-path slot.
-//! - Multi-agent retry can take the admission set and read `config` while
-//!   holding the per-project manifest guard. Interrupt can take the
-//!   interrupt map and slot under that guard. Release any admission-set
-//!   guard before awaiting the manifest mutex.
-
 use crate::claude_session::{InterruptSlot, PermissionSlot, PlanSlot, QuestionSlot};
 use crate::config::{AgentConfig, AgentHarness, GlobalConfig, ProjectEntry, RunState};
 use crate::conversation;
@@ -53,7 +29,6 @@ impl AppState {
     }
 }
 
-/// Live harness sessions and their per-path turn controls.
 #[derive(Default)]
 pub(crate) struct AgentSessionRegistry {
     pub(crate) claude_sessions: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<HarnessSession>>>>,
@@ -84,7 +59,6 @@ pub(crate) struct AgentSessionRegistry {
     pub(crate) interrupt_slots: Mutex<HashMap<PathBuf, InterruptSlot>>,
 }
 
-/// Queued-run handles and multi-agent run coordination.
 #[derive(Default)]
 pub(crate) struct RunRegistry {
     /// Per-project handle for an in-progress queued run (`prd-run-queue`
@@ -316,17 +290,6 @@ pub(crate) fn resolve_permission_policy(state: &AppState, path: &Path) -> Permis
     }
 }
 
-/// Get the live `ClaudeSession` for `path` as an owned `Arc`, spawning one if
-/// none exists (or resuming a prior conversation via `--resume`).
-///
-/// The caller `.lock().await`s the Arc to take the per-project turn lock — so
-/// turns within one project serialize, while different projects (different map
-/// entries, different inner locks) run concurrently. Returning the Arc (not a
-/// guard) avoids lifetime tangles: the Arc is owned and stays referenced in
-/// the map, keeping the process alive between turns.
-///
-/// The map guard drops before this function returns. Callers then await the
-/// per-path mutex to serialize turns for that path.
 pub(crate) async fn with_session(
     state: &AppState,
     path: &Path,
@@ -357,8 +320,6 @@ pub(crate) async fn with_session(
         }
     }
 
-    // Keep the map guard through spawn and insert so concurrent misses cannot
-    // create two sessions for this path.
     let policy = resolve_permission_policy(state, path);
 
     let resume_id = conversation::last_session_id(path);

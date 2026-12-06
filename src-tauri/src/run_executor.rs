@@ -18,7 +18,6 @@ pub(crate) use prompts::{
     extract_batch_interview_answers, extract_interview_answers, ResolvedBudgets,
 };
 
-/// Per-project handle for a live queued run. Stored in `RunRegistry::run_handles`.
 pub struct RunHandle {
     /// Registered root used for this run's interrupt slot and events.
     pub root: PathBuf,
