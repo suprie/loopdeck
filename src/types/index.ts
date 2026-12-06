@@ -1,5 +1,3 @@
-// TypeScript types mirroring Rust structs from src-tauri/src/
-
 export type * from "./projects";
 export type * from "./agents";
 export type * from "./runQueue";

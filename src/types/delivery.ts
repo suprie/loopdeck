@@ -1,7 +1,3 @@
-// Mirrors Rust `delivery.rs` — verified-delivery reconciliation
-// (`prd-verified-delivery-reconciliation`). Enums serialize snake_case.
-
-/** One per-criterion row of a PRD-verifier report. */
 export type CriterionStatus = "pass" | "partial" | "fail";
 
 export interface CriterionResult {
@@ -18,7 +14,6 @@ export interface RubricResult {
   criteria: CriterionResult[];
 }
 
-/** Persisted delivery links for a loop (branch, commit, PR, rubric). */
 export interface DeliveryLinks {
   branch?: string;
   commit?: string;
@@ -27,7 +22,6 @@ export interface DeliveryLinks {
   rubric?: RubricResult;
 }
 
-/** serde `rename_all = "snake_case"`. */
 export type MismatchKind =
   | "branch_missing"
   | "commit_diverged"
@@ -45,7 +39,6 @@ export type GateBlock =
   | "rubric_missing"
   | "rubric_not_passing";
 
-/** One loop's reconciliation slice. Mirrors Rust `LoopDeliveryReport`. */
 export interface LoopDeliveryReport {
   loop_id: string;
   title: string;
@@ -57,14 +50,10 @@ export interface LoopDeliveryReport {
 
 export interface DeliveryReportResponse {
   loops: LoopDeliveryReport[];
-  /** Latest clean handoff — delivered branch/worktree retained, next run
-   * starts fresh from the default branch (`clean-handoff`). */
   handoff?: HandoffRecord;
-  /** Recoverable delivery awaiting the idempotent retry (`retry-recovery`). */
   retries: RetryState[];
 }
 
-/** Mirrors Rust `handoff::HandoffRecord`. */
 export interface HandoffRecord {
   delivered_branch: string;
   pr_url: string;
@@ -73,16 +62,13 @@ export interface HandoffRecord {
   delivered_at: string;
 }
 
-/** serde `rename_all = "snake_case"`. */
 export type DeliveryStage = "nothing_mutated" | "ready_to_commit" | "committed" | "pushed" | "finalizing";
 
-/** The recoverable-delivery slice the report renders. */
 export interface RetryState {
   record: DeliveryRetryRecord;
   next_action: string;
 }
 
-/** Mirrors Rust `delivery_retry::DeliveryRetryRecord`. */
 export interface DeliveryRetryRecord {
   execution_ids: string[];
   branch: string;
@@ -94,13 +80,11 @@ export interface DeliveryRetryRecord {
   recorded_at: string;
 }
 
-/** serde `tag = "kind"`, `rename_all = "snake_case"`. */
 export type RetryOutcome =
   | { kind: "requeued"; execution_ids: string[] }
   | { kind: "delivery_completed"; pr_url: string; resumed_from: DeliveryStage }
   | { kind: "still_blocked"; stage: DeliveryStage; reason: string };
 
-/** serde `rename_all = "snake_case"`. */
 export type WorktreeClass =
   | "managed"
   | "legacy_run"
