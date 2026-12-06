@@ -4,21 +4,9 @@ use crate::limits;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Validate stable loop IDs across every `prd-*.md` under `<repo>/docs/epics/`.
-///
-/// Considers **only checklist items inside a `## Phases` section and outside
-/// fenced blocks**, so prose and ```markdown``` examples that document the ID
-/// format are never flagged. Reports:
-/// - [`LoopIdDiagKind::Malformed`] — a leading backtick token that is not a
-///   well-formed `<kebab>/<kebab>` ID.
-/// - [`LoopIdDiagKind::Duplicate`] — a well-formed ID reused on 2+ items
-///   project-wide; one diagnostic per occurrence so every site is listed.
-///
-/// Legacy ID-less items are valid (not reported). Pure: reads files, returns
-/// diagnostics, never writes. Lenient: an unreadable `docs/epics/` returns `[]`.
 pub fn validate_loop_ids(repo_path: &Path) -> Vec<LoopIdDiagnostic> {
     let mut diags: Vec<LoopIdDiagnostic> = Vec::new();
-    let mut occurrences: Vec<(String, usize, String)> = Vec::new(); // (file, line, id)
+    let mut occurrences: Vec<(String, usize, String)> = Vec::new();
 
     let epics_dir = repo_path.join("docs").join("epics");
     let epic_entries = match std::fs::read_dir(&epics_dir) {
@@ -53,8 +41,6 @@ pub fn validate_loop_ids(repo_path: &Path) -> Vec<LoopIdDiagnostic> {
         }
     }
 
-    // Duplicate pass: emit one Duplicate diagnostic per occurrence of any
-    // well-formed ID used on 2+ items project-wide.
     let mut count_by_id: HashMap<&str, usize> = HashMap::new();
     for (_, _, id) in &occurrences {
         *count_by_id.entry(id.as_str()).or_default() += 1;
@@ -73,12 +59,6 @@ pub fn validate_loop_ids(repo_path: &Path) -> Vec<LoopIdDiagnostic> {
     diags
 }
 
-/// Scan one PRD body's `## Phases` checklist items for loop-ID findings.
-///
-/// State machine over lines: skip the YAML frontmatter, skip fenced blocks,
-/// and only consider checklist items while inside the `## Phases` section.
-/// Appends malformed findings to `diags` and well-formed `(file, line, id)`
-/// occurrences to `occurrences` (the caller resolves duplicates).
 fn scan_prd_loop_ids(
     content: &str,
     rel_file: &str,
@@ -103,8 +83,6 @@ fn scan_prd_loop_ids(
             }
             continue;
         }
-        // Fenced-block tracking (toggle on ``` / ~~~ openers; close on a line
-        // starting with the same fence).
         if fence.is_none() && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
             fence = Some(if trimmed.starts_with("```") {
                 "```"
@@ -119,7 +97,6 @@ fn scan_prd_loop_ids(
             }
             continue;
         }
-        // `## ` heading — track whether we are inside the Phases section.
         if let Some(heading) = trimmed.strip_prefix("## ") {
             in_phases = heading.starts_with("Phases");
             continue;
@@ -136,15 +113,11 @@ fn scan_prd_loop_ids(
         };
         let rest = rest.trim_start();
         let Some((token, _after)) = split_leading_backtick(rest) else {
-            continue; // no backtick token — legacy ID-less item, valid.
+            continue;
         };
         if is_valid_loop_id_shape(token) {
             occurrences.push((rel_file.to_string(), line_no, token.to_string()));
         } else if token.contains('/') {
-            // A `/`-bearing token is an ID attempt with the wrong shape
-            // (uppercase, underscore, dot, extra slashes). Flag it. A token
-            // with no `/` is an ordinary code identifier in prose
-            // (`get_epics`, `Bash`, `EpicsView.tsx`), not an ID attempt.
             diags.push(LoopIdDiagnostic {
                 file: rel_file.to_string(),
                 line: line_no,

@@ -33,11 +33,6 @@ pub(super) fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Parse a single epic README into an `Epic` (no PRDs attached).
-///
-/// Strict on frontmatter: a missing required field surfaces as
-/// `AppError::Yaml` (carrying the serde_yaml error). Missing frontmatter
-/// entirely is `AppError::Config` naming the file.
 pub(super) fn parse_epic_readme(path: &Path) -> Result<Epic, AppError> {
     let content = limits::read_bounded_to_string(path, limits::SPEC_MAX_BYTES)?;
     let (fm_str, _body) = split_frontmatter(&content).ok_or_else(|| {
@@ -91,14 +86,6 @@ pub(super) fn parse_prd(path: &Path) -> Result<Prd, AppError> {
     })
 }
 
-/// Read and parse every `prd-*.md` co-located with an epic README.
-///
-/// Malformed PRDs are logged and skipped. Returns PRDs ordered by their
-/// `order:` frontmatter field (lower first); PRDs without one fall back to
-/// their position in the README's `## PRD Index` table, then filename. This
-/// is read-only — it never writes `order:` back. Use
-/// [`migrate_prd_order`] (an explicit, user-triggered command) to persist
-/// the derived order once so it becomes editable.
 pub(super) fn read_prds(epic_dir: &Path) -> Vec<Prd> {
     let mut prds: Vec<Prd> = Vec::new();
     let entries = match std::fs::read_dir(epic_dir) {
@@ -126,8 +113,6 @@ pub(super) fn read_prds(epic_dir: &Path) -> Vec<Prd> {
     prds
 }
 
-/// Sort PRDs by `order:` (lower first), falling back to README PRD Index
-/// position, then filename, for any PRD without an explicit `order:`.
 fn sort_prds(prds: &mut [Prd], readme_order: &[String]) {
     prds.sort_by(|a, b| {
         let key = |p: &Prd| {
@@ -141,12 +126,6 @@ fn sort_prds(prds: &mut [Prd], readme_order: &[String]) {
     });
 }
 
-/// Extract PRD filenames in the order they're linked inside the README's
-/// `## PRD Index` section (a markdown table linking to each `prd-*.md`).
-///
-/// Only scans between that heading and the next `## ` heading, so links
-/// elsewhere in the README (Risks, etc.) don't pollute the order. Returns
-/// an empty list if the README is missing or has no such section.
 fn read_prd_index_order(readme_path: &Path) -> Vec<String> {
     let Ok(content) = std::fs::read_to_string(readme_path) else {
         return Vec::new();
@@ -176,13 +155,6 @@ fn read_prd_index_order(readme_path: &Path) -> Vec<String> {
     order
 }
 
-/// Set a PRD's `status:` frontmatter field, rewriting only that line.
-///
-/// Restricted to the [`PrdFrontmatter`] status vocabulary (`proposed`,
-/// `accepted`, `completed`) so a stray typo can't corrupt the field the
-/// epics view badges on. The `status:` search is bounded to the frontmatter
-/// fence (before the second `---`) so a PRD whose body happens to contain a
-/// `status:` line (e.g. in a code block) is never mistaken for the field.
 pub fn set_prd_status(
     repo_path: &Path,
     epic_slug: &str,
@@ -238,17 +210,6 @@ pub fn set_prd_status(
     Ok(())
 }
 
-/// Backfill `order:` onto every PRD in `epic_slug` that's missing one,
-/// deriving each value from the current README/filename-fallback order so
-/// the persisted result matches what the UI already shows. Explicit,
-/// user-triggered migration — never runs as a side effect of a read (a
-/// `parse_epics` call, a test, a background scan) mutating files on disk
-/// unexpectedly.
-///
-/// New values start after the highest explicit `order:` already present in
-/// the epic (0 if none), so PRDs that already opted in keep their rank.
-/// Idempotent: a PRD that already has `order:` is left untouched, and once
-/// every PRD has one this is a no-op. Returns the number of PRDs updated.
 pub fn migrate_prd_order(repo_path: &Path, epic_slug: &str) -> Result<usize, AppError> {
     let epics_root = repo_path
         .join("docs")
@@ -277,9 +238,6 @@ pub fn migrate_prd_order(repo_path: &Path, epic_slug: &str) -> Result<usize, App
     Ok(updated)
 }
 
-/// Write an `order: N` line into a PRD's frontmatter — replaces an existing
-/// `order:` line in place, or inserts one just before the closing `---`
-/// fence when absent.
 fn write_prd_order(epic_dir: &Path, filename: &str, order: u32) -> Result<(), AppError> {
     let path = epic_dir.join(filename);
     let content = limits::read_bounded_to_string(&path, limits::SPEC_MAX_BYTES)?;
@@ -318,16 +276,6 @@ fn write_prd_order(epic_dir: &Path, filename: &str, order: u32) -> Result<(), Ap
     Ok(())
 }
 
-/// Explicitly reorder every PRD in `epic_slug`, writing `order: 10, 20,
-/// 30…` per `ordered_files`' position — overwrites any existing `order:`.
-/// The user-triggered drag-to-reorder counterpart of [`migrate_prd_order`].
-///
-/// `ordered_files` must be exactly the epic's current PRD filenames, in the
-/// desired order (a permutation) — a full reorder, not a partial patch, so
-/// a stale client can't silently drop a PRD out of the sequence. This check
-/// also doubles as path-traversal protection: every element must
-/// byte-match a filename already listed from disk, so an arbitrary string
-/// (e.g. containing `..`) simply fails validation before any write happens.
 pub fn set_prd_order(
     repo_path: &Path,
     epic_slug: &str,

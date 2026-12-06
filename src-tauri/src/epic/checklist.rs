@@ -4,26 +4,12 @@ use crate::error::AppError;
 use crate::{limits, paths, persist};
 use std::path::Path;
 
-/// Toggle a `- [ ]` / `- [x]` checklist item inside a PRD's `## Phases` body.
-///
-/// The manual-sync action from `prd-epics-view.md` (Phase 4, P2): lets the human
-/// mark a planned loop done (or un-mark it) without waiting for a History match.
-/// Matches by the item text (trimmed comparison) and toggles the first match.
-///
-/// Returns `Ok(true)` if toggled to checked, `Ok(false)` if toggled to unchecked.
 pub fn toggle_prd_loop(
     repo_path: &Path,
     epic_slug: &str,
     prd_filename: &str,
     loop_title: &str,
 ) -> Result<bool, AppError> {
-    // Containment: `epic_slug` and `prd_filename` are joined into a filesystem
-    // path, so route them through the shared boundary helper under the
-    // canonical `docs/epics/` root. This rejects `../` in either field (which
-    // would otherwise escape `docs/epics/` and read/write an arbitrary file)
-    // and symlink-redirected prefixes. `must_exist = false` lets the resolver
-    // canonicalize the parent without failing on the not-yet-checked target;
-    // the explicit `exists()` below then gives the friendly not-found error.
     let epics_root = repo_path
         .join("docs")
         .join("epics")
@@ -54,9 +40,6 @@ pub fn toggle_prd_loop(
         } else {
             continue;
         };
-        // Titles parsed off a checklist line drop a leading `` `id` `` token
-        // (`split_loop_id`), so callers address items by id-less title. Strip
-        // the token here too or every ID-bearing line stops matching.
         if split_loop_id(rest).1 == needle {
             found = Some((i, checked));
             break;
@@ -82,10 +65,6 @@ pub fn toggle_prd_loop(
     Ok(!currently_checked)
 }
 
-/// Mark a checklist item complete without ever reopening one that is already
-/// checked. Delivery automation uses this idempotent form after a PR URL has
-/// been recorded; the interactive UI keeps `toggle_prd_loop` for deliberate
-/// manual corrections.
 #[cfg(test)]
 pub(super) fn complete_prd_loop(
     repo_path: &Path,
@@ -93,9 +72,6 @@ pub(super) fn complete_prd_loop(
     prd_filename: &str,
     loop_title: &str,
 ) -> Result<(), AppError> {
-    // Callers address the PRD either by frontmatter slug (`find_loop_by_id`
-    // returns `prd.slug`, no `.md`) or by filename (the interactive UI passes
-    // `prd.file`). Accept both so delivery automation can resolve the file.
     let prd = parse_epics(repo_path)
         .into_iter()
         .find(|epic| epic.slug == epic_slug)
@@ -127,23 +103,6 @@ pub(super) fn complete_prd_loop(
     Ok(())
 }
 
-/// Assign a fresh stable ID to an id-less PRD checklist item, rewriting only
-/// that line in place. The write-side counterpart of [`super::find_loop_by_id`].
-///
-/// Locates the target line the same way [`toggle_prd_loop`] does — by its
-/// current display title, first match wins — then:
-/// - Rejects (`AppError::Conflict`) if that item already carries a stable ID.
-///   Assignment only; an existing ID is never overwritten (PRD Non-Goals).
-/// - Otherwise generates a collision-free `<epic_slug>/<title-slug>` ID via
-///   [`generate_loop_id`], scoped against every ID already parsed under this
-///   epic (matches the PRD's own Design section: same-epic scope, not
-///   repo-wide — ids are namespaced by epic already, so a repo-wide scan
-///   would just re-check IDs that already can't collide).
-/// - Rewrites only the checkbox line: inserts `` `id` `` immediately after
-///   the `- [ ]` / `- [x]` token and leaves the rest of that line — and every
-///   other line in the file — untouched byte-for-byte.
-///
-/// Returns the assigned ID.
 pub fn assign_loop_id(
     repo_path: &Path,
     epic_slug: &str,
@@ -167,9 +126,6 @@ pub fn assign_loop_id(
     let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
     let needle = loop_title.trim();
 
-    // Locate the target line: same checkbox-prefix detection as
-    // `parse_phase_loops`, keeping the exact matched prefix text (so
-    // "- [X] " casing round-trips) and the untouched remainder.
     let mut found: Option<(usize, &'static str, Option<String>)> = None;
     for (i, line) in content.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -203,7 +159,6 @@ pub fn assign_loop_id(
         )));
     }
 
-    // Collision scope: every ID already parsed under this loop's own epic.
     let existing_ids: Vec<String> = parse_epics(repo_path)
         .into_iter()
         .find(|e| e.slug == epic_slug)
