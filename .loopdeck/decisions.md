@@ -77,3 +77,7 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: A child completion ended an unattended parent turn before it returned a verification verdict.
 - **Consequences**: Route turn notifications by thread and turn ID. Retain child tool context for approval requests.
+
+## 2026-12-03 — Session heartbeat
+- **Status**: proposed
+- **Context**: AI session active on Selasar development.

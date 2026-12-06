@@ -569,6 +569,7 @@ pub(crate) fn build_run_plan(
                 assigned_agent_id: assignment.map(|a| a.agent_id.clone()),
                 assigned_agent_name: assignment.and_then(|a| a.agent_name.clone()),
                 handoff_topic: None,
+                output_type: Default::default(),
                 worktree_path: None,
                 worktree_branch: None,
                 session_id: None,
