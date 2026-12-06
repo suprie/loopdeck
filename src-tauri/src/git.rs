@@ -405,15 +405,27 @@ pub(crate) struct PhaseDraft {
     pub url: String,
     pub body: String,
     is_draft: bool,
+    #[serde(default)]
+    state: String,
     is_cross_repository: bool,
     head_ref_name: String,
-    head_ref_oid: String,
+    pub(crate) head_ref_oid: String,
 }
 
-fn matching_phase_draft(output: &[u8], branch: &str, commit: &str) -> Option<PhaseDraft> {
+fn matching_pull_request(
+    output: &[u8],
+    branch: &str,
+    commit: &str,
+    draft_only: bool,
+) -> Option<PhaseDraft> {
     let drafts: Vec<PhaseDraft> = serde_json::from_slice(output).ok()?;
     let mut matches = drafts.into_iter().filter(|draft| {
-        draft.is_draft
+        let state_matches = if draft_only {
+            draft.is_draft
+        } else {
+            matches!(draft.state.as_str(), "OPEN" | "MERGED")
+        };
+        state_matches
             && !draft.is_cross_repository
             && draft.head_ref_name == branch
             && draft.head_ref_oid == commit
@@ -427,6 +439,14 @@ fn matching_phase_draft(output: &[u8], branch: &str, commit: &str) -> Option<Pha
 /// Inspect an already-published draft. The caller bounds the lookup; dropping
 /// this future kills the CLI even if GitHub or credential lookup stalls.
 pub(crate) async fn lookup_phase_draft(worktree: &Path, branch: &str) -> Option<PhaseDraft> {
+    lookup_phase_pull_request(worktree, branch, true).await
+}
+
+pub(crate) async fn lookup_phase_pull_request(
+    worktree: &Path,
+    branch: &str,
+    draft_only: bool,
+) -> Option<PhaseDraft> {
     if current_branch(worktree).as_deref() != Some(branch) {
         return None;
     }
@@ -439,11 +459,11 @@ pub(crate) async fn lookup_phase_draft(worktree: &Path, branch: &str) -> Option<
             "--head",
             branch,
             "--state",
-            "open",
+            if draft_only { "open" } else { "all" },
             "--json",
-            "url,body,isDraft,isCrossRepository,headRefName,headRefOid",
+            "url,body,isDraft,isCrossRepository,headRefName,headRefOid,state",
             "--limit",
-            "2",
+            if draft_only { "2" } else { "20" },
         ])
         .env_remove("GH_REPO")
         .env("GH_PROMPT_DISABLED", "1")
@@ -455,7 +475,7 @@ pub(crate) async fn lookup_phase_draft(worktree: &Path, branch: &str) -> Option<
     if !output.status.success() {
         return None;
     }
-    matching_phase_draft(&output.stdout, branch, &commit)
+    matching_pull_request(&output.stdout, branch, &commit, draft_only)
 }
 
 /// Classify recorded commit evidence. A commit is reachable only when it
@@ -612,6 +632,122 @@ fn last_commit_date(repo_path: &Path) -> Option<String> {
     } else {
         Some(date)
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct WorktreeChange {
+    status: String,
+    path: String,
+    original_path: Option<String>,
+}
+
+pub(crate) fn worktree_changes(path: &Path) -> Result<Vec<WorktreeChange>, String> {
+    let mut command = git_command(path).ok_or("Git is unavailable")?;
+    let output = command
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Git could not read changes in the worktree.".into());
+    }
+    parse_worktree_changes(&output.stdout)
+}
+
+fn parse_worktree_changes(bytes: &[u8]) -> Result<Vec<WorktreeChange>, String> {
+    let mut entries = bytes
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty());
+    let mut changes = Vec::new();
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 || entry[2] != b' ' {
+            return Err("Git returned an invalid worktree status.".into());
+        }
+        let status = &entry[..2];
+        let original_path = if status.iter().any(|code| matches!(code, b'R' | b'C')) {
+            let original = entries
+                .next()
+                .ok_or("Git omitted the original file path.")?;
+            Some(String::from_utf8_lossy(original).into_owned())
+        } else {
+            None
+        };
+        changes.push(WorktreeChange {
+            status: String::from_utf8_lossy(status).into_owned(),
+            path: String::from_utf8_lossy(&entry[3..]).into_owned(),
+            original_path,
+        });
+    }
+    Ok(changes)
+}
+
+#[derive(Serialize)]
+pub(crate) struct WorktreeDiff {
+    staged: String,
+    unstaged: String,
+    truncated: bool,
+}
+
+pub(crate) fn worktree_diff(path: &Path) -> Result<WorktreeDiff, String> {
+    use std::io::{self, Read};
+    use std::process::Stdio;
+
+    const MAX_PATCH_BYTES: usize = 64 * 1024;
+    let read_patch = |extra: &[&str]| -> Result<(String, bool), String> {
+        let mut command = git_command(path).ok_or("Git is unavailable")?;
+        let mut child = command
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--ignore-submodules=all",
+            ])
+            .args(extra)
+            .arg("--")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or("Git's diff output is unavailable")?;
+        let read = (&mut stdout)
+            .take(MAX_PATCH_BYTES as u64 + 1)
+            .read_to_end(&mut bytes);
+        let truncated = bytes.len() > MAX_PATCH_BYTES;
+        if truncated || read.is_err() {
+            let _ = child.kill();
+        }
+        drop(stdout);
+        let status = child.wait().map_err(|error: io::Error| error.to_string())?;
+        read.map_err(|error| error.to_string())?;
+        if !truncated && !status.success() {
+            return Err("Git could not read the worktree diff.".into());
+        }
+        bytes.truncate(MAX_PATCH_BYTES);
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+    };
+    let (staged, staged_truncated) = read_patch(&["--cached"])?;
+    let (unstaged, unstaged_truncated) = read_patch(&[])?;
+    Ok(WorktreeDiff {
+        staged,
+        unstaged,
+        truncated: staged_truncated || unstaged_truncated,
+    })
 }
 
 /// Check if the working tree has uncommitted changes.
@@ -780,6 +916,10 @@ fn last_modified_time(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    fn matching_phase_draft(output: &[u8], branch: &str, commit: &str) -> Option<PhaseDraft> {
+        matching_pull_request(output, branch, commit, true)
+    }
+
     #[test]
     fn watchdog_lookup_requires_a_unique_draft_for_the_exact_branch_and_commit() {
         let draft = serde_json::json!({
@@ -787,6 +927,7 @@ mod tests {
             "body": "verification",
             "isDraft": true,
             "isCrossRepository": false,
+            "state": "OPEN",
             "headRefName": "run/phase",
             "headRefOid": "abc123",
         });
@@ -805,6 +946,21 @@ mod tests {
         let mut ready = draft.clone();
         ready["isDraft"] = false.into();
         assert!(matching_phase_draft(&encoded(vec![ready]), "run/phase", "abc123").is_none());
+
+        let mut merged = draft.clone();
+        merged["isDraft"] = false.into();
+        merged["state"] = "MERGED".into();
+        assert!(matching_pull_request(
+            &encoded(vec![merged.clone()]),
+            "run/phase",
+            "abc123",
+            false
+        )
+        .is_some());
+        merged["state"] = "CLOSED".into();
+        assert!(
+            matching_pull_request(&encoded(vec![merged]), "run/phase", "abc123", false).is_none()
+        );
 
         let mut fork = draft;
         fork["isCrossRepository"] = true.into();

@@ -691,6 +691,29 @@ export interface RunQueueStatus {
   active: boolean;
 }
 
+export interface RunWorktreeChange {
+  status: string;
+  path: string;
+  original_path: string | null;
+}
+
+export type RunWorktreeReview = { path: string; execution_ids: string[] } & (
+  | { state: "available"; branch: string | null; changes: RunWorktreeChange[] }
+  | { state: "missing" | "unavailable" }
+);
+
+export interface RunRecoveryReview {
+  worktrees: RunWorktreeReview[];
+  recovered: boolean;
+  reconciliation_error: string | null;
+}
+
+export interface RunWorktreeDiff {
+  staged: string;
+  unstaged: string;
+  truncated: boolean;
+}
+
 // ── Morning report (prd-wake-up Phase 2) ────────────────────────────────────
 
 /** Derived per-phase verdict label. Mirrors Rust `PhaseVerdict` (lowercase). */
@@ -701,6 +724,7 @@ export type PhaseVerdict =
   | "killed"
   | "failed"
   | "parked"
+  | "queued"
   | "running"
   /** Blocked on an unmet upstream handoff dependency. */
   | "waiting";

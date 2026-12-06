@@ -1,5 +1,5 @@
 schema_version: 1
-revision: 60
+revision: 68
 queue: []
 history:
 - id: selasar-revamp/visual-pass-in-light-dark-and-system-auto-against-every-existing
@@ -317,3 +317,63 @@ history:
   started_at: 2026-10-28T06:14:39.282152Z
   completed_at: 2026-10-28T06:19:19.345146Z
   attempt: 1
+- id: provider-contract/normalize-claude
+  title: Convert Claude output at its adapter boundary while preserving the current channel behavior.
+  origin:
+    epic: execution-foundations
+    prd: prd-provider-contract
+    phase: Phase 2 — Provider normalization
+  outcome: completed
+  started_at: 2026-10-28T09:43:30.158075Z
+  completed_at: 2026-10-28T10:03:21.241941Z
+  attempt: 1
+  delivery:
+    branch: run/provider-contract-normalize-claude-plus3-1aa529a93261
+    commit: eb7d318a3e775a54297f82f3f7d8521b6395aeef
+    pr_url: https://github.com/suprie/loopdeck/pull/110
+    pr_provider: github
+    rubric:
+      verdict: pass
+      checked_at: 2026-10-28T10:03:20.382189Z
+      criteria: []
+- id: role-foundations/tests
+  title: Add Rust tests for charter migration, injection routing, and assignment; pass prd-verifier against this PRD
+  origin:
+    epic: role-based-orchestration
+    prd: prd-role-foundations
+    phase: Phase 5 — Tests/verification
+  outcome: abandoned
+  started_at: 2026-10-28T10:21:14.362669Z
+  completed_at: 2026-10-28T10:23:32.539386Z
+  attempt: 1
+  reason: 'Resource limit exceeded: phase token budget exceeded: 1532200 > 1500000'
+- id: role-foundations/tests
+  title: Add Rust tests for charter migration, injection routing, and assignment; pass prd-verifier against this PRD
+  origin:
+    epic: role-based-orchestration
+    prd: prd-role-foundations
+    phase: Phase 5 — Tests/verification
+  outcome: abandoned
+  started_at: 2026-10-28T10:33:14.867930Z
+  completed_at: 2026-10-28T10:35:31.045100Z
+  attempt: 2
+  reason: 'Resource limit exceeded: phase token budget exceeded: 1526641 > 1500000'
+- id: role-foundations/tests
+  title: Add Rust tests for charter migration, injection routing, and assignment; pass prd-verifier against this PRD
+  origin:
+    epic: role-based-orchestration
+    prd: prd-role-foundations
+    phase: Phase 5 — Tests/verification
+  outcome: completed
+  started_at: 2026-10-28T10:48:59.994243Z
+  completed_at: 2026-10-28T10:58:47.174128Z
+  attempt: 3
+  delivery:
+    branch: run/role-foundations-tests-plus2-b3ddafbb5142
+    commit: 19ef578afb5569fcdbb45d1a473d13d97ac73eb4
+    pr_url: https://github.com/suprie/loopdeck/pull/111
+    pr_provider: github
+    rubric:
+      verdict: pass
+      checked_at: 2026-10-28T10:58:47.011411Z
+      criteria: []

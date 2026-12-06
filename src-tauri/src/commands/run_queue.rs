@@ -37,6 +37,7 @@ use crate::run_executor::{
     extract_batch_interview_answers, extract_draft_pr_url, extract_interview_answers,
     extract_verdict, ResolvedBudgets, RunHandle, RunVerdict,
 };
+use crate::run_recovery;
 use crate::runplan::non_code::{
     apply_phase_pipelines, checked_approved_artifact_path, checked_artifact_path,
     create_phase_artifact_dir, parse_review, phase_artifact_dir, publish_approved_artifact,
@@ -975,6 +976,187 @@ pub async fn get_run_status(
         }
     }
     Ok(RunQueueStatus { plan, active })
+}
+
+#[derive(Serialize)]
+pub struct RunRecoveryReview {
+    worktrees: Vec<run_recovery::WorktreeReview>,
+    recovered: bool,
+    reconciliation_error: Option<String>,
+}
+
+/// Inspect only the plan shown in the open project. Remote evidence is looked
+/// up outside the run lock, then applied only if that exact plan is still idle.
+#[tauri::command]
+pub async fn inspect_run_recovery(
+    path: String,
+    plan_id: String,
+    state: State<'_, AppState>,
+) -> Result<RunRecoveryReview, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let key = operational_store::project_root(&root);
+    let (plan, active) = {
+        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let plan = runplan::load(&root)?
+            .filter(|plan| plan.id == plan_id)
+            .ok_or_else(|| {
+                AppError::Conflict("The run has changed. Refresh to review it.".into())
+            })?;
+        (plan, handles.contains_key(&key))
+    };
+
+    let drafts = if active {
+        Vec::new()
+    } else {
+        run_recovery::find_verified_deliveries(&root, &plan).await
+    };
+    let mut recovered = false;
+    let mut reconciliation_error = None;
+    if !drafts.is_empty() {
+        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        if !handles.contains_key(&key) && runplan::load(&root)?.as_ref() == Some(&plan) {
+            for (index, draft) in drafts {
+                match adopt_verified_delivery(&root, &plan, index, draft) {
+                    Ok(did_recover) => recovered |= did_recover,
+                    Err(error) => reconciliation_error = Some(error.to_string()),
+                }
+            }
+            if recovered {
+                if let Some(latest) = runplan::load(&root)? {
+                    if let Err(error) = reconcile_inactive_execution(&root, &latest) {
+                        reconciliation_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(RunRecoveryReview {
+        worktrees: run_recovery::inspect_worktrees(&root, &plan),
+        recovered,
+        reconciliation_error,
+    })
+}
+
+fn adopt_verified_delivery(
+    root: &Path,
+    plan: &RunPlan,
+    index: usize,
+    draft: run_recovery::VerifiedDelivery,
+) -> Result<bool, AppError> {
+    let phase = &plan.phases[index];
+    let (Some(worktree), Some(branch)) = run_recovery::phase_checkout(plan, phase) else {
+        return Ok(false);
+    };
+    if git::linked_main_checkout(worktree).as_deref() != Some(root)
+        || git::current_branch(worktree).as_deref() != Some(branch)
+        || git::head_commit(worktree).as_deref() != Some(draft.commit.as_str())
+    {
+        return Ok(false);
+    }
+    let execution = execution::load(root)?.state;
+    let history = execution
+        .history
+        .iter()
+        .rev()
+        .find(|record| record.id == phase.execution_id);
+    let history_links = history.and_then(|record| record.delivery.as_ref());
+    let current = execution
+        .current
+        .as_ref()
+        .filter(|current| current.id == phase.execution_id);
+    let current_links = current.and_then(|current| current.delivery.as_ref());
+    if current.is_some_and(|current| current.started_at < plan.created)
+        || current_links.or(history_links).is_some_and(|links| {
+            links.branch.as_deref().is_some_and(|value| value != branch)
+                || links
+                    .pr_url
+                    .as_deref()
+                    .is_some_and(|value| value != draft.url)
+                || links
+                    .commit
+                    .as_deref()
+                    .is_some_and(|value| value != draft.commit)
+        })
+    {
+        return Ok(false);
+    }
+    let terminal = matches!(
+        phase.status,
+        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
+    );
+    let recorded_pr = phase
+        .park_payload
+        .as_deref()
+        .and_then(|payload| payload.strip_prefix("draft PR: "))
+        .and_then(|payload| payload.lines().next());
+    if terminal && recorded_pr.is_some_and(|url| url != draft.url) {
+        return Ok(false);
+    }
+    let retries = delivery_retry::load_all(root)?;
+    let matching_retry = retries.iter().any(|record| {
+        record.branch == branch && record.execution_ids.as_slice() == [phase.execution_id.as_str()]
+    });
+    let has_bookkeeping = terminal
+        && recorded_pr == Some(draft.url.as_str())
+        && current.is_none()
+        && history.is_none_or(|record| {
+            record.outcome == execution::Outcome::Completed
+                && history_links.is_some_and(|links| {
+                    links.branch.as_deref() == Some(branch)
+                        && links.commit.as_deref() == Some(draft.commit.as_str())
+                        && links.pr_url.as_deref() == Some(draft.url.as_str())
+                })
+        })
+        && epic::loop_checked(root, &phase.execution_id) != Some(false);
+    if has_bookkeeping {
+        if matching_retry {
+            delivery_retry::clear_branch(root, branch)?;
+        }
+        return Ok(matching_retry);
+    }
+    if !matches!(
+        phase.status,
+        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
+    ) {
+        emit_phase_artifact(
+            root,
+            worktree,
+            &phase.execution_id,
+            phase.handoff_topic.as_deref(),
+        )?;
+    }
+    let record = delivery_retry::DeliveryRetryRecord {
+        execution_ids: vec![phase.execution_id.clone()],
+        branch: branch.to_owned(),
+        worktree: worktree.to_path_buf(),
+        stage: delivery_retry::DeliveryStage::Pushed,
+        reason: String::new(),
+        rubric: Some(draft.rubric),
+        pr_title: String::new(),
+        recorded_at: Utc::now(),
+    };
+    delivery_retry::complete_bookkeeping(root, &record, &draft.url)?;
+    if handoff::load(root)?.is_none() {
+        record_handoff(root, branch, worktree, &draft.url);
+    }
+    if matching_retry {
+        delivery_retry::clear_branch(root, branch)?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_run_worktree_diff(
+    path: String,
+    plan_id: String,
+    worktree: PathBuf,
+    state: State<'_, AppState>,
+) -> Result<git::WorktreeDiff, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let plan = runplan::load(&root)?
+        .filter(|plan| plan.id == plan_id)
+        .ok_or_else(|| AppError::Conflict("The run has changed. Refresh to review it.".into()))?;
+    run_recovery::review_diff(&root, &plan, &worktree)
 }
 
 /// Morning report read model — joins the on-disk run plan with derived
@@ -3734,6 +3916,62 @@ mod unattended_tests {
         p.project = project.to_path_buf();
         p.phases = phases;
         p
+    }
+
+    #[test]
+    fn verified_existing_delivery_closes_run_once_and_preserves_worktree_edits() {
+        let dir = temp_git_repo("adopt-delivery").canonicalize().unwrap();
+        let execution_id = "sample/recovered";
+        let mut plan = plan_with_phases(&dir, vec![failed_phase(execution_id)]);
+        let (worktree, branch, _) = ensure_phase_worktree(&dir, &plan, 0).unwrap();
+        plan.phases[0].worktree_path = Some(worktree.clone());
+        plan.phases[0].worktree_branch = Some(branch.clone());
+        plan.phases[0].status = RunPhaseStatus::Queued;
+        plan.phases[0].resume_session_id = Some("codex:saved".into());
+        runplan::save(&dir, &plan).unwrap();
+        std::fs::write(worktree.join("local.txt"), "keep me").unwrap();
+
+        let make_evidence = |commit: String| {
+            let rubric = delivery::rubric_from_phase_draft(
+                "## Verify Verdict\n**Verdict:** PASS\n| 1 | Check | PASS | README.md |\n## Run metadata\n- `sample/recovered` — Recovered",
+                execution_id,
+                Utc::now(),
+            ).unwrap();
+            run_recovery::VerifiedDelivery {
+                url: "https://github.com/sample/project/pull/42".into(),
+                commit,
+                rubric,
+            }
+        };
+        assert!(
+            !adopt_verified_delivery(&dir, &plan, 0, make_evidence("stale-head".into())).unwrap()
+        );
+        let mut retry = delivery_retry::DeliveryRetryRecord {
+            execution_ids: vec![execution_id.into()],
+            branch,
+            worktree: worktree.clone(),
+            stage: delivery_retry::DeliveryStage::Pushed,
+            reason: "delivery stopped before bookkeeping".into(),
+            rubric: None,
+            pr_title: "Recovered".into(),
+            recorded_at: Utc::now(),
+        };
+        delivery_retry::save(&dir, &retry).unwrap();
+        retry.branch = "run/unrelated".into();
+        delivery_retry::save(&dir, &retry).unwrap();
+
+        let commit = git::head_commit(&worktree).unwrap();
+        assert!(adopt_verified_delivery(&dir, &plan, 0, make_evidence(commit.clone())).unwrap());
+        assert_eq!(delivery_retry::load_all(&dir).unwrap(), vec![retry]);
+        let updated = runplan::load(&dir).unwrap().unwrap();
+        assert_eq!(updated.phases[0].status, RunPhaseStatus::Delivered);
+        assert!(updated.phases[0].resume_session_id.is_none());
+        assert!(!adopt_verified_delivery(&dir, &updated, 0, make_evidence(commit)).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("local.txt")).unwrap(),
+            "keep me"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn completed_phase(id: &str) -> runplan::RunPhase {

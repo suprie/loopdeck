@@ -324,7 +324,7 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
 /// the executor's success path performs, in the same order, all idempotent:
 /// checklist items first (`complete_prd_loop` never reopens a checked item),
 /// then plan phases, then the terminal delivery links on the execution record.
-fn complete_bookkeeping(
+pub(crate) fn complete_bookkeeping(
     root: &Path,
     record: &DeliveryRetryRecord,
     url: &str,
@@ -338,18 +338,28 @@ fn complete_bookkeeping(
     if let Some(mut plan) = runplan::load(root)? {
         let mut changed = false;
         for phase in &mut plan.phases {
-            if record.execution_ids.contains(&phase.execution_id)
-                && !matches!(
-                    phase.status,
-                    RunPhaseStatus::Completed | RunPhaseStatus::Delivered
-                )
-            {
+            if !record.execution_ids.contains(&phase.execution_id) {
+                continue;
+            }
+            if !matches!(
+                phase.status,
+                RunPhaseStatus::Completed | RunPhaseStatus::Delivered
+            ) {
                 phase.status = if crate::epic::find_loop_by_id(root, &phase.execution_id).is_some()
                 {
                     RunPhaseStatus::Completed
                 } else {
                     RunPhaseStatus::Delivered
                 };
+                phase.resume_session_id = None;
+                phase.recovery_requested = false;
+                phase.park_payload = Some(format!("draft PR: {url}"));
+                changed = true;
+            } else if phase
+                .park_payload
+                .as_deref()
+                .is_none_or(|payload| !payload.starts_with("draft PR: "))
+            {
                 phase.park_payload = Some(format!("draft PR: {url}"));
                 changed = true;
             }

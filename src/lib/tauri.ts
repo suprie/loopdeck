@@ -32,6 +32,8 @@ import type {
   RunPlan,
   RunReport,
   RunQueueStatus,
+  RunRecoveryReview,
+  RunWorktreeDiff,
   StallPolicy,
   AgentResponse,
   ClaudeEvent,
@@ -342,6 +344,14 @@ export async function cancelRun(path: string): Promise<void> {
  */
 export async function getRunStatus(path: string): Promise<RunQueueStatus> {
   return invoke<RunQueueStatus>("get_run_status", { path });
+}
+
+export function inspectRunRecovery(path: string, planId: string): Promise<RunRecoveryReview> {
+  return invoke<RunRecoveryReview>("inspect_run_recovery", { path, planId });
+}
+
+export function getRunWorktreeDiff(path: string, planId: string, worktree: string): Promise<RunWorktreeDiff> {
+  return invoke<RunWorktreeDiff>("get_run_worktree_diff", { path, planId, worktree });
 }
 
 /**
