@@ -115,6 +115,13 @@ interface PendingInteractionState {
   reconcilePlans: (entries: PendingPlanEntry[]) => string[];
 }
 
+export function pendingInteractionLabel(state: PendingInteractionState, path: string) {
+  const needsApproval = state.permissions[path] || state.plans[path];
+  if (state.questions[path]) return needsApproval ? "Needs input" : "Needs answer";
+  if (needsApproval) return "Needs approval";
+  return null;
+}
+
 export const usePendingInteractions = create<PendingInteractionState>((set) => ({
   permissions: {},
   questions: {},

@@ -15,9 +15,10 @@ import {
   Layers,
   Bot,
   Network,
-  X,
   ChevronDown,
   Moon,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { relativeTime } from "../../lib/time";
@@ -35,7 +36,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { LoopsPanel } from "./LoopsPanel";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
-import { AgentPanel } from "./AgentPanel";
+import { AgentPanel, describeError } from "./AgentPanel";
 import { NightRunTab } from "./NightRunTab";
 import { DeliveryReportTab } from "./DeliveryReportTab";
 import { PlanTonightWizard } from "./PlanTonightWizard";
@@ -97,6 +98,8 @@ export function ProjectDrawer() {
   const navigate = useNavigate();
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
+  const expanded = useAppStore((s) => s.drawerExpanded);
+  const setExpanded = useAppStore((s) => s.setDrawerExpanded);
   const project = useAppStore(selectSelectedProject);
   const activeTab = useAppStore((s) => s.detailTab);
   const setActiveTab = useAppStore((s) => s.setDetailTab);
@@ -178,7 +181,10 @@ export function ProjectDrawer() {
     <Sheet open={drawerOpen && !!project} onOpenChange={(open) => !open && setDrawerOpen(false)}>
       <SheetContent
         side="right"
-        className="flex h-full w-[760px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]"
+        className={cn(
+          "flex h-full flex-col gap-0 overflow-hidden p-0",
+          expanded ? "w-full max-w-none border-l-0 sm:max-w-none" : "w-[760px] max-w-[92vw] sm:max-w-[min(760px,92vw)]",
+        )}
       >
         {project && (
           <>
@@ -201,6 +207,12 @@ export function ProjectDrawer() {
                     onStarted={() => setActiveTab("agent")}
                   />
                   <StatusBadge status={project.status} />
+                  <IconButton
+                    label={expanded ? "Restore drawer width" : "Expand to full width"}
+                    onClick={() => setExpanded(!expanded)}
+                  >
+                    {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                  </IconButton>
                 </div>
               </div>
             </SheetHeader>
@@ -208,7 +220,7 @@ export function ProjectDrawer() {
             {/* Stuck-question callout: tab-agnostic. Shown whenever a
                 Selasar-spawned agent has an AskUserQuestion parked for this
                 project, regardless of which tab is active. */}
-            <StuckQuestionCallout projectPath={project.path} />
+            <StuckQuestionCallout key={project.path} projectPath={project.path} />
             <StuckPermissionCallout projectPath={project.path} />
             <StuckPlanCallout projectPath={project.path} />
 
@@ -250,7 +262,7 @@ export function ProjectDrawer() {
                     active={runStatus?.active ?? false}
                   />
                 )}
-                <AgentPanel projectPath={project.path} />
+                <AgentPanel key={project.path} projectPath={project.path} />
               </div>
             ) : (
               <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
@@ -317,7 +329,6 @@ export function ProjectDrawer() {
   );
 }
 
-// ── Loops tab: nested Loops / Epics sub-tabs ─────────────────────────────────
 
 /**
  * Epics tab content (`EpicsPanel.tsx`, incl. `RunQueuePanel`) relocates here
@@ -357,7 +368,6 @@ function LoopsTabContent({
   );
 }
 
-// ── Decisions tab: nested Decisions / Graph sub-tabs ─────────────────────────
 
 /**
  * Graph tab content (`KnowledgeGraphPanel.tsx`) relocates here as a nested
@@ -410,32 +420,16 @@ function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
   const pending = usePendingInteractions((s) => s.questions[projectPath] ?? null);
   const clearQuestion = usePendingInteractions((s) => s.clearQuestion);
 
-  // Per-request_id UI mode. The full `AskUserQuestionCard` for a
-  // multi-question prompt is tall enough to bury the whole drawer (the
-  // "hard to read" complaint), so a question renders COLLAPSED first: a
-  // one-line strip with an Answer button and a dismiss control. Dismissed
-  // hides THIS request only — a new question (different request_id, e.g.
-  // the agent re-asking after the turn continues) resets to collapsed.
-  // Keying the mode by request_id means a re-ask never inherits the old
-  // decision.
-  const [ui, setUi] = useState<{
-    id: string;
-    mode: "collapsed" | "expanded" | "dismissed";
-  } | null>(null);
-  // `ui &&` guards the null case: with both nullish, `ui?.id === pending?.requestId`
-  // would be `undefined === undefined` (true) and dereference a null `ui`.
-  const mode = ui && ui.id === pending?.requestId ? ui.mode : "collapsed";
+  const [expandedRequestId, setExpandedRequestId] = useState<string | null>(null);
 
-  if (!pending || mode === "dismissed") return null;
+  if (!pending) return null;
 
   async function onSubmit(answers: AskUserQuestionAnswers) {
     try {
       await api.agentAnswerQuestion(pending.controlPath ?? projectPath, pending.requestId, answers);
     } catch (err) {
-      // The turn may have ended while the user deliberated; the backend
-      // returns a "no pending question" error in that case. Either way the
-      // entry is stale — clear it locally so the banner doesn't linger.
-      console.warn("agentAnswerQuestion failed", err);
+      toast.error(describeError(err));
+      return;
     }
     const current = usePendingInteractions.getState().questions[projectPath];
     if (current?.requestId === pending.requestId && current.controlPath === pending.controlPath) {
@@ -443,7 +437,7 @@ function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
     }
   }
 
-  if (mode === "collapsed") {
+  if (expandedRequestId !== pending.requestId) {
     const first = pending.questions[0]?.question ?? "";
     return (
       <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/5 px-6 py-2">
@@ -455,17 +449,11 @@ function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
         </span>
         <button
           type="button"
-          onClick={() => setUi({ id: pending.requestId, mode: "expanded" })}
+          onClick={() => setExpandedRequestId(pending.requestId)}
           className="h-7 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-400"
         >
           Answer
         </button>
-        <IconButton
-          label="Hide this question until a new one arrives"
-          onClick={() => setUi({ id: pending.requestId, mode: "dismissed" })}
-        >
-          <X className="size-3.5" />
-        </IconButton>
       </div>
     );
   }
@@ -478,7 +466,7 @@ function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
         </span>
         <IconButton
           label="Collapse to a one-line banner"
-          onClick={() => setUi({ id: pending.requestId, mode: "collapsed" })}
+          onClick={() => setExpandedRequestId(null)}
         >
           <ChevronDown className="size-3.5" />
         </IconButton>
@@ -508,19 +496,13 @@ function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
  */
 function StuckPermissionCallout({ projectPath }: { projectPath: string }) {
   const pending = usePendingInteractions((s) => s.permissions[projectPath] ?? null);
-  const clearPermission = usePendingInteractions((s) => s.clearPermission);
   if (!pending) return null;
 
   async function onDecide(decision: ApprovalDecision) {
-    // On success, DON'T clear here — wait for the resolved permission_request
-    // event to arrive (the same flow the Agent tab uses, so the ⏳ marker
-    // becomes ✓/✗ consistently). On IPC error (the turn already ended, no
-    // pending approval), the entry is stale — clear it so the banner goes away.
     try {
       await api.agentAnswerPermission(pending.controlPath ?? projectPath, pending.requestId, decision);
     } catch (err) {
-      console.warn("agentAnswerPermission failed", err);
-      clearPermission(projectPath);
+      toast.error(describeError(err));
     }
   }
 
@@ -532,7 +514,7 @@ function StuckPermissionCallout({ projectPath }: { projectPath: string }) {
       const rule = buildAllowRule(pending.toolName, pending.input);
       await api.agentAddAllowRule(projectPath, rule);
     } catch (err) {
-      console.warn("always-allow failed", err);
+      toast.error(describeError(err));
     }
   }
 
@@ -550,15 +532,13 @@ function StuckPermissionCallout({ projectPath }: { projectPath: string }) {
 
 function StuckPlanCallout({ projectPath }: { projectPath: string }) {
   const pending = usePendingInteractions((s) => s.plans[projectPath] ?? null);
-  const clearPlan = usePendingInteractions((s) => s.clearPlan);
   if (!pending) return null;
 
   async function onDecide(decision: PlanApprovalDecision) {
     try {
       await api.agentAnswerPlan(pending.controlPath ?? projectPath, pending.requestId, decision);
     } catch (err) {
-      console.warn("agentAnswerPlan failed", err);
-      clearPlan(projectPath);
+      toast.error(describeError(err));
     }
   }
 

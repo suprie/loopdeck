@@ -37,7 +37,7 @@ interface AgentPanelProps {
  * - string → as-is
  * - anything else → `String(err)` fallback
  */
-function describeError(err: unknown): string {
+export function describeError(err: unknown): string {
   if (err == null) return "Unknown error";
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
@@ -259,7 +259,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
   const isActiveView = selectedId === "active";
 
 
-  /** Load a specific conversation's turns by id into state. */
   const loadConversation = useCallback(
     async (id: string) => {
       try {
@@ -305,7 +304,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     async function load() {
       setLoading(true);
-      // Default to the active conversation on fresh mount of this project.
       setSelectedId("active");
       // Reconcile `busy` with any pending interaction in the navigation-stable
       // store: if a prior mount left the agent parked on an approval/question,
@@ -400,24 +398,7 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
         }
       }
 
-      // Recompute parking state after the reconciliation above may have
-      // populated the store. Used below to decide whether to also poll for
-      // a non-parked in-flight turn.
-      const hasPendingParkingAfter =
-        !!usePendingInteractions.getState().permissions[projectPath] ||
-        !!usePendingInteractions.getState().questions[projectPath] ||
-        !!usePendingInteractions.getState().plans[projectPath];
-
-      // Reconcile a turn that's in flight but NOT parked on the user. This
-      // happens when the previous mount unmounted mid-streaming: the Tauri
-      // Channel it subscribed to is gone, so streaming events from the
-      // still-running backend can no longer reach the UI. We ask the backend
-      // whether a turn is in flight; if so, show an honest "Agent is working…"
-      // state and poll the transcript until the persisted turn lands or the
-      // backend reports idle. We snapshot the turn count to detect landing
-      // (the assistant turn only appears in `active.jsonl` once the backend
-      // finishes writing it).
-      if (cancelled || hasPendingParkingAfter) return;
+      if (cancelled) return;
       let busy = false;
       try {
         busy = await api.agentIsBusy(projectPath);
@@ -770,11 +751,9 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
         void reload();
       }
     } catch (err) {
-      // Infra-level error: timeout, no agent config, spawn failure, etc.
-      // Streaming-state cleanup is unconditional so a stale error / bubble
-      // doesn't resurface on next visit; React-state writes inside reload()
-      // guard themselves against unmounted components.
-      setError(describeError(err));
+      if ((err as Partial<AppError> | null)?.kind !== "turnStopped") {
+        setError(describeError(err));
+      }
       setStreamingBlocks(null);
       setStreamingResult(null);
       useStreamingState.getState().patch(projectPath, { tasks: {}, pendingUserText: null });
@@ -883,12 +862,11 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
       await api.agentAnswerQuestion(pendingQuestion.controlPath ?? projectPath, requestId, answers);
     } catch (err) {
       if (mountedRef.current) setError(describeError(err));
-    } finally {
-      const current = usePendingInteractions.getState().questions[projectPath];
-      if (mountedRef.current && current?.requestId === requestId &&
-          current.controlPath === pendingQuestion.controlPath) {
-        clearPendingQuestion(projectPath);
-      }
+      return;
+    }
+    const current = usePendingInteractions.getState().questions[projectPath];
+    if (current?.requestId === requestId && current.controlPath === pendingQuestion.controlPath) {
+      clearPendingQuestion(projectPath);
     }
   }
 
@@ -904,13 +882,9 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     const requestId = pendingPermission.requestId;
     try {
       await api.agentAnswerPermission(pendingPermission.controlPath ?? projectPath, requestId, decision);
-      // Don't clear `pendingPermission` here — wait for the resolved
-      // permission_request event to arrive so the ⏳ marker becomes ✓/✗ in
-      // the same flow as auto-decided tools. If the IPC errored, clear + banner.
     } catch (err) {
       if (mountedRef.current) {
         setError(describeError(err));
-        clearPendingPermission(projectPath);
       }
     }
   }
@@ -931,7 +905,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
     } catch (err) {
       if (mountedRef.current) {
         setError(describeError(err));
-        clearPendingPlan(projectPath);
       }
     }
   }
@@ -1074,7 +1047,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
           Managed worktree
         </span>
       </div>
-      {/* ── Toolbar ── */}
       <div className="flex items-center gap-2 pb-3 mb-3 border-b border-border shrink-0">
         <PermissionModeBadge mode={autonomous ? "autonomous" : "confirm"} />
         <button
@@ -1110,7 +1082,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
           New conversation
         </button>
 
-        {/* ── History dropdown ── */}
         <div className="relative ml-auto">
           <button
             onClick={() => setHistoryOpen((v) => !v)}
@@ -1188,7 +1159,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
 
       <MultiAgentRuns projectPath={projectPath} />
 
-      {/* ── Chat (transcript + streaming bubble + composer) ── */}
       <Chat
         projectPath={projectPath}
         turns={turns}

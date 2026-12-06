@@ -2088,3 +2088,10 @@ Full history (28 completed loops, 2026-06-22 onward): [`loops-archive.md`](./loo
 - **Summary**: Show collaboration call starts/results in live and persisted Worker activity through both event paths. Keep call completion separate from child status. Added event and display regression tests.
 - **Validation**: All 36 frontend tests, TypeScript, formatting, and diff checks passed. Rust regression test is queued behind an existing Cargo build lock.
 - **Follow-up**: Live smoke with delegated Codex work; child transcript subscription and reconciliation of authored loop status with provider lifecycle remain separate work.
+
+### 2026-10-30 — Adjust stopped-run budgets
+- **Status**: completed
+- **Completed**: 2026-10-30
+- Added an existing-run budget editor for token and time limits; save limits before continuing unfinished phases. Active runs reject budget updates.
+- Validation: TypeScript type-check passed; backend budget tests recorded in session results.
+- Follow-up: smoke-test a real resource-limit stop, budget increase, and continuation in the desktop app.

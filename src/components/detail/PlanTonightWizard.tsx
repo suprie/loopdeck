@@ -36,7 +36,6 @@ import type {
   StallPolicy,
 } from "../../types";
 
-/** Step indicator for the wizard header. */
 const STEPS = ["Phases", "Interviews", "Consent"] as const;
 
 /** Radix Select can't carry an empty string as an item value, so the default
@@ -131,7 +130,6 @@ export function PlanTonightWizard({
   const [phaseTokenCap, setPhaseTokenCap] = useState("500000");
   const [phaseMinutes, setPhaseMinutes] = useState("90");
   const [runHours, setRunHours] = useState("8");
-  /** Concurrent phase turns (`prd-parallel-scheduling` Phase 2). */
   const [maxConcurrency, setMaxConcurrency] = useState("4");
   const [creating, setCreating] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -389,7 +387,6 @@ export function PlanTonightWizard({
           <DialogDescription className="text-xs">
             Queue an overnight run: pick phases, answer pre-flight interviews, consent, start.
           </DialogDescription>
-          {/* Step indicator */}
           <ol className="mt-2 flex items-center gap-2 text-[11px]">
             {STEPS.map((label, i) => {
               const n = i + 1;
@@ -541,7 +538,6 @@ export function PlanTonightWizard({
   );
 }
 
-// ── Step 1: phase picker + stall policy + budgets ────────────────────────────
 
 function StepPhases({
   entries,
@@ -921,7 +917,6 @@ function StepInterviews({
   );
 }
 
-// ── Step 3: consent summary + required checkbox ──────────────────────────────
 
 function StepConsent({
   plan,
@@ -958,7 +953,6 @@ function StepConsent({
                   {PHASE_KIND_LABEL[phase.phase_kind]}
                 </span>
               )}
-              {/* Per-role attribution (prd-role-foundations Phase 4). */}
               {phase.assigned_agent && (
                 <span
                   className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground"

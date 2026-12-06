@@ -688,7 +688,6 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    /// Build a spec index from `(id, epic, prd, title)` tuples — no filesystem.
     fn spec_of(rows: &[(&str, &str, &str, &str)]) -> Vec<SpecEntry> {
         rows.iter()
             .map(|(id, epic, prd, title)| SpecEntry {
@@ -998,8 +997,6 @@ mod tests {
     fn apply_is_idempotent() {
         let dir = temp_repo("idempotent", LEGACY_MD);
         let first = apply(&dir, now()).expect("first apply");
-        // Second apply: already structured → returns the current state, no error,
-        // no second execution.yaml/legacy write beyond what the first did.
         let second = apply(&dir, now()).expect("second apply is a no-op");
         assert_eq!(first, second);
         std::fs::remove_dir_all(&dir).unwrap();

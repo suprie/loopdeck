@@ -318,7 +318,6 @@ pub fn load_for_injection(repo_path: &Path, topic: &str) -> Result<Artifact, App
     Ok(artifact)
 }
 
-/// One upstream artifact injected into a consumer phase's prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InjectedArtifact {
     pub topic: String,
@@ -469,7 +468,6 @@ pub fn citation_result(artifact: &Artifact, response: &str) -> CitationResult {
     citation_coverage(artifact, response).result()
 }
 
-/// Append handoff attribution records to the project ledger.
 pub fn record_handoffs(repo_path: &Path, entries: &[HandoffLedgerEntry]) -> Result<(), AppError> {
     if entries.is_empty() {
         return Ok(());

@@ -45,7 +45,6 @@ pub struct Loop {
 /// discarding the checked state entirely (a checked box never showed as checked).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NextStep {
-    /// The step text (without the `- [ ]` / `- [x]` prefix).
     pub text: String,
     /// Whether the box is checked (`- [x]`).
     pub checked: bool,
@@ -197,7 +196,6 @@ fn checklist_prefix_len(line: &str) -> Option<(usize, bool)> {
     }
 }
 
-/// Parse decisions.md content into Decision records.
 fn parse_decisions_content(content: &str) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::new();
 
@@ -249,7 +247,6 @@ fn parse_decision_block(block: &str) -> Option<Decision> {
             continue;
         }
 
-        // Parse `- **Key**: Value` lines
         if let Some((key, value)) = parse_kv_line(trimmed) {
             past_bullets = true;
             match key.to_lowercase().as_str() {
@@ -304,7 +301,6 @@ fn parse_decision_block(block: &str) -> Option<Decision> {
     })
 }
 
-/// Parse loops.md content into a LoopStatus.
 fn parse_loops_content(content: &str) -> LoopStatus {
     let mut current: Option<Loop> = None;
     let mut next_steps: Vec<NextStep> = Vec::new();
@@ -331,9 +327,7 @@ fn parse_loops_content(content: &str) -> LoopStatus {
     }
 }
 
-/// Parse a `## Current` or loop block into a Loop struct.
 fn parse_loop_section(section: &str) -> Option<Loop> {
-    // Check for "_No active loop._" sentinel
     if section.contains("_No active loop._") {
         return None;
     }
@@ -381,7 +375,6 @@ fn parse_loop_section(section: &str) -> Option<Loop> {
     })
 }
 
-/// Parse `- [ ]` and `- [x]` checklist items, preserving the checked state.
 fn parse_checklist(section: &str) -> Vec<NextStep> {
     section
         .lines()
@@ -405,7 +398,6 @@ fn parse_checklist(section: &str) -> Vec<NextStep> {
         .collect()
 }
 
-/// Parse `## History` section — each `### ` entry is a historical loop.
 fn parse_history_section(section: &str) -> Vec<Loop> {
     let mut history: Vec<Loop> = Vec::new();
 
@@ -466,8 +458,6 @@ fn parse_loop_from_heading_and_body(entry: &str) -> Option<Loop> {
 
 /// Split a heading like "2026-06-22 — Title Here" into (date, title).
 pub(crate) fn split_heading(heading: &str) -> Option<(String, String)> {
-    // Try em-dash first, then en-dash, then hyphen with spaces.
-    // Track which separator was found to correctly compute the slice.
     let separators: &[&str] = &[" — ", " - "];
 
     for sep in separators {
@@ -486,7 +476,6 @@ pub(crate) fn split_heading(heading: &str) -> Option<(String, String)> {
     None
 }
 
-/// Parse a `- **Key**: Value` line. Returns (key, value) if matched.
 pub(crate) fn parse_kv_line(line: &str) -> Option<(&str, &str)> {
     let stripped = line.strip_prefix("- **")?;
     let colon_pos = stripped.find("**:")?;
@@ -791,7 +780,6 @@ _No active loop._
 
         ensure_memory_files(&dir).unwrap();
 
-        // Should not create .loopdeck if it doesn't exist
         assert!(!dir.join(".loopdeck").exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -898,8 +886,6 @@ _No active loop._
         assert!(decisions.is_empty());
     }
 
-    // ── Edge case: ## at very start of file (no # header) ────────
-
     #[test]
     fn test_decision_at_start_of_file() {
         // No `# Decisions` header — first `## ` starts at byte 0
@@ -919,7 +905,6 @@ _No active loop._
     #[test]
     fn test_ensure_memory_files_partial() {
         let (dir, _name) = create_temp_repo();
-        // Create decisions.md manually but NOT loops.md
         std::fs::write(dir.join(".loopdeck").join("decisions.md"), "# Custom\n").unwrap();
 
         ensure_memory_files(&dir).unwrap();

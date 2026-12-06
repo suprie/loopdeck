@@ -76,7 +76,6 @@ export interface UseFileMentionResult {
   /** Keyboard handler to call from the textarea's onKeyDown. Returns true if
    *  the event was consumed (caller should NOT run its own handler). */
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
-  /** Set the highlighted index (used by hover). */
   setSelectedIndex: (i: number) => void;
 }
 

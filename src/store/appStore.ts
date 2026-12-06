@@ -33,6 +33,7 @@ interface AppState {
   /** Active tab in ProjectDetail (lifted from local state so the dashboard's
    *  Start button can land the user on the Agent tab). */
   detailTab: DetailTab;
+  drawerExpanded: boolean;
 
   // ── Transient UI state (never persisted) ──
   isScanning: boolean;
@@ -62,6 +63,7 @@ interface AppState {
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   setDetailTab: (tab: DetailTab) => void;
+  setDrawerExpanded: (expanded: boolean) => void;
   setPendingAgentStart: (path: string | null) => void;
   setDrawerOpen: (open: boolean) => void;
   /** Mark this plan's morning report as opened (badge-clear signal). */
@@ -102,6 +104,7 @@ export const useAppStore = create<AppState>()(
       isLoading: false,
       error: null,
       detailTab: "overview",
+      drawerExpanded: false,
       pendingAgentStart: null,
       drawerOpen: false,
       morningReportSeen: {},
@@ -114,6 +117,7 @@ export const useAppStore = create<AppState>()(
       setLoading: (loading) => set({ isLoading: loading }),
       setError: (error) => set({ error }),
       setDetailTab: (tab) => set({ detailTab: tab }),
+      setDrawerExpanded: (drawerExpanded) => set({ drawerExpanded }),
       setPendingAgentStart: (path) => set({ pendingAgentStart: path }),
       setDrawerOpen: (open) => set({ drawerOpen: open }),
       markMorningReportSeen: (path, planId) =>
@@ -156,6 +160,7 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => ({
         selectedProjectPath: state.selectedProjectPath,
         detailTab: state.detailTab,
+        drawerExpanded: state.drawerExpanded,
       }),
       // Schema migration: v0 persisted the full `selectedProject` object; v1
       // persists only its `path`. Extract the path on first load so a one-time

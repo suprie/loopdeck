@@ -46,7 +46,6 @@ pub enum DeliveryStatus {
     Failed,
 }
 
-/// Validate and return a run transition.
 pub fn transition_run(from: RunStatus, to: RunStatus) -> Result<RunStatus, AppError> {
     let allowed = match from {
         RunStatus::Queued => matches!(
@@ -101,7 +100,6 @@ pub fn transition_run(from: RunStatus, to: RunStatus) -> Result<RunStatus, AppEr
     }
 }
 
-/// Validate a phase transition using the existing persisted phase enum.
 pub fn transition_phase(
     from: RunPhaseStatus,
     to: RunPhaseStatus,

@@ -154,7 +154,6 @@ export function DecisionsView() {
         }
       />
 
-      {/* ── Filters ── */}
       {hasData && !loading && (
         <div className="shrink-0 px-6 py-2.5 border-b border-border/50 bg-surface/30 flex items-center gap-3 flex-wrap">
           {/* Search */}
@@ -169,7 +168,6 @@ export function DecisionsView() {
             />
           </div>
 
-          {/* Status filter */}
           <div className="flex items-center gap-1">
             <Filter className="size-3 text-muted-foreground" />
             {(["all", "accepted", "proposed", "superseded"] as const).map((s) => (
@@ -187,7 +185,6 @@ export function DecisionsView() {
             ))}
           </div>
 
-          {/* Project filter */}
           <select
             value={projectFilter}
             onChange={(e) => setProjectFilter(e.target.value)}
@@ -203,7 +200,6 @@ export function DecisionsView() {
         </div>
       )}
 
-      {/* ── Body ── */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Loading */}
         {loading && (

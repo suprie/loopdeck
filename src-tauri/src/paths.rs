@@ -149,7 +149,6 @@ pub(crate) fn canonicalize_prefix(path: &Path) -> Result<PathBuf, AppError> {
                 return Ok(result);
             }
             Err(_) => {
-                // Strip the last component and try again.
                 let parent = current.parent();
                 let filename = current.file_name();
                 match (parent, filename) {
@@ -326,7 +325,6 @@ mod tests {
 
         let resolved = resolve_within(&dir, "docs/new.md", false).unwrap();
         assert_eq!(resolved, dir.join("docs").join("new.md"));
-        // And a write actually lands there.
         std::fs::write(&resolved, "x").unwrap();
         assert!(dir.join("docs").join("new.md").exists());
 

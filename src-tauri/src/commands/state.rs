@@ -341,7 +341,6 @@ pub(crate) async fn with_session(
     let session = HarnessSession::spawn(path, &agent_config, resume_id.as_deref(), policy)?;
     let arc = Arc::new(tokio::sync::Mutex::new(session));
     map_guard.insert(path.to_path_buf(), Arc::clone(&arc));
-    // ── map_guard (std Mutex) dropped here as this scope ends. ──
     Ok(arc)
 }
 

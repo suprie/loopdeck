@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect } from "react";
 import { Bot, Circle, ChevronRight, Clock, Hash, Plus } from "lucide-react";
 import { useAppStore } from "../../store/appStore";
+import { useShallow } from "zustand/react/shallow";
+import { pendingInteractionLabel, usePendingInteractions } from "../../store/pendingInteractions";
 import { useProjects } from "../../hooks/useProjects";
 import { AgentPanel } from "../detail/AgentPanel";
 import { PageHeader } from "../layout/AppShell";
@@ -8,21 +10,6 @@ import { PermissionModeBadge } from "../shared/PermissionModeBadge";
 import { relativeTime } from "../../lib/time";
 import { cn } from "../../lib/utils";
 
-/**
- * Top-level Agent page.
- *
- * Replaces the legacy terminal runner with the same chat surface used inside
- * ProjectDetail's Agent tab (`AgentPanel`). Layout: a left project-picker
- * (sorted so projects with live agent activity float to the top) and the chat
- * surface on the right. Selecting a project mounts `AgentPanel` against it,
- * which owns the streaming orchestration, conversation history, and the
- * AskUserQuestion / manual-approval cards.
- *
- * The picker shows live/idle state from `ProjectEntry.run_state` (derived
- * server-side from the in-flight session + any pending approval/question) so
- * the user can see at a glance which projects have a turn running or are
- * parked waiting on them.
- */
 /**
  * Module-level last selection. Survives unmount/remount when the user navigates
  * away from /agent and back, so they don't lose their picked project. Falls
@@ -32,6 +19,9 @@ let lastSelectedPath: string | null = null;
 
 export function AgentRunner() {
   const projects = useAppStore((s) => s.projects);
+  const inputLabels = usePendingInteractions(useShallow((state) =>
+    Object.fromEntries(projects.map(({ path }) => [path, pendingInteractionLabel(state, path)])),
+  ));
   const [selectedPath, setSelectedPath] = useState<string | null>(
     lastSelectedPath && projects.some((p) => p.path === lastSelectedPath)
       ? lastSelectedPath
@@ -45,17 +35,15 @@ export function AgentRunner() {
 
   const { scanFolder } = useProjects();
 
-  /** Sort: working → waiting → idle/done, then by name. Keeps actionable
-   *  projects at the top so the user lands on something alive. */
   const ordered = useMemo(() => {
-    const rank: Record<string, number> = { working: 0, waiting: 1, idle: 2, done: 2 };
+    const rank = (project: (typeof projects)[number]) => {
+      if (inputLabels[project.path]) return 0;
+      return project.run_state === "working" ? 1 : 2;
+    };
     return [...projects].sort((a, b) => {
-      const ra = rank[a.run_state] ?? 2;
-      const rb = rank[b.run_state] ?? 2;
-      if (ra !== rb) return ra - rb;
-      return a.name.localeCompare(b.name);
+      return rank(a) - rank(b) || a.name.localeCompare(b.name);
     });
-  }, [projects]);
+  }, [projects, inputLabels]);
 
   const selected = ordered.find((p) => p.path === selectedPath) ?? ordered[0] ?? null;
 
@@ -101,7 +89,6 @@ export function AgentRunner() {
         <EmptyProjects onScan={handleScan} />
       ) : (
         <div className="flex min-h-0 flex-1">
-          {/* ── Project picker ── */}
           <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface/60">
             <div className="flex h-10 items-center gap-2 border-b border-border px-4">
               <Bot className="size-3.5 text-muted-foreground" />
@@ -111,7 +98,7 @@ export function AgentRunner() {
             <div className="flex-1 overflow-y-auto">
               {ordered.map((p) => {
                 const isActive = p.path === selected?.path;
-                const isLive = p.run_state === "working" || p.run_state === "waiting";
+                const inputLabel = inputLabels[p.path];
                 return (
                   <button
                     key={p.path}
@@ -127,16 +114,15 @@ export function AgentRunner() {
                       <Circle
                         className={cn(
                           "size-2 shrink-0",
-                          p.run_state === "working" && "fill-blue-500 text-blue-500",
-                          p.run_state === "waiting" && "fill-amber-500 text-amber-500",
-                          (p.run_state === "idle" || p.run_state === "done") &&
-                            "fill-muted-foreground/30 text-muted-foreground/30",
+                          inputLabel ? "fill-warning text-warning" : p.run_state === "working"
+                            ? "fill-primary text-primary"
+                            : "fill-muted-foreground/30 text-muted-foreground/30",
                         )}
                       />
                       <span className="flex-1 truncate text-xs font-medium">{p.name}</span>
-                      {isLive && (
-                        <span className="text-[9px] font-semibold uppercase tracking-wider text-primary">
-                          {p.run_state}
+                      {(inputLabel || p.run_state === "working") && (
+                        <span className={cn("shrink-0 text-[11px] font-medium", inputLabel ? "text-foreground" : "text-primary")}>
+                          {inputLabel ?? "Working"}
                         </span>
                       )}
                       <ChevronRight className="size-3 opacity-30" />
@@ -167,7 +153,6 @@ export function AgentRunner() {
             </div>
           </aside>
 
-          {/* ── Chat surface ── */}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
             {selected ? (
               <AgentPanel key={selected.path} projectPath={selected.path} />

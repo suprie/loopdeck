@@ -99,7 +99,6 @@ export function SpecEditor({
         </TabsList>
       </div>
 
-      {/* Write */}
       <TabsContent value="write" className="flex-1 m-0">
         <textarea
           className="w-full h-full resize-none bg-transparent px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground outline-none"

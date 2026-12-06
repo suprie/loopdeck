@@ -29,7 +29,6 @@ fn default_schema_version() -> u32 {
     CURRENT_SCHEMA_VERSION
 }
 
-/// Default attempt number for a loop's first run (attempts start at 1).
 fn default_attempt() -> u32 {
     1
 }
@@ -546,9 +545,7 @@ fn backup_path(primary: &Path) -> PathBuf {
 /// Where a loaded [`ExecutionState`] came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum LoadSource {
-    /// No `execution.yaml` yet — a fresh default state (nothing on disk).
     Default,
-    /// Read from the primary `execution.yaml`.
     Primary,
     /// The primary was malformed; the last-known-good `.bak` was loaded
     /// instead. The primary is preserved untouched for manual recovery.
@@ -776,7 +773,6 @@ pub fn save_to_path(
         }
     }
 
-    // 4. Atomic write (temp + fsync + same-dir rename).
     let contents = serde_yaml::to_string(new_state)?;
     persist::atomic_write(path, &contents)?;
     Ok(())

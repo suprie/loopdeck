@@ -1,0 +1,564 @@
+use super::{
+    park_until, turn_deadline_expired_error, ClaudeSession, ParkOutcome, ParkSlots,
+    PendingPermission, PendingPlan, PendingQuestion, PermissionSlot, PlanSlot, QuestionAnswers,
+    QuestionSlot, ASK_USER_QUESTION_TOOL, EXIT_PLAN_MODE_TOOL,
+};
+use crate::agents::{
+    parse_ask_user_questions, parse_exit_plan, ClaudeEvent, ControlRequestBody,
+    ControlResponsePayload,
+};
+use crate::error::AppError;
+use crate::permission::Decision;
+use crate::provider_event::DecisionState;
+use std::collections::HashMap;
+use tauri::ipc::Channel;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::oneshot;
+
+impl ClaudeSession {
+    pub(super) async fn answer_control_request(
+        &mut self,
+        request_id: &str,
+        request: &ControlRequestBody,
+        channel: Option<&Channel<ClaudeEvent>>,
+        slots: &ParkSlots<'_>,
+        turn_deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), AppError> {
+        if request.tool_name == EXIT_PLAN_MODE_TOOL {
+            return self
+                .answer_plan_approval(request_id, request, channel, slots.plan, turn_deadline)
+                .await;
+        }
+
+        if request.tool_name == ASK_USER_QUESTION_TOOL {
+            return self
+                .answer_ask_user_question(
+                    request_id,
+                    request,
+                    channel,
+                    slots.question,
+                    turn_deadline,
+                )
+                .await;
+        }
+
+        let input_str = request.input.to_string();
+        let policy_decision = self.policy.decide(&request.tool_name, &request.input);
+
+        let role_auto_allow = policy_decision == Decision::Allow
+            && self.policy.role_allows(&request.tool_name, &request.input);
+        if policy_decision == Decision::Allow
+            && !self.policy.is_autonomous()
+            && !role_auto_allow
+            && crate::permission::requires_manual_approval(&request.tool_name)
+        {
+            return self
+                .answer_manual_permission(
+                    request_id,
+                    request,
+                    &input_str,
+                    channel,
+                    slots.permission,
+                    turn_deadline,
+                )
+                .await;
+        }
+
+        let decision = policy_decision;
+        let autonomous_auto_allow =
+            (self.policy.is_autonomous() || role_auto_allow) && decision == Decision::Allow;
+        tracing::info!(
+            tool = %request.tool_name,
+            input = %input_str,
+            behavior = decision.behavior(),
+            reason = decision.reason(),
+            autonomous = autonomous_auto_allow,
+            "permission decision",
+        );
+
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+        let payload = match &decision {
+            Decision::Allow => ControlResponsePayload::allow(request_id, request.input.clone()),
+            Decision::Deny(reason) => ControlResponsePayload::deny(request_id, reason),
+        };
+        let mut line = payload.to_json().to_string();
+        line.push('\n');
+        tracing::debug!(target: "loopdeck::claude_wire", "→ control_response: {}", line.trim());
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response write failed: {}", e)))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response flush failed: {}", e)))?;
+
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::PermissionRequest {
+                request_id: request_id.to_string(),
+                tool_name: request.tool_name.clone(),
+                input: input_str,
+                decision: if autonomous_auto_allow {
+                    String::from("auto-allow")
+                } else {
+                    decision.behavior().to_string()
+                },
+                reason: decision.reason().to_string(),
+            });
+        }
+
+        if let Some(sink) = self.run_events.as_mut() {
+            let state = match &decision {
+                Decision::Allow => DecisionState::Allowed,
+                Decision::Deny(_) => DecisionState::Denied,
+            };
+            let event = sink.normalizer().approval_resolved(
+                request_id,
+                &request.tool_name,
+                &request.input,
+                state,
+                decision.reason(),
+                autonomous_auto_allow,
+            );
+            sink.send(event);
+        }
+
+        Ok(())
+    }
+
+    async fn answer_plan_approval(
+        &mut self,
+        request_id: &str,
+        request: &ControlRequestBody,
+        channel: Option<&Channel<ClaudeEvent>>,
+        plan_slot: &PlanSlot,
+        turn_deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), AppError> {
+        let plan = parse_exit_plan(&request.input).unwrap_or_default();
+
+        if self.policy.is_autonomous() {
+            self.plan_mode_active = None;
+            tracing::info!(
+                request_id = %request_id,
+                "ExitPlanMode auto-allowed (autonomous mode)",
+            );
+            self.write_allow(request_id, request.input.clone()).await?;
+            self.plan_mode_active = Some(false);
+            if let Some(channel) = channel {
+                let _ = channel.send(ClaudeEvent::PlanApproval {
+                    request_id: request_id.to_string(),
+                    plan: plan.clone(),
+                    decision: String::from("auto-allow"),
+                    reason: String::new(),
+                });
+            }
+            if let Some(sink) = self.run_events.as_mut() {
+                let event = sink.normalizer().plan_resolved(
+                    request_id,
+                    &plan,
+                    DecisionState::Allowed,
+                    "",
+                    true,
+                );
+                sink.send(event);
+            }
+            return Ok(());
+        }
+
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::PlanApproval {
+                request_id: request_id.to_string(),
+                plan: plan.clone(),
+                decision: String::from("pending"),
+                reason: String::new(),
+            });
+        }
+
+        let (tx, rx) = oneshot::channel::<Decision>();
+        {
+            let mut guard = plan_slot.lock().map_err(|_| AppError::LockError)?;
+            *guard = Some(PendingPlan {
+                request_id: request_id.to_string(),
+                plan: plan.clone(),
+                sender: Some(tx),
+            });
+        }
+
+        tracing::info!(
+            request_id = %request_id,
+            "ExitPlanMode received — parking for user approval",
+        );
+
+        if channel.is_none() {
+            let _ = plan_slot.lock().ok().and_then(|mut g| g.take());
+            tracing::warn!("ExitPlanMode on non-streaming path — no way to surface; denying");
+            return self
+                .write_deny(request_id, "plan approval is not supported on this path")
+                .await;
+        }
+
+        let decision = match park_until(turn_deadline, rx).await {
+            ParkOutcome::Answered(d) => d,
+            ParkOutcome::Cancelled => {
+                return Err(AppError::Agent(
+                    "plan approval cancelled — answer channel closed".into(),
+                ));
+            }
+            ParkOutcome::Expired => {
+                let _ = self.write_interrupt_control_request().await;
+                return Err(turn_deadline_expired_error(
+                    &format!("plan approval — {plan}"),
+                    None,
+                ));
+            }
+        };
+
+        tracing::info!(
+            request_id = %request_id,
+            behavior = decision.behavior(),
+            reason = decision.reason(),
+            "plan approval decided",
+        );
+
+        match &decision {
+            Decision::Allow => {
+                self.plan_mode_active = None;
+                self.write_allow(request_id, request.input.clone()).await?;
+                self.plan_mode_active = Some(false);
+            }
+            Decision::Deny(reason) => {
+                self.write_deny(request_id, reason).await?;
+            }
+        }
+
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::PlanApproval {
+                request_id: request_id.to_string(),
+                plan: plan.clone(),
+                decision: decision.behavior().to_string(),
+                reason: decision.reason().to_string(),
+            });
+        }
+
+        if let Some(sink) = self.run_events.as_mut() {
+            let state = match &decision {
+                Decision::Allow => DecisionState::Allowed,
+                Decision::Deny(_) => DecisionState::Denied,
+            };
+            let event =
+                sink.normalizer()
+                    .plan_resolved(request_id, &plan, state, decision.reason(), false);
+            sink.send(event);
+        }
+
+        Ok(())
+    }
+
+    async fn answer_ask_user_question(
+        &mut self,
+        request_id: &str,
+        request: &ControlRequestBody,
+        channel: Option<&Channel<ClaudeEvent>>,
+        question_slot: &QuestionSlot,
+        turn_deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), AppError> {
+        let questions = parse_ask_user_questions(&request.input);
+        if questions.is_empty() {
+            tracing::warn!(
+                request_id = %request_id,
+                "AskUserQuestion arrived with no parseable questions — denying"
+            );
+            return self
+                .write_deny(
+                    request_id,
+                    "AskUserQuestion request had no parseable questions",
+                )
+                .await;
+        }
+
+        let (tx, rx) = oneshot::channel::<QuestionAnswers>();
+        {
+            let mut guard = question_slot.lock().map_err(|_| AppError::LockError)?;
+            *guard = Some(PendingQuestion {
+                request_id: request_id.to_string(),
+                questions: questions.clone(),
+                sender: Some(tx),
+            });
+        }
+
+        tracing::info!(
+            request_id = %request_id,
+            questions = questions.len(),
+            "AskUserQuestion received — parking for user answer"
+        );
+
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::AskUserQuestion {
+                request_id: request_id.to_string(),
+                tool_name: request.tool_name.clone(),
+                questions: questions.clone(),
+            });
+        } else {
+            let _ = question_slot.lock().ok().and_then(|mut g| g.take());
+            tracing::warn!("AskUserQuestion on non-streaming path — no way to surface; denying");
+            return self
+                .write_deny(request_id, "AskUserQuestion is not supported on this path")
+                .await;
+        }
+
+        let answers = match park_until(turn_deadline, rx).await {
+            ParkOutcome::Answered(answers) => answers,
+            ParkOutcome::Cancelled => {
+                return Err(AppError::Agent(
+                    "AskUserQuestion cancelled — answer channel closed".into(),
+                ));
+            }
+            ParkOutcome::Expired => {
+                let _ = self.write_interrupt_control_request().await;
+                let detail = format!(
+                    "AskUserQuestion — {}",
+                    questions
+                        .iter()
+                        .map(|q| q.question.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+                let questions_json = serde_json::to_string(&questions).ok();
+                return Err(turn_deadline_expired_error(&detail, questions_json));
+            }
+        };
+
+        tracing::info!(
+            request_id = %request_id,
+            answered = answers.len(),
+            "AskUserQuestion answered — writing control_response"
+        );
+
+        let mut updated_input = request.input.clone();
+        let answers_json: HashMap<String, serde_json::Value> = questions
+            .iter()
+            .filter_map(|q| {
+                answers.get(&q.question).map(|a| {
+                    let value = if q.multi_select {
+                        serde_json::Value::Array(
+                            a.as_multi()
+                                .into_iter()
+                                .map(serde_json::Value::String)
+                                .collect(),
+                        )
+                    } else {
+                        serde_json::Value::String(a.as_single())
+                    };
+                    (q.question.clone(), value)
+                })
+            })
+            .collect();
+        if let Some(obj) = updated_input.as_object_mut() {
+            obj.insert(
+                "answers".to_string(),
+                serde_json::to_value(&answers_json).unwrap_or(serde_json::Value::Null),
+            );
+        }
+
+        let write = self
+            .write_allow_with_updated_input(request_id, updated_input)
+            .await;
+        if write.is_ok() {
+            if let Some(sink) = self.run_events.as_mut() {
+                let event = sink.normalizer().question_answered(request_id, &questions);
+                sink.send(event);
+            }
+        }
+        write
+    }
+
+    async fn answer_manual_permission(
+        &mut self,
+        request_id: &str,
+        request: &ControlRequestBody,
+        input_str: &str,
+        channel: Option<&Channel<ClaudeEvent>>,
+        permission_slot: &PermissionSlot,
+        turn_deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), AppError> {
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::PermissionRequest {
+                request_id: request_id.to_string(),
+                tool_name: request.tool_name.clone(),
+                input: input_str.to_string(),
+                decision: String::from("pending"),
+                reason: String::new(),
+            });
+        }
+
+        let (tx, rx) = oneshot::channel::<Decision>();
+        {
+            let mut guard = permission_slot.lock().map_err(|_| AppError::LockError)?;
+            *guard = Some(PendingPermission {
+                request_id: request_id.to_string(),
+                tool_name: request.tool_name.clone(),
+                input: input_str.to_string(),
+                sender: Some(tx),
+            });
+        }
+
+        tracing::info!(
+            request_id = %request_id,
+            tool = %request.tool_name,
+            input = %input_str,
+            "manual approval required — parking for user decision",
+        );
+
+        if channel.is_none() {
+            let _ = permission_slot.lock().ok().and_then(|mut g| g.take());
+            tracing::warn!(
+                "manual-approval tool {tool} on non-streaming path — no way to surface; denying",
+                tool = request.tool_name,
+            );
+            let reason = "this tool requires approval, but no UI is available on this path";
+            self.write_deny(request_id, reason).await?;
+            return Ok(());
+        }
+
+        let decision = match park_until(turn_deadline, rx).await {
+            ParkOutcome::Answered(d) => d,
+            ParkOutcome::Cancelled => {
+                return Err(AppError::Agent(
+                    "manual approval cancelled — answer channel closed".into(),
+                ));
+            }
+            ParkOutcome::Expired => {
+                let _ = self.write_interrupt_control_request().await;
+                let detail = format!("{} — {input_str}", request.tool_name);
+                return Err(turn_deadline_expired_error(&detail, None));
+            }
+        };
+
+        tracing::info!(
+            request_id = %request_id,
+            tool = %request.tool_name,
+            behavior = decision.behavior(),
+            reason = decision.reason(),
+            "manual approval decided",
+        );
+
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+        let payload = match &decision {
+            Decision::Allow => ControlResponsePayload::allow(request_id, request.input.clone()),
+            Decision::Deny(reason) => ControlResponsePayload::deny(request_id, reason),
+        };
+        let mut line = payload.to_json().to_string();
+        line.push('\n');
+        tracing::debug!(target: "loopdeck::claude_wire", "→ control_response: {}", line.trim());
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response write failed: {}", e)))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response flush failed: {}", e)))?;
+
+        if let Some(channel) = channel {
+            let _ = channel.send(ClaudeEvent::PermissionRequest {
+                request_id: request_id.to_string(),
+                tool_name: request.tool_name.clone(),
+                input: input_str.to_string(),
+                decision: decision.behavior().to_string(),
+                reason: decision.reason().to_string(),
+            });
+        }
+
+        if let Some(sink) = self.run_events.as_mut() {
+            let state = match &decision {
+                Decision::Allow => DecisionState::Allowed,
+                Decision::Deny(_) => DecisionState::Denied,
+            };
+            let event = sink.normalizer().approval_resolved(
+                request_id,
+                &request.tool_name,
+                &request.input,
+                state,
+                decision.reason(),
+                false,
+            );
+            sink.send(event);
+        }
+
+        Ok(())
+    }
+
+    async fn write_allow_with_updated_input(
+        &mut self,
+        request_id: &str,
+        updated_input: serde_json::Value,
+    ) -> Result<(), AppError> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+        let payload = ControlResponsePayload::allow_with_updated_input(request_id, updated_input);
+        let mut line = payload.to_json().to_string();
+        line.push('\n');
+        tracing::debug!(target: "loopdeck::claude_wire", "→ control_response: {}", line.trim());
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response write failed: {}", e)))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response flush failed: {}", e)))?;
+        Ok(())
+    }
+
+    async fn write_deny(&mut self, request_id: &str, reason: &str) -> Result<(), AppError> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+        let payload = ControlResponsePayload::deny(request_id, reason);
+        let mut line = payload.to_json().to_string();
+        line.push('\n');
+        tracing::debug!(target: "loopdeck::claude_wire", "→ control_response: {}", line.trim());
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response write failed: {}", e)))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response flush failed: {}", e)))?;
+        Ok(())
+    }
+
+    async fn write_allow(
+        &mut self,
+        request_id: &str,
+        updated_input: serde_json::Value,
+    ) -> Result<(), AppError> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+        let payload = ControlResponsePayload::allow(request_id, updated_input);
+        let mut line = payload.to_json().to_string();
+        line.push('\n');
+        tracing::debug!(target: "loopdeck::claude_wire", "→ control_response: {}", line.trim());
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response write failed: {}", e)))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| AppError::Agent(format!("control_response flush failed: {}", e)))?;
+        Ok(())
+    }
+}

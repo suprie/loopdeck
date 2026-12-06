@@ -73,7 +73,6 @@ pub fn delete_auth_token() -> Result<(), AppError> {
     delete_at(&token_path()?)
 }
 
-/// Load the token scoped to a named roster entry.
 pub fn load_agent_auth_token(id: &str) -> Result<Option<String>, AppError> {
     load_from(&agent_token_path(id)?)
 }

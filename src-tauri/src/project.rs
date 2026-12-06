@@ -17,7 +17,6 @@ pub struct ProjectMeta {
 }
 
 impl ProjectMeta {
-    /// Create a new ProjectMeta with defaults.
     pub fn new(name: &str, description: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -45,7 +44,6 @@ pub fn bootstrap_project(
     let loopdeck_dir = repo_path.join(".loopdeck");
     let project_file = loopdeck_dir.join("project.yaml");
     let meta: ProjectMeta;
-    // Check if already bootstrapped
     if !project_file.exists() {
         // Generate description
         create_files_and_directories(repo_path)?;
@@ -53,7 +51,6 @@ pub fn bootstrap_project(
         setup_skills(repo_path, markers)?;
         meta = ProjectMeta::new(repo_name, &description);
 
-        // Write project.yaml
         let contents = serde_yaml::to_string(&meta)?;
         std::fs::write(&project_file, contents)?;
         tracing::info!("Bootstrapped project at {:?}", repo_path.display());
@@ -80,12 +77,10 @@ fn setup_skills(repo_path: &Path, markers: &[String]) -> Result<(), AppError> {
     eprintln!("Copying skills");
     skills::copy_skills(repo_path, markers)?;
 
-    // Set up hooks (Stop + PreToolUse) in .claude/settings.json
     skills::setup_hooks(repo_path)?;
     Ok(())
 }
 
-/// Load an existing `.loopdeck/project.yaml`.
 pub fn load_project(repo_path: &Path) -> Result<ProjectMeta, AppError> {
     let project_file = repo_path.join(".loopdeck").join("project.yaml");
 
@@ -101,7 +96,6 @@ pub fn load_project(repo_path: &Path) -> Result<ProjectMeta, AppError> {
     Ok(meta)
 }
 
-/// Update the description in an existing `.loopdeck/project.yaml`.
 pub fn update_description(
     repo_path: &Path,
     new_description: &str,
@@ -135,7 +129,6 @@ pub fn regenerate_description(
 ) -> Result<String, AppError> {
     let description = generate_description(repo_path, repo_name, markers, has_readme)?;
 
-    // Update the project.yaml if it exists
     let project_file = repo_path.join(".loopdeck").join("project.yaml");
     if project_file.exists() {
         update_description(repo_path, &description)?;
@@ -201,7 +194,6 @@ pub fn generate_description(
 /// Strips leading `# ` headings, blank lines, and returns
 /// the first non-heading paragraph of content.
 fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError> {
-    // Try README variants in order of preference
     let readme_candidates = &["README.md", "README", "README.txt", "README.rst"];
     let mut readme_path: Option<PathBuf> = None;
 
@@ -241,12 +233,10 @@ fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError
             continue;
         }
 
-        // Skip HTML comments
         if trimmed.starts_with("<!--") {
             continue;
         }
 
-        // Skip headings
         if trimmed.starts_with('#') {
             // If we already collected paragraph, stop at next heading
             if !paragraph_lines.is_empty() {
@@ -255,7 +245,6 @@ fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError
             continue;
         }
 
-        // Skip horizontal rules
         if trimmed == "---" || trimmed == "***" || trimmed == "___" {
             continue;
         }
@@ -340,7 +329,6 @@ mod tests {
         assert_eq!(meta.status, "active");
         assert!(meta.description.contains("Rust"));
 
-        // Verify file exists and is valid
         let project_file = dir.join(".loopdeck").join("project.yaml");
         assert!(project_file.exists());
         let loaded: ProjectMeta =
@@ -432,7 +420,6 @@ mod tests {
 
         let markers = vec!["package.json".to_string()];
         let description = generate_description(&dir, &name, &markers, true).unwrap();
-        // Should skip the badge line and pick the actual text
         assert!(description.contains("actual first paragraph"));
 
         fs::remove_dir_all(&dir).unwrap();
@@ -479,12 +466,10 @@ mod tests {
     fn test_bootstrap_copies_skills_and_hooks() {
         let (dir, name) = create_temp_repo();
         let markers = vec!["Cargo.toml".to_string(), "package.json".to_string()];
-        // Create src-tauri/ so Tauri detection passes
         fs::create_dir_all(dir.join("src-tauri")).unwrap();
 
         bootstrap_project(&dir, &name, &markers, false).unwrap();
 
-        // Verify skills were copied for both supported harnesses.
         for skills_dir in [
             dir.join(".claude").join("skills"),
             dir.join(".agents").join("skills"),
@@ -508,7 +493,6 @@ mod tests {
                 .exists());
         }
 
-        // Verify hooks were set up (Claude Code format: matcher groups -> hooks array)
         let settings_path = dir.join(".claude").join("settings.json");
         assert!(settings_path.exists());
         let raw = fs::read_to_string(&settings_path).unwrap();
@@ -556,7 +540,6 @@ mod tests {
             "python3 .loopdeck/hooks/loopdeck-decisions-cap.py"
         );
 
-        // Verify hook scripts were copied to .loopdeck/hooks/
         let hooks_dir = dir.join(".loopdeck").join("hooks");
         assert!(hooks_dir.join("loopdeck-stop-hook.py").exists());
         assert!(hooks_dir.join("loopdeck-memory-write.sh").exists());

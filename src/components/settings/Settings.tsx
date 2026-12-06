@@ -54,7 +54,6 @@ export function Settings() {
   const [hasToken, setHasToken] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  // Load current config on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {

@@ -311,6 +311,11 @@ function TurnBubble({
         {/* Meta row for assistant turns: error flag / duration / usage. */}
         {!isUser && (
           <div className="flex items-center gap-2 mb-1 flex-wrap">
+            {turn.interrupt_kind === "stopped" && (
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Stopped
+              </span>
+            )}
             {isError && (
               <span
                 className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider ${
@@ -333,7 +338,7 @@ function TurnBubble({
                   <>
                     <Clock size={10} /> timed out
                   </>
-                ) : turn.interrupt_kind === "process_exited" ? (
+                ) : turn.interrupt_kind === "interrupted" || turn.interrupt_kind === "process_exited" ? (
                   <>
                     <AlertTriangle size={10} /> interrupted
                   </>
@@ -994,7 +999,6 @@ export function Chat({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
-      {/* ── Error banner ── */}
       {error && (
         <div className="flex items-start gap-2 mb-3 p-3 rounded-lg bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)] border border-[color-mix(in_oklab,var(--destructive)_28%,transparent)] text-destructive text-xs leading-relaxed shrink-0">
           <AlertTriangle className="size-4 shrink-0 mt-0.5" />
@@ -1010,7 +1014,6 @@ export function Chat({
         </div>
       )}
 
-      {/* ── Transcript area ── */}
       <div
         ref={scrollRef}
         onScroll={(e) => {
@@ -1203,7 +1206,6 @@ export function Chat({
         </div>
       )}
 
-      {/* ── Composer ── */}
       {/* Disabled while a question or approval is pending (the agent is parked
           waiting on the answer/verdict, not free-form input), or in read-only
           mode (viewing an archived conversation). */}

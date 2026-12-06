@@ -1,8 +1,9 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { LayoutGrid, Moon, Pin, PinOff, Settings, Sun } from "lucide-react";
+import { CircleAlert, LayoutGrid, Moon, Pin, PinOff, Settings, Sun } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/appStore";
+import { pendingInteractionLabel, usePendingInteractions } from "@/store/pendingInteractions";
 import { useProjects } from "@/hooks/useProjects";
 import { useNightRunStatuses } from "@/hooks/useNightRunStatuses";
 import { doorInitials, selectRailDoors } from "@/lib/rail";
@@ -52,10 +53,11 @@ function Door({
    *  still unopened (`morningReportSeen` latch in appStore: clears once the
    *  report drawer has rendered it once, re-arms for a new plan id). */
   morningReport: boolean;
-  onSelect: () => void;
+  onSelect: (needsInput: boolean) => void;
 }) {
   const { setPinned } = useProjects();
   const [menuOpen, setMenuOpen] = useState(false);
+  const inputLabel = usePendingInteractions((s) => pendingInteractionLabel(s, project.path));
   const tone = RUN_STATE_TONE[project.run_state];
 
   return (
@@ -70,8 +72,9 @@ function Door({
         </DropdownMenuTrigger>
         <button
           type="button"
-          title={project.name}
-          onClick={onSelect}
+          title={inputLabel ? `${project.name} · ${inputLabel}` : project.name}
+          aria-label={inputLabel ? `${project.name}, ${inputLabel}` : project.name}
+          onClick={() => onSelect(inputLabel !== null)}
           onContextMenu={(e) => {
             e.preventDefault();
             setMenuOpen(true);
@@ -87,6 +90,11 @@ function Door({
           {doorInitials(project.name)}
           {project.pinned && (
             <Pin className="absolute -bottom-1 -left-1 size-3 rotate-45 fill-current text-muted-foreground/70" />
+          )}
+          {inputLabel && (
+            <span className="absolute -left-1 -top-1 grid size-4 place-items-center rounded-full border border-surface bg-warning text-black" aria-hidden="true">
+              <CircleAlert className="size-3" />
+            </span>
           )}
           {nightRun && (
             <span
@@ -161,7 +169,7 @@ export function Rail() {
               (nightRunStatuses[project.path]?.reportReady ?? false) &&
               morningReportSeen[project.path] !== nightRunStatuses[project.path]?.reportPlanId
             }
-            onSelect={() => openDrawer(project.path)}
+            onSelect={(needsInput) => openDrawer(project.path, needsInput ? "agent" : undefined)}
           />
         ))}
         {overflow && (

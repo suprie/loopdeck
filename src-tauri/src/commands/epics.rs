@@ -150,7 +150,6 @@ pub async fn assign_loop_id(
     epic::assign_loop_id(&root, &epic_slug, &prd_filename, &loop_title)
 }
 
-/// Set a PRD's `status:` frontmatter field (`proposed` / `accepted` / `completed`).
 #[tauri::command]
 pub async fn set_prd_status(
     path: String,

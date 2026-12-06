@@ -721,7 +721,6 @@ export async function listAgentConfigs(): Promise<NamedAgentConfig[]> {
   return agentRosterClient.list();
 }
 
-/** Create one reusable global agent profile. */
 export async function createAgentConfig(
   config: NamedAgentConfigInput,
 ): Promise<NamedAgentConfig> {

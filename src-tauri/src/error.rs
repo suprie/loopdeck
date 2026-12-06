@@ -56,6 +56,12 @@ pub enum AppError {
     #[error("Agent error: {0}")]
     Agent(String),
 
+    #[error("You stopped this run.")]
+    TurnStopped,
+
+    #[error("The agent run was interrupted.")]
+    TurnInterrupted,
+
     /// A turn ended because it was parked on an unanswered `AskUserQuestion` /
     /// manual-approval / plan-approval card past `TURN_DEADLINE`, not because
     /// of a transport/child failure. Distinct from `Agent` so callers driving
@@ -107,6 +113,8 @@ impl Serialize for AppError {
                 AppError::Conflict(_) => "conflict",
                 AppError::InvalidTransition { .. } => "invalidTransition",
                 AppError::Agent(_) => "agent",
+                AppError::TurnStopped => "turnStopped",
+                AppError::TurnInterrupted => "turnInterrupted",
                 AppError::TurnParked { .. } => "turnParked",
                 AppError::BlockingTask(_) => "blockingTask",
                 AppError::Limit(_) => "limit",

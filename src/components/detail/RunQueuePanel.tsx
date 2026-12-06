@@ -38,7 +38,6 @@ interface RunQueuePanelProps {
   projectPath: string;
   /** Execution IDs currently checked in the phase picker, in selection order. */
   selectedIds: string[];
-  /** Stable execution ID -> loop title, for human-readable phase rows. */
   idToTitle: Record<string, string>;
   /** Called after a run plan is successfully queued, so the caller can clear
    * its picker selection. */
@@ -93,7 +92,6 @@ export function RunQueuePanel({
     }
   }, [projectPath]);
 
-  // Load the morning report when the run is finished (not active, plan exists).
   const loadReport = useCallback(async () => {
     if (!plan || runActive) return;
     try {
@@ -641,7 +639,6 @@ function MorningReport({
         </span>
       </div>
 
-      {/* Per-phase verdict table */}
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead>

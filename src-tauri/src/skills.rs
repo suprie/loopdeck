@@ -56,8 +56,6 @@ const NAME_MEMORY: &str = "loopdeck-memory";
 const NAME_OPEN_PR: &str = "loopdeck-open-pr";
 const NAME_PRD_VERIFIER: &str = "loopdeck-prd-verifier";
 
-// ── Lookup from skill name to embedded content ──
-
 fn skill_content(name: &str) -> Option<&'static str> {
     match name {
         NAME_ORCHESTRATOR => Some(SKILL_ORCHESTRATOR),
@@ -80,12 +78,10 @@ fn skill_content(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Check whether a marker string matches an Xcode project file pattern.
 fn is_xcode_marker(marker: &str) -> bool {
     marker.ends_with(".xcodeproj") || marker.ends_with(".xcworkspace")
 }
 
-/// Check whether a marker represents a backend/API stack.
 fn is_backend_marker(marker: &str) -> bool {
     matches!(
         marker,
@@ -154,7 +150,6 @@ pub fn determine_skills(repo_path: &Path, markers: &[String]) -> Vec<String> {
         skills.insert(NAME_API_EXPERT);
     }
 
-    // Return sorted Vec
     let mut result: Vec<String> = skills.into_iter().map(String::from).collect();
     result.sort();
     result
@@ -233,7 +228,6 @@ fn version_gt(a: &str, b: &str) -> bool {
     parse_version(a) > parse_version(b)
 }
 
-/// Return the project skill directory discovered by the selected harness.
 pub(crate) fn skills_dir_for_harness(repo_path: &Path, harness: AgentHarness) -> PathBuf {
     match harness {
         AgentHarness::Claude => repo_path.join(".claude").join("skills"),
@@ -388,7 +382,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
             hooks["Stop"] = serde_json::json!([]);
         }
 
-        // Find or create the default (no-matcher) Stop group
         let group_idx = find_or_create_matcher_group(&mut hooks["Stop"], "");
 
         let stop_commands = [
@@ -594,7 +587,6 @@ fn find_or_create_matcher_group(event_array: &mut serde_json::Value, matcher: &s
         }
     }
 
-    // Not found — create a new group
     let mut group = serde_json::json!({
         "hooks": []
     });
@@ -605,7 +597,6 @@ fn find_or_create_matcher_group(event_array: &mut serde_json::Value, matcher: &s
     arr.len() - 1
 }
 
-/// Check whether a command hook already exists inside a matcher group's `hooks` array.
 fn hook_command_exists_in_group(group: &serde_json::Value, command: &str) -> bool {
     group
         .get("hooks")
@@ -693,7 +684,6 @@ mod tests {
     #[test]
     fn test_tauri_detection_with_src_tauri_dir() {
         let dir = temp_dir();
-        // Create src-tauri/ directory so Tauri detection passes
         fs::create_dir_all(dir.join("src-tauri")).unwrap();
         let markers = vec!["Cargo.toml".to_string(), "package.json".to_string()];
         let skills = determine_skills(&dir, &markers);
@@ -759,13 +749,11 @@ mod tests {
         for harness in [AgentHarness::Claude, AgentHarness::Codex] {
             let skills_dir = skills_dir_for_harness(&dir, harness);
 
-            // Verify orchestrator SKILL.md exists.
             let orch_path = skills_dir.join("loopdeck-orchestrator/SKILL.md");
             assert!(orch_path.exists());
             let content = fs::read_to_string(&orch_path).unwrap();
             assert!(content.contains("name: loopdeck:orchestrator"));
 
-            // Verify the stack-specific skill and manifest also exist.
             assert!(skills_dir.join("loopdeck-rust-expert/SKILL.md").exists());
             assert!(skills_dir.join(".loopdeck-manifest.json").exists());
         }
@@ -844,7 +832,6 @@ mod tests {
         assert_ne!(after, "STALE-CONTENT");
         assert!(after.contains("name: loopdeck:orchestrator"));
 
-        // Manifest now records the new version.
         assert_eq!(read_manifest(&skills_dir).version, "0.2.0");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -943,7 +930,6 @@ mod tests {
         let raw = fs::read_to_string(&settings_path).unwrap();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-        // Check Stop hooks — one matcher group, two command hooks inside
         let stop_groups = root["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop_groups.len(), 1);
         let stop_hooks = stop_groups[0]["hooks"].as_array().unwrap();
@@ -960,7 +946,6 @@ mod tests {
             assert_eq!(h["type"].as_str().unwrap(), "command");
         }
 
-        // Check PreToolUse hooks — two matcher groups: "Skill" and the dirty-flag one
         let ptuse_groups = root["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(ptuse_groups[0]["matcher"].as_str().unwrap(), "Skill");
         let ptuse_hooks = ptuse_groups[0]["hooks"].as_array().unwrap();
@@ -971,7 +956,6 @@ mod tests {
         );
         assert_eq!(ptuse_hooks[0]["type"].as_str().unwrap(), "command");
 
-        // Check the dirty-flag PreToolUse group — second matcher group
         assert_eq!(ptuse_groups.len(), 2);
         assert_eq!(
             ptuse_groups[1]["matcher"].as_str().unwrap(),
@@ -984,7 +968,6 @@ mod tests {
             "python3 .loopdeck/hooks/loopdeck-dirty-flag.py"
         );
 
-        // Check PostToolUse hook — one matcher group with matcher "Edit|Write|MultiEdit"
         let ptu_groups = root["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(ptu_groups.len(), 1);
         assert_eq!(
@@ -1038,7 +1021,6 @@ mod tests {
     fn test_setup_hooks_preserves_existing_permissions() {
         let dir = temp_dir();
 
-        // Pre-create a settings.json with permissions
         let existing = serde_json::json!({
             "permissions": {
                 "allow": ["Read(*)", "Write(*)"]
@@ -1051,7 +1033,6 @@ mod tests {
         )
         .unwrap();
 
-        // Now run setup_hooks
         setup_hooks(&dir).unwrap();
 
         let raw = fs::read_to_string(dir.join(".claude/settings.json")).unwrap();
@@ -1218,7 +1199,6 @@ mod tests {
         let dir = temp_dir();
         setup_hooks(&dir).unwrap();
 
-        // Check hook scripts were written to .loopdeck/hooks/
         let hooks_dir = dir.join(".loopdeck").join("hooks");
 
         let stop_py = hooks_dir.join("loopdeck-stop-hook.py");

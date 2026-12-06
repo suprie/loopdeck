@@ -39,7 +39,6 @@ pub const OUT_DIR: &str = "graphify-out";
 /// Persistent graph data file written by Graphify.
 pub const GRAPH_FILE: &str = "graph.json";
 
-/// Human-readable companion report (mined for build date).
 pub const REPORT_FILE: &str = "GRAPH_REPORT.md";
 
 /// Interactive visualization (only the path is surfaced to the UI).
@@ -66,7 +65,6 @@ pub struct GraphifyStats {
     pub god_nodes: Vec<String>,
     /// Distribution of link confidence values (key ∈ EXTRACTED/INFERRED/AMBIGUOUS).
     pub confidence: ConfidenceBreakdown,
-    /// Build date parsed from `GRAPH_REPORT.md` (`YYYY-MM-DD`), if present.
     pub built_at: Option<String>,
     /// Absolute path to `graphify-out/graph.json`.
     pub graph_path: String,
@@ -447,7 +445,6 @@ mod tests {
         let pid = std::process::id();
         let dir = std::env::temp_dir().join(format!("loopdeck-graphify-test-{pid}-{id}"));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        // Best-effort cleanup on test process exit — tests don't rely on it.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("recreate temp dir");
         dir

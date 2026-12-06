@@ -180,7 +180,9 @@ export interface AppError {
     | "lockError"
     | "projectAlreadyExists"
     | "conflict"
-    | "agent";
+    | "agent"
+    | "turnStopped"
+    | "turnInterrupted";
 }
 
 /** Global agent configuration (mirrors Rust AgentConfig). */
@@ -310,7 +312,6 @@ export interface Loop {
 
 /** A single checklist item under `## Next Steps` in loops.md. Mirrors Rust `NextStep`. */
 export interface NextStep {
-  /** The step text (without the `- [ ]` / `- [x]` prefix). */
   text: string;
   /** Whether the box is checked (`- [x]`). */
   checked: boolean;
@@ -540,16 +541,11 @@ export interface MigrationPreview {
   loops_md_present: boolean;
 }
 
-// ── Run queue (prd-run-queue Phase 1-2) ────────────────────────────────────
-// Mirrors `src-tauri/src/runplan.rs`. The on-disk shape of
-// `.loopdeck/run-plan.yaml`, driven by the sequential executor
-// (`commands::run_queue`).
 
 /** serde `rename_all = "snake_case"`. What happens to the rest of the queue
  * when a phase parks mid-run. Chosen once, at queue time. */
 export type StallPolicy = "continue_independent" | "halt";
 
-/** serde `rename_all = "lowercase"`. Where a queued phase is in the run. */
 export type RunPhaseStatus =
   | "queued"
   /** Held by the dependency gate until every `depends_on` phase lands green. */
@@ -717,7 +713,6 @@ export interface RunWorktreeDiff {
   truncated: boolean;
 }
 
-/** Derived per-phase verdict label. Mirrors Rust `PhaseVerdict` (lowercase). */
 export type PhaseVerdict =
   | "pass"
   | "warn"
@@ -730,7 +725,6 @@ export type PhaseVerdict =
   /** Blocked on an unmet upstream handoff dependency. */
   | "waiting";
 
-/** One row in the morning per-phase verdict table. Mirrors Rust `PhaseReportEntry`. */
 export interface PhaseReportEntry {
   execution_id: string;
   status: RunPhaseStatus;
@@ -789,7 +783,6 @@ export interface AdjudicationReportEntry {
   } | null;
 }
 
-/** Morning report read model. Mirrors Rust `RunReport`. */
 export interface RunReport {
   plan: RunPlan;
   phases: PhaseReportEntry[];
@@ -817,7 +810,6 @@ export interface Epic {
   prds: Prd[];
 }
 
-/** A parsed PRD, with its phase checklists attached. Mirrors Rust `Prd`. */
 export interface Prd {
   /** PRD slug — the `prd:` frontmatter field (filename without `.md`). */
   slug: string;
@@ -835,7 +827,6 @@ export interface Prd {
 
 /** A `### Phase N — Name` section within a PRD's `## Phases`. */
 export interface PrdPhase {
-  /** Full heading text, e.g. "Phase 1 — Core structs and parser". */
   name: string;
   loops: PrdLoop[];
 }
@@ -1075,7 +1066,6 @@ export function isAskUserQuestionEvent(
 
 /** A tool call rendered in the streaming activity list. */
 export interface ToolCall {
-  /** Tool name, e.g. "Read", "Edit", "Bash". */
   name: string;
   /** Raw tool input as a JSON string (from the backend). */
   input: string;
@@ -1250,18 +1240,7 @@ export interface ConversationTurn {
   session_id?: string;
   /** Whether the assistant turn was an error. Always false for user turns. */
   is_error?: boolean;
-  /**
-   * Sub-classifier for an interrupted assistant turn (an `is_error` turn that
-   * never reached a terminal result). Tells the *reason* so the UI can render a
-   * truthful message instead of blaming every interruption on a process crash:
-   * - `"process_exited"`: the agent process exited before responding.
-   * - `"approval_timeout"`: a parked manual approval expired and was auto-denied.
-   * - `"question_timeout"`: a parked AskUserQuestion expired and was auto-denied.
-   * Undefined on normal turns and on legacy transcripts (written before the
-   * field existed) — the UI treats undefined as the historical generic
-   * interruption when `is_error`.
-   */
-  interrupt_kind?: "process_exited" | "approval_timeout" | "question_timeout";
+  interrupt_kind?: "stopped" | "interrupted" | "process_exited" | "approval_timeout" | "question_timeout";
   /** Token usage + cost (assistant turns only, when reported). */
   usage?: UsageInfo;
   /** Wall-clock duration in milliseconds (assistant turns only). */

@@ -4,10 +4,7 @@
 //! process owns one Selasar project thread; turns reuse that thread, while a
 //! persisted `codex:<thread-id>` resumes it after an app restart.
 
-use crate::agents::{
-    AgentResponse, AskUserQuestionOption, AskUserQuestionSpec, ClaudeEvent, ContentBlockRecord,
-    TokenBudget, UsageInfo,
-};
+use crate::agents::{AgentResponse, ClaudeEvent, ContentBlockRecord, TokenBudget, UsageInfo};
 use crate::claude_session::{
     InterruptSlot, ParkSlots, PendingPermission, PendingQuestion, PermissionSlot, QuestionAnswers,
     QuestionSlot,
@@ -21,18 +18,26 @@ use crate::provider_event::{DecisionState, Provider};
 use crate::provider_normalize::{
     redact_value, terminal_outcome_for_error, RunEventChannel, RunEventSink,
 };
+use app_server_protocol::{TurnSandbox, TurnStart};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Child as StdChild, Command as StdCommand, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::process::{Child as StdChild, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+mod app_server_protocol;
+mod code_mode_host;
+
+pub(crate) use app_server_protocol::{
+    approval_tool_context, codex_questions, collab_tool_completion, tool_from_item,
+};
 
 /// Bound app-server setup handshakes so a broken child cannot hold the first
 /// turn forever. Once a turn has been accepted, protocol silence is valid:
@@ -41,18 +46,6 @@ const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(300);
 /// A graceful Stop should complete quickly. If app-server itself is wedged,
 /// waiting forever would leave the project locked in "Agent is working".
 const INTERRUPT_GRACE_TIMEOUT: Duration = Duration::from_secs(15);
-/// The official Code Mode sidecar publishes its ephemeral localhost gRPC
-/// endpoint on stdout before accepting the app-server connection.
-const CODE_MODE_HOST_START_TIMEOUT: Duration = Duration::from_secs(5);
-/// Codex only exposes `request_user_input` in Default mode when this feature
-/// is enabled. LoopDeck owns the question UI, so enable it in the app-server
-/// rather than requiring users to edit their Codex config manually.
-const DEFAULT_MODE_REQUEST_USER_INPUT_FEATURE: &str = "default_mode_request_user_input";
-/// Codex app-server has no system-prompt override, so give the model a small
-/// interaction contract in the first task prompt. Without this, it may ask a
-/// blocking question as ordinary prose, which cannot be rendered as a
-/// LoopDeck question card.
-const CODEX_INTERACTION_GUIDANCE: &str = "When you need an answer or decision from the user before you can continue, use the request_user_input tool. Do not ask a blocking question only in ordinary prose.";
 /// Tool arguments are diagnostic data and can be large (notably Code Mode
 /// JavaScript cells). Keep logs useful without allowing a single request to
 /// consume an unbounded amount of the rolling application log.
@@ -185,8 +178,8 @@ impl CodexSession {
         // (including request_user_input) must remain usable when the optional
         // sidecar package is not installed.
         let code_mode_host = if enable_code_mode {
-            match code_mode_host_binary(binary) {
-                Ok(host_binary) => Some(spawn_code_mode_host_binary(&host_binary)?),
+            match code_mode_host::code_mode_host_binary(binary) {
+                Ok(host_binary) => Some(code_mode_host::spawn_code_mode_host_binary(&host_binary)?),
                 Err(error) => {
                     tracing::warn!(
                         target: "loopdeck::codex",
@@ -203,7 +196,7 @@ impl CodexSession {
             .map(|(_, endpoint)| endpoint.as_str());
         let mut command = Command::new(binary);
         command
-            .args(app_server_args(code_mode_host_url))
+            .args(app_server_protocol::app_server_args(code_mode_host_url))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -214,7 +207,7 @@ impl CodexSession {
             Ok(child) => child,
             Err(error) => {
                 if let Some((mut code_mode_host, _)) = code_mode_host {
-                    terminate_code_mode_host(&mut code_mode_host);
+                    code_mode_host::terminate_code_mode_host(&mut code_mode_host);
                 }
                 return Err(AppError::Agent(format!(
                     "failed to start Codex app-server: {error}"
@@ -340,7 +333,7 @@ impl CodexSession {
         self.write_message(json!({
             "method": "initialize",
             "id": initialize_id,
-            "params": initialize_params()
+            "params": app_server_protocol::initialize_params()
         }))
         .await?;
         self.write_message(json!({"method": "initialized", "params": {}}))
@@ -364,7 +357,7 @@ impl CodexSession {
         }))
         .await?;
         let models = self.wait_for_response(models_id).await?;
-        self.plan_collaboration_mode = plan_collaboration_mode(
+        self.plan_collaboration_mode = app_server_protocol::plan_collaboration_mode(
             &modes,
             &models,
             self.model.as_deref(),
@@ -398,7 +391,10 @@ impl CodexSession {
             .await?;
         let result = match self.wait_for_response(thread_id).await {
             Ok(result) => result,
-            Err(error) if method == "thread/resume" && missing_resume_thread(&error) => {
+            Err(error)
+                if method == "thread/resume"
+                    && app_server_protocol::missing_resume_thread(&error) =>
+            {
                 if self.require_native_resume {
                     return Err(AppError::RunSessionUnavailable);
                 }
@@ -507,25 +503,31 @@ impl CodexSession {
         // Charter injection: a pending charter (set at spawn) is prepended to
         // this first task prompt — role identity first, task second. Consumed
         // on take, so subsequent turns on the same thread don't repeat it.
-        let text = first_turn_prompt(self.charter_prompt.take(), text);
-        let params = turn_start_params(
-            &thread_id,
-            &text,
+        let text = app_server_protocol::first_turn_prompt(self.charter_prompt.take(), text);
+        let collaboration_mode = if plan_mode {
+            Some(self.plan_collaboration_mode.as_ref().ok_or_else(|| {
+                AppError::Agent(
+                    "Codex did not provide a model for interactive pre-flight questions".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        let sandbox = if self.policy.is_autonomous() {
+            TurnSandbox::WorkspaceWrite
+        } else {
+            TurnSandbox::ReadOnly
+        };
+        let params = app_server_protocol::turn_start_params(TurnStart {
+            thread_id: &thread_id,
+            text: &text,
             attachments,
-            &self.cwd,
-            self.model.as_deref(),
-            self.effort.as_deref(),
-            if plan_mode {
-                Some(self.plan_collaboration_mode.as_ref().ok_or_else(|| {
-                    AppError::Agent(
-                        "Codex did not provide a model for interactive pre-flight questions".into(),
-                    )
-                })?)
-            } else {
-                None
-            },
-            self.policy.is_autonomous(),
-        );
+            cwd: &self.cwd,
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            collaboration_mode,
+            sandbox,
+        });
         self.write_message(json!({
             "method": "turn/start",
             "id": request_id,
@@ -559,6 +561,21 @@ impl CodexSession {
         let mut budget_exceeded: Option<String> = None;
 
         loop {
+            if interrupt_requested {
+                interrupt_deadline
+                    .get_or_insert_with(|| tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
+                if let Some(turn_id) = active_turn_id.as_deref().filter(|_| !interrupt_sent) {
+                    let id = self.next_id();
+                    self.write_message(json!({
+                        "method": "turn/interrupt",
+                        "id": id,
+                        "params": { "threadId": thread_id, "turnId": turn_id }
+                    }))
+                    .await?;
+                    interrupt_sent = true;
+                    tracing::info!(target: "loopdeck::codex_lifecycle", thread_id, turn_id, "Codex turn interrupt sent");
+                }
+            }
             let stop_deadline = interrupt_deadline;
             let message = tokio::select! {
                 biased;
@@ -577,33 +594,8 @@ impl CodexSession {
                         )),
                     });
                 }
-                interrupt = &mut interrupt_rx, if !interrupt_requested => {
-                    if interrupt.is_ok() {
-                        interrupt_requested = true;
-                        tracing::warn!(
-                            target: "loopdeck::codex_lifecycle",
-                            thread_id,
-                            turn_id = active_turn_id.as_deref().unwrap_or("unknown"),
-                            "Codex turn interrupt requested"
-                        );
-                        interrupt_deadline =
-                            Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                        if let Some(turn_id) = active_turn_id.as_deref() {
-                            let id = self.next_id();
-                            self.write_message(json!({
-                                "method": "turn/interrupt",
-                                "id": id,
-                                "params": { "threadId": thread_id, "turnId": turn_id }
-                            })).await?;
-                            interrupt_sent = true;
-                            tracing::info!(
-                                target: "loopdeck::codex_lifecycle",
-                                thread_id,
-                                turn_id,
-                                "Codex turn interrupt sent"
-                            );
-                        }
-                    }
+                _ = &mut interrupt_rx, if !interrupt_requested => {
+                    interrupt_requested = true;
                     continue;
                 }
                 message = async {
@@ -620,7 +612,9 @@ impl CodexSession {
             {
                 start_response_seen = true;
                 if let Some(error) = message.get("error") {
-                    return Err(AppError::Agent(format_rpc_error(error)));
+                    return Err(AppError::Agent(app_server_protocol::format_rpc_error(
+                        error,
+                    )));
                 }
                 active_turn_id = message
                     .pointer("/result/turn/id")
@@ -633,20 +627,6 @@ impl CodexSession {
                     turn_id = active_turn_id.as_deref().unwrap_or("unknown"),
                     "Codex turn start accepted"
                 );
-                if interrupt_requested && !interrupt_sent {
-                    if let Some(turn_id) = active_turn_id.as_deref() {
-                        let id = self.next_id();
-                        self.write_message(json!({
-                            "method": "turn/interrupt",
-                            "id": id,
-                            "params": { "threadId": thread_id, "turnId": turn_id }
-                        }))
-                        .await?;
-                        interrupt_sent = true;
-                        interrupt_deadline =
-                            Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                    }
-                }
                 continue;
             }
 
@@ -654,14 +634,35 @@ impl CodexSession {
                 continue;
             };
             if message.get("id").is_some() {
-                self.handle_server_request(
+                if interrupt_requested {
+                    continue;
+                }
+                let request = self.handle_server_request(
                     &message,
                     channel,
                     question_slot,
                     permission_slot,
                     &item_tools,
-                )
-                .await?;
+                );
+                if matches!(
+                    method,
+                    "item/tool/requestUserInput"
+                        | "item/commandExecution/requestApproval"
+                        | "item/fileChange/requestApproval"
+                        | "item/permissions/requestApproval"
+                ) {
+                    tokio::select! {
+                        biased;
+                        result = request => result?,
+                        _ = &mut interrupt_rx => {
+                            interrupt_requested = true;
+                            let _ = question_slot.lock().ok().and_then(|mut g| g.take());
+                            let _ = permission_slot.lock().ok().and_then(|mut g| g.take());
+                        }
+                    }
+                } else {
+                    request.await?;
+                }
                 continue;
             }
 
@@ -681,9 +682,10 @@ impl CodexSession {
                 // must not affect the parent transcript, budget, or completion.
                 if other_thread && method == "item/started" {
                     if let Some(item) = params.get("item") {
-                        if let (Some(id), Some(tool)) =
-                            (item.get("id").and_then(Value::as_str), tool_from_item(item))
-                        {
+                        if let (Some(id), Some(tool)) = (
+                            item.get("id").and_then(Value::as_str),
+                            app_server_protocol::tool_from_item(item),
+                        ) {
                             item_tools.insert(id.to_owned(), tool);
                         }
                     }
@@ -742,7 +744,7 @@ impl CodexSession {
                         if item.get("type").and_then(Value::as_str) == Some("dynamicToolCall") {
                             log_dynamic_tool_call("started", item);
                         }
-                        if let Some((name, input)) = tool_from_item(item) {
+                        if let Some((name, input)) = app_server_protocol::tool_from_item(item) {
                             if let Some(item_id) = item.get("id").and_then(Value::as_str) {
                                 item_tools
                                     .insert(item_id.to_owned(), (name.clone(), input.clone()));
@@ -779,7 +781,9 @@ impl CodexSession {
                         );
                         // A collab result can include newly assigned child IDs and
                         // statuses that were unavailable when the call started.
-                        if let Some((name, input)) = collab_tool_completion(item) {
+                        if let Some((name, input)) =
+                            app_server_protocol::collab_tool_completion(item)
+                        {
                             let key = format!(
                                 "completed:{}",
                                 item.get("id").and_then(Value::as_str).unwrap_or_default()
@@ -826,8 +830,12 @@ impl CodexSession {
                     let last = params.pointer("/tokenUsage/last");
                     if let Some(last) = last {
                         usage = Some(UsageInfo {
-                            input_tokens: nonnegative_u64(last.get("inputTokens")),
-                            output_tokens: nonnegative_u64(last.get("outputTokens")),
+                            input_tokens: app_server_protocol::nonnegative_u64(
+                                last.get("inputTokens"),
+                            ),
+                            output_tokens: app_server_protocol::nonnegative_u64(
+                                last.get("outputTokens"),
+                            ),
                             total_cost_usd: 0.0,
                         });
                     }
@@ -835,23 +843,14 @@ impl CodexSession {
                         if let (Some(budget), Some(total)) =
                             (token_budget, params.pointer("/tokenUsage/total"))
                         {
-                            let tokens = nonnegative_u64(total.get("inputTokens"))
-                                .saturating_add(nonnegative_u64(total.get("outputTokens")));
+                            let tokens =
+                                app_server_protocol::nonnegative_u64(total.get("inputTokens"))
+                                    .saturating_add(app_server_protocol::nonnegative_u64(
+                                        total.get("outputTokens"),
+                                    ));
                             if budget.observe_total(tokens) {
                                 budget_exceeded = Some(budget.exceeded_message());
                                 interrupt_requested = true;
-                                interrupt_deadline =
-                                    Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                                if let Some(turn_id) = active_turn_id.as_deref() {
-                                    let id = self.next_id();
-                                    self.write_message(json!({
-                                        "method": "turn/interrupt",
-                                        "id": id,
-                                        "params": { "threadId": thread_id, "turnId": turn_id }
-                                    }))
-                                    .await?;
-                                    interrupt_sent = true;
-                                }
                             }
                         }
                     }
@@ -870,11 +869,20 @@ impl CodexSession {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let is_error = status == "failed";
-                    let result = if is_error && !error_message.is_empty() {
-                        error_message.to_owned()
-                    } else if interrupt_requested || status == "interrupted" {
-                        format!("(interrupted) {text_acc}")
+                    let is_error = matches!(status, "failed" | "killed");
+                    let interrupted = matches!(status, "interrupted" | "cancelled");
+                    let result = if is_error {
+                        if error_message.is_empty() {
+                            "The Codex run failed before completing.".to_owned()
+                        } else {
+                            error_message.to_owned()
+                        }
+                    } else if interrupted {
+                        if interrupt_sent {
+                            AppError::TurnStopped.to_string()
+                        } else {
+                            AppError::TurnInterrupted.to_string()
+                        }
                     } else {
                         final_answer.unwrap_or_else(|| text_acc.clone())
                     };
@@ -888,7 +896,7 @@ impl CodexSession {
                         duration_ms,
                         tool_count = tool_calls.len(),
                         has_error = is_error,
-                        interrupted = interrupt_requested || status == "interrupted",
+                        interrupted,
                         "Codex turn completed event received"
                     );
                     let response = AgentResponse {
@@ -917,27 +925,16 @@ impl CodexSession {
                     if let Some(reason) = budget_exceeded {
                         return Err(AppError::Limit(reason));
                     }
-                    if interrupt_requested || status == "interrupted" {
-                        return Err(AppError::Agent("turn interrupted by user".into()));
+                    if interrupted {
+                        return Err(if interrupt_sent {
+                            AppError::TurnStopped
+                        } else {
+                            AppError::TurnInterrupted
+                        });
                     }
                     return Ok(response);
                 }
                 _ => {}
-            }
-
-            if interrupt_requested && !interrupt_sent {
-                if let Some(turn_id) = active_turn_id.as_deref() {
-                    let id = self.next_id();
-                    self.write_message(json!({
-                        "method": "turn/interrupt",
-                        "id": id,
-                        "params": { "threadId": thread_id, "turnId": turn_id }
-                    }))
-                    .await?;
-                    interrupt_sent = true;
-                    interrupt_deadline =
-                        Some(tokio::time::Instant::now() + INTERRUPT_GRACE_TIMEOUT);
-                }
             }
 
             if !start_response_seen && self.child_exited()? {
@@ -960,7 +957,7 @@ impl CodexSession {
             .get("id")
             .cloned()
             .ok_or_else(|| AppError::Agent("Codex server request missing id".into()))?;
-        let request_id = display_request_id(&id);
+        let request_id = app_server_protocol::display_request_id(&id);
         let method = message
             .get("method")
             .and_then(Value::as_str)
@@ -1001,7 +998,7 @@ impl CodexSession {
                 .await?;
             }
             "item/tool/requestUserInput" => {
-                let questions = codex_questions(&params);
+                let questions = app_server_protocol::codex_questions(&params);
                 let (sender, receiver) = oneshot::channel::<QuestionAnswers>();
                 *question_slot.lock().map_err(|_| AppError::LockError)? = Some(PendingQuestion {
                     request_id: request_id.clone(),
@@ -1043,7 +1040,8 @@ impl CodexSession {
                 }
             }
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                let (tool_name, input) = approval_tool_context(method, &params, item_tools);
+                let (tool_name, input) =
+                    app_server_protocol::approval_tool_context(method, &params, item_tools);
                 if let Some(sink) = self.run_events.as_mut() {
                     sink.approval_pending(&request_id, &tool_name, &input);
                 }
@@ -1124,7 +1122,9 @@ impl CodexSession {
         channel: Option<&Channel<ClaudeEvent>>,
         permission_slot: &PermissionSlot,
     ) -> Result<Decision, AppError> {
-        if let Some(decision) = automatic_permission_decision(&self.policy, &tool_name, &input) {
+        if let Some(decision) =
+            app_server_protocol::automatic_permission_decision(&self.policy, &tool_name, &input)
+        {
             match &decision {
                 Decision::Deny(reason) => {
                     emit_permission(channel, &request_id, &tool_name, &input, "deny", reason);
@@ -1272,7 +1272,9 @@ impl CodexSession {
                 continue;
             }
             if let Some(error) = message.get("error") {
-                return Err(AppError::Agent(format_rpc_error(error)));
+                return Err(AppError::Agent(app_server_protocol::format_rpc_error(
+                    error,
+                )));
             }
             return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -1298,7 +1300,7 @@ impl CodexSession {
             let _ = child.start_kill();
         }
         if let Some(mut host) = self.code_mode_host.take() {
-            terminate_code_mode_host(&mut host);
+            code_mode_host::terminate_code_mode_host(&mut host);
         }
         self.initialized = false;
     }
@@ -1362,135 +1364,9 @@ impl Drop for CodexSession {
             let _ = child.start_kill();
         }
         if let Some(mut host) = self.code_mode_host.take() {
-            terminate_code_mode_host(&mut host);
+            code_mode_host::terminate_code_mode_host(&mut host);
         }
     }
-}
-
-/// Launch Codex's bundled V8 host explicitly instead of relying on the
-/// app-server's implicit sibling-binary lookup. The host executes Code Mode
-/// cells and delegates nested `tools.*` calls to Codex's normal executor.
-fn spawn_code_mode_host_binary(binary: &Path) -> Result<(StdChild, String), AppError> {
-    let mut child = StdCommand::new(binary)
-        .arg("--listen")
-        .arg("grpc://127.0.0.1:0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            AppError::Agent(format!("failed to start Codex Code Mode host: {error}"))
-        })?;
-    let Some(stdout) = child.stdout.take() else {
-        terminate_code_mode_host(&mut child);
-        return Err(AppError::Agent(
-            "Codex Code Mode host stdout unavailable".into(),
-        ));
-    };
-    let Some(stderr) = child.stderr.take() else {
-        terminate_code_mode_host(&mut child);
-        return Err(AppError::Agent(
-            "Codex Code Mode host stderr unavailable".into(),
-        ));
-    };
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr)
-            .lines()
-            .map_while(Result::ok)
-        {
-            tracing::debug!(target: "loopdeck::codex_code_mode", "{line}");
-        }
-    });
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let result = std::io::BufReader::new(stdout)
-            .read_line(&mut line)
-            .map(|_| line.trim().to_owned());
-        let _ = sender.send(result);
-    });
-    let endpoint = match receiver.recv_timeout(CODE_MODE_HOST_START_TIMEOUT) {
-        Ok(Ok(endpoint)) => endpoint,
-        Ok(Err(error)) => {
-            terminate_code_mode_host(&mut child);
-            return Err(AppError::Agent(format!(
-                "failed to read Codex Code Mode endpoint: {error}"
-            )));
-        }
-        Err(_) => {
-            terminate_code_mode_host(&mut child);
-            return Err(AppError::Agent(
-                "Codex Code Mode host did not publish an endpoint within 5s".into(),
-            ));
-        }
-    };
-    if !is_safe_code_mode_endpoint(&endpoint) {
-        terminate_code_mode_host(&mut child);
-        return Err(AppError::Agent(format!(
-            "Codex Code Mode host published an unsafe endpoint: {endpoint}"
-        )));
-    }
-    Ok((child, endpoint))
-}
-
-fn is_safe_code_mode_endpoint(endpoint: &str) -> bool {
-    endpoint.starts_with("grpc://127.0.0.1:") || endpoint.starts_with("http://127.0.0.1:")
-}
-
-fn terminate_code_mode_host(child: &mut StdChild) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn code_mode_host_binary(codex_binary: &Path) -> Result<PathBuf, AppError> {
-    // `binary::codex()` deliberately returns the vetted PATH entry, which can
-    // be a symlink such as `/usr/local/bin/codex`. Follow it before searching
-    // npm's package layout for the bundled sidecar.
-    let codex_binary = std::fs::canonicalize(codex_binary).map_err(|error| {
-        AppError::Agent(format!(
-            "cannot resolve Codex binary {}: {error}",
-            codex_binary.display()
-        ))
-    })?;
-    let host_name = if cfg!(windows) {
-        "codex-code-mode-host.exe"
-    } else {
-        "codex-code-mode-host"
-    };
-    let sibling = codex_binary.parent().map(|dir| dir.join(host_name));
-    if let Some(path) = sibling.filter(|path| path.is_file()) {
-        return Ok(path);
-    }
-    // npm's public `codex` executable is a Node launcher. Its native binary
-    // and the sidecar live in its optional platform package beneath this root.
-    let Some(package_root) = codex_binary.parent().and_then(Path::parent) else {
-        return Err(AppError::Agent("cannot locate Codex package root".into()));
-    };
-    let packages = package_root.join("node_modules").join("@openai");
-    let entries = std::fs::read_dir(&packages).map_err(|error| {
-        AppError::Agent(format!(
-            "cannot locate Codex Code Mode host near {}: {error}",
-            codex_binary.display()
-        ))
-    })?;
-    for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("codex-") {
-            continue;
-        }
-        let vendor = entry.path().join("vendor");
-        let Ok(targets) = std::fs::read_dir(vendor) else {
-            continue;
-        };
-        for target in targets.flatten() {
-            let candidate = target.path().join("bin").join(host_name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(AppError::Agent(format!(
-        "Codex Code Mode host is not installed beside {}",
-        codex_binary.display()
-    )))
 }
 
 fn log_dynamic_tool_call(phase: &str, item: &Value) {
@@ -1565,874 +1441,5 @@ fn emit_permission(
     }
 }
 
-pub(crate) fn codex_questions(params: &Value) -> Vec<AskUserQuestionSpec> {
-    params
-        .get("questions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|question| {
-            let text = question.get("question")?.as_str()?.to_owned();
-            let options = question
-                .get("options")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|option| {
-                    Some(AskUserQuestionOption {
-                        label: option.get("label")?.as_str()?.to_owned(),
-                        description: option
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    })
-                })
-                .collect();
-            Some(AskUserQuestionSpec {
-                question: text,
-                header: question
-                    .get("header")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Question")
-                    .to_owned(),
-                options,
-                multi_select: false,
-            })
-        })
-        .collect()
-}
-
-fn first_turn_prompt(charter: Option<String>, task: &str) -> String {
-    match charter {
-        Some(charter) => {
-            format!("{charter}\n\n## LoopDeck interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}")
-        }
-        None => format!("## LoopDeck interaction\n{CODEX_INTERACTION_GUIDANCE}\n\n{task}"),
-    }
-}
-
-/// Completion of a collaboration *call*, not completion of the child task.
-pub(crate) fn collab_tool_completion(item: &Value) -> Option<(String, Value)> {
-    if item.get("type").and_then(Value::as_str) != Some("collabAgentToolCall") {
-        return None;
-    }
-    let (name, input) = tool_from_item(item)?;
-    Some((format!("{name} result"), input))
-}
-
-pub(crate) fn tool_from_item(item: &Value) -> Option<(String, Value)> {
-    match item.get("type")?.as_str()? {
-        "commandExecution" => Some((
-            "Bash".into(),
-            json!({
-                "command": item.get("command").cloned().unwrap_or(Value::Null),
-                "cwd": item.get("cwd").cloned().unwrap_or(Value::Null),
-            }),
-        )),
-        "fileChange" => Some((
-            "Edit".into(),
-            json!({ "changes": item.get("changes").cloned().unwrap_or_else(|| json!([])) }),
-        )),
-        "mcpToolCall" => {
-            let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
-            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
-            Some((
-                format!("mcp__{server}__{tool}"),
-                item.get("arguments").cloned().unwrap_or_else(|| json!({})),
-            ))
-        }
-        "collabAgentToolCall" => Some((
-            format!(
-                "Sub-agent {}",
-                item.get("tool").and_then(Value::as_str).unwrap_or("call")
-            ),
-            json!({
-                "tool": item.get("tool"),
-                "status": item.get("status"),
-                "model": item.get("model"),
-                "prompt": item.get("prompt"),
-                "receiverThreadIds": item.get("receiverThreadIds"),
-                "agentsStates": item.get("agentsStates"),
-            }),
-        )),
-        "dynamicToolCall" => Some((
-            item.get("tool")
-                .and_then(Value::as_str)
-                .unwrap_or("Tool")
-                .to_owned(),
-            item.get("arguments").cloned().unwrap_or_else(|| json!({})),
-        )),
-        "webSearch" => Some((
-            "WebSearch".into(),
-            json!({ "query": item.get("query").cloned().unwrap_or(Value::Null) }),
-        )),
-        "imageView" => Some((
-            "Read".into(),
-            json!({ "path": item.get("path").cloned().unwrap_or(Value::Null) }),
-        )),
-        _ => None,
-    }
-}
-
-/// Build the app-server capability contract advertised by Selasar.
-///
-/// The app-server's collaboration-mode and model discovery methods are gated
-/// behind this capability. Code Mode is safe to advertise here because its
-/// separate host is supervised and passed to the app-server at spawn time.
-fn initialize_params() -> Value {
-    json!({
-        "clientInfo": {
-            "name": "loopdeck",
-            "title": "Selasar",
-            "version": env!("CARGO_PKG_VERSION")
-        },
-        "capabilities": { "experimentalApi": true }
-    })
-}
-
-/// Build the Codex app-server arguments owned by LoopDeck.
-///
-/// The feature is enabled on the app-server process itself so Default-mode
-/// turns can use Codex's native `request_user_input` tool.
-fn app_server_args(code_mode_host_url: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "app-server".into(),
-        "--enable".into(),
-        DEFAULT_MODE_REQUEST_USER_INPUT_FEATURE.into(),
-    ];
-    if let Some(url) = code_mode_host_url {
-        args.extend([
-            "--enable".into(),
-            "code_mode_host".into(),
-            "--code-mode-host".into(),
-            url.into(),
-        ]);
-    }
-    args.extend(["--listen".into(), "stdio://".into()]);
-    args
-}
-
-/// Build the per-turn security boundary and optional model overrides.
-///
-/// Interactive sessions stay on `readOnly` + `on-request` so LoopDeck can
-/// render approval cards. Autonomous run-queue sessions use
-/// `workspaceWrite` + `on-request`: they can write build artifacts inside the
-/// managed worktree without a host filesystem popup, while approval requests
-/// still pass through LoopDeck's autonomous policy and destructive-command
-/// floor.
-#[allow(clippy::too_many_arguments)]
-fn turn_start_params(
-    thread_id: &str,
-    text: &str,
-    attachments: &[Attachment],
-    cwd: &Path,
-    model: Option<&str>,
-    effort: Option<&str>,
-    collaboration_mode: Option<&Value>,
-    autonomous: bool,
-) -> Value {
-    let mut input: Vec<Value> = vec![json!({ "type": "text", "text": text })];
-    input.extend(attachments.iter().map(|a| {
-        json!({
-            "type": "image",
-            "url": format!("data:{};base64,{}", a.media_type, a.data),
-        })
-    }));
-    let (approval_policy, sandbox_policy) = if autonomous {
-        (
-            "on-request",
-            json!({
-                "type": "workspaceWrite"
-            }),
-        )
-    } else {
-        (
-            "on-request",
-            json!({
-                "type": "readOnly"
-            }),
-        )
-    };
-    let mut params = json!({
-        "threadId": thread_id,
-        "input": input,
-        "cwd": cwd,
-        "approvalPolicy": approval_policy,
-        "sandboxPolicy": sandbox_policy
-    });
-    if let Some(model) = model.filter(|value| !value.is_empty()) {
-        params["model"] = Value::String(model.to_owned());
-    }
-    if let Some(effort) = effort.filter(|value| !value.is_empty()) {
-        params["effort"] = Value::String(effort.to_owned());
-    }
-    if let Some(collaboration_mode) = collaboration_mode {
-        params["collaborationMode"] = collaboration_mode.clone();
-    }
-    params
-}
-
-fn plan_collaboration_mode(
-    response: &Value,
-    models_response: &Value,
-    configured_model: Option<&str>,
-    configured_effort: Option<&str>,
-) -> Option<Value> {
-    let modes = response.get("data")?.as_array()?;
-    let plan = modes
-        .iter()
-        .find(|mode| mode.get("mode").and_then(Value::as_str) == Some("plan"));
-    let default = modes
-        .iter()
-        .find(|mode| mode.get("mode").and_then(Value::as_str) == Some("default"));
-    let available_model = preferred_codex_model(models_response);
-    let model = plan
-        .and_then(|mode| mode.get("model"))
-        .and_then(Value::as_str)
-        .or_else(|| configured_model.filter(|model| !model.is_empty()))
-        .or_else(|| {
-            default
-                .and_then(|mode| mode.get("model"))
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            available_model
-                .and_then(|model| model.get("model"))
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            available_model
-                .and_then(|model| model.get("id"))
-                .and_then(Value::as_str)
-        })?;
-    let effort = plan
-        .and_then(|mode| mode.get("reasoning_effort"))
-        .cloned()
-        .or_else(|| {
-            configured_effort
-                .filter(|effort| !effort.is_empty())
-                .map(|effort| Value::String(effort.to_owned()))
-        })
-        .or_else(|| {
-            default
-                .and_then(|mode| mode.get("reasoning_effort"))
-                .cloned()
-        })
-        .or_else(|| {
-            available_model
-                .and_then(|model| model.get("defaultReasoningEffort"))
-                .cloned()
-        })
-        .unwrap_or(Value::Null);
-    Some(json!({
-        "mode": "plan",
-        "settings": {
-            "model": model,
-            "reasoning_effort": effort,
-            "developer_instructions": Value::Null,
-        }
-    }))
-}
-
-fn preferred_codex_model(response: &Value) -> Option<&Value> {
-    let models = response.get("data")?.as_array()?;
-    models
-        .iter()
-        .find(|model| model.get("isDefault").and_then(Value::as_bool) == Some(true))
-        .or_else(|| models.first())
-}
-
-/// Resolve the approval card's tool and context.
-///
-/// App-server documents `item/started` before its approval request, so the
-/// item map is authoritative. The request-only fallback keeps all context the
-/// approval payload itself exposes if a future server violates that ordering.
-pub(crate) fn approval_tool_context(
-    method: &str,
-    params: &Value,
-    item_tools: &HashMap<String, (String, Value)>,
-) -> (String, Value) {
-    let item_id = params
-        .get("itemId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if let Some(context) = item_tools.get(item_id) {
-        return context.clone();
-    }
-
-    if method.contains("commandExecution") {
-        (
-            "Bash".to_owned(),
-            json!({
-                "command": params.get("command").cloned().unwrap_or(Value::Null),
-                "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
-                "reason": params.get("reason").cloned().unwrap_or(Value::Null),
-            }),
-        )
-    } else {
-        (
-            "Edit".to_owned(),
-            json!({
-                "itemId": item_id,
-                "reason": params.get("reason").cloned().unwrap_or(Value::Null),
-                "grantRoot": params.get("grantRoot").cloned().unwrap_or(Value::Null),
-            }),
-        )
-    }
-}
-
-/// Return an immediate policy decision, or `None` when the user must decide.
-///
-/// The destructive floor is evaluated before autonomous mode so autonomy can
-/// never bypass Selasar's hard-deny rules. A role rule that explicitly covers
-/// the request grants the same immediate allow (`decide` has already run the
-/// floor by this point).
-fn automatic_permission_decision(
-    policy: &PermissionPolicy,
-    tool_name: &str,
-    input: &Value,
-) -> Option<Decision> {
-    match policy.decide(tool_name, input) {
-        denied @ Decision::Deny(_) => Some(denied),
-        Decision::Allow if policy.is_autonomous() || policy.role_allows(tool_name, input) => {
-            Some(Decision::Allow)
-        }
-        Decision::Allow => None,
-    }
-}
-
-fn display_request_id(id: &Value) -> String {
-    id.as_str()
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| id.to_string())
-}
-
-fn format_rpc_error(error: &Value) -> String {
-    error
-        .get("message")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("Codex RPC error: {error}"))
-}
-
-fn nonnegative_u64(value: Option<&Value>) -> u64 {
-    value
-        .and_then(Value::as_i64)
-        .and_then(|value| u64::try_from(value).ok())
-        .unwrap_or_default()
-}
-
-fn missing_resume_thread(error: &AppError) -> bool {
-    let message = error.to_string().to_ascii_lowercase();
-    (message.contains("thread") || message.contains("rollout"))
-        && (message.contains("not found")
-            || message.contains("does not exist")
-            || message.contains("no rollout found"))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn missing_saved_thread_requires_confirmation_in_run_queue() {
-        let mut strict = expired_thread_session(true);
-        let result = tokio::time::timeout(Duration::from_secs(3), strict.ensure_initialized())
-            .await
-            .unwrap();
-        assert!(matches!(result, Err(AppError::RunSessionUnavailable)));
-        assert!(strict.thread_id.is_none());
-        assert_eq!(strict.next_request_id, 5);
-
-        let mut session = expired_thread_session(false);
-        tokio::time::timeout(Duration::from_secs(3), session.ensure_initialized())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.thread_id.as_deref(), Some("recovery-thread"));
-        assert_eq!(session.next_request_id, 6);
-        assert!(!missing_resume_thread(&AppError::Agent(
-            "connection timed out".into()
-        )));
-        assert!(!missing_resume_thread(&AppError::Agent(
-            "authentication failed".into()
-        )));
-    }
-
-    #[cfg(unix)]
-    fn expired_thread_session(require_native_resume: bool) -> CodexSession {
-        let script = r#"
-while IFS= read -r request; do
-  case "$request" in
-    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
-    *'"method":"initialized"'*) ;;
-    *'"method":"collaborationMode/list"'*) printf '%s\n' '{"id":2,"result":{"data":[]}}' ;;
-    *'"method":"model/list"'*) printf '%s\n' '{"id":3,"result":{"data":[]}}' ;;
-    *'"method":"thread/resume"'*) printf '%s\n' '{"id":4,"error":{"code":-32602,"message":"thread not found"}}' ;;
-    *'"method":"thread/start"'*) printf '%s\n' '{"id":5,"result":{"thread":{"id":"recovery-thread"}}}' ;;
-    *) exit 19 ;;
-  esac
-done
-"#;
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        CodexSession {
-            child: Some(child),
-            code_mode_host: None,
-            stdin,
-            stdout,
-            stderr_drain: None,
-            stderr_tail: Default::default(),
-            cwd: std::env::temp_dir(),
-            model: None,
-            effort: None,
-            resume_thread_id: Some("expired-thread".into()),
-            require_native_resume,
-            thread_id: None,
-            next_request_id: 1,
-            initialized: false,
-            plan_collaboration_mode: None,
-            policy: PermissionPolicy::confirm_changes(),
-            charter_prompt: None,
-            run_event_channel: None,
-            run_events: None,
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn child_completion_does_not_finish_parent_turn() {
-        let script = r#"
-IFS= read -r request
-printf '%s\n' \
-  '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
-  '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}' \
-  '{"method":"item/agentMessage/delta","params":{"threadId":"child","turnId":"child-turn","delta":"Child summary"}}' \
-  '{"method":"item/completed","params":{"threadId":"child","turnId":"child-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Child summary"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"previous-turn","status":"completed"}}}' \
-  '{"method":"item/agentMessage/delta","params":{"threadId":"parent","turnId":"parent-turn","delta":"Parent evidence"}}' \
-  '{"method":"item/completed","params":{"threadId":"parent","turnId":"parent-turn","item":{"type":"agentMessage","phase":"final_answer","text":"Parent evidence\n**Verdict:** PASS"}}}' \
-  '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"completed"}}}'
-"#;
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut session = CodexSession {
-            stdin: child.stdin.take(),
-            stdout: BufReader::new(child.stdout.take().unwrap()),
-            child: Some(child),
-            code_mode_host: None,
-            stderr_drain: None,
-            stderr_tail: Default::default(),
-            cwd: std::env::temp_dir(),
-            model: None,
-            effort: None,
-            resume_thread_id: None,
-            thread_id: Some("parent".into()),
-            next_request_id: 1,
-            initialized: true,
-            require_native_resume: false,
-            plan_collaboration_mode: None,
-            policy: PermissionPolicy::confirm_changes(),
-            charter_prompt: None,
-            run_event_channel: None,
-            run_events: None,
-        };
-        let question_slot = QuestionSlot::default();
-        let permission_slot = PermissionSlot::default();
-        let interrupt_slot = InterruptSlot::default();
-        let response = tokio::time::timeout(
-            Duration::from_secs(3),
-            session.send_turn(
-                "Verify the phase",
-                &[],
-                None,
-                &question_slot,
-                &permission_slot,
-                &interrupt_slot,
-                None,
-                false,
-            ),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(response.text, "Parent evidence");
-        assert_eq!(response.result, "Parent evidence\n**Verdict:** PASS");
-        assert_eq!(
-            crate::run_executor::extract_verdict(&response.result),
-            Some(crate::run_executor::RunVerdict::Pass)
-        );
-    }
-
-    #[test]
-    fn streamed_deltas_coalesce_without_crossing_content_boundaries() {
-        let mut blocks = Vec::new();
-
-        append_text_block(&mut blocks, "I");
-        append_text_block(&mut blocks, "'ll check");
-        blocks.push(ContentBlockRecord::ToolUse {
-            name: "Bash".into(),
-            input: r#"{"command":"pwd"}"#.into(),
-        });
-        append_text_block(&mut blocks, "Done");
-        append_text_block(&mut blocks, ".");
-        append_thinking_block(&mut blocks, "Need");
-        append_thinking_block(&mut blocks, " verify");
-
-        assert_eq!(blocks.len(), 4);
-        assert!(matches!(
-            &blocks[0],
-            ContentBlockRecord::Text { text } if text == "I'll check"
-        ));
-        assert!(matches!(
-            &blocks[1],
-            ContentBlockRecord::ToolUse { name, .. } if name == "Bash"
-        ));
-        assert!(matches!(
-            &blocks[2],
-            ContentBlockRecord::Text { text } if text == "Done."
-        ));
-        assert!(matches!(
-            &blocks[3],
-            ContentBlockRecord::Thinking { thinking } if thinking == "Need verify"
-        ));
-    }
-
-    #[test]
-    fn maps_codex_command_item_to_loopdeck_bash_tool() {
-        let (name, input) = tool_from_item(&json!({
-            "type": "commandExecution",
-            "id": "item-1",
-            "command": "cargo test",
-            "cwd": "/repo"
-        }))
-        .expect("tool");
-        assert_eq!(name, "Bash");
-        assert_eq!(input["command"], "cargo test");
-        assert_eq!(input["cwd"], "/repo");
-    }
-
-    #[test]
-    fn maps_codex_questions_to_existing_ui_shape() {
-        let questions = codex_questions(&json!({
-            "questions": [{
-                "id": "scope",
-                "header": "Scope",
-                "question": "Which scope?",
-                "options": [{"label": "Small", "description": "Minimal change"}]
-            }]
-        }));
-        assert_eq!(questions.len(), 1);
-        assert_eq!(questions[0].question, "Which scope?");
-        assert_eq!(questions[0].options[0].label, "Small");
-    }
-
-    #[test]
-    fn first_turn_prompt_requires_structured_user_questions() {
-        let prompt = first_turn_prompt(None, "Inspect the repository.");
-
-        assert!(prompt.contains(CODEX_INTERACTION_GUIDANCE));
-        assert!(prompt.ends_with("Inspect the repository."));
-    }
-
-    #[test]
-    fn first_turn_prompt_keeps_charter_before_interaction_guidance() {
-        let prompt =
-            first_turn_prompt(Some("You are the planning agent.".into()), "Plan the work.");
-
-        assert!(prompt.starts_with("You are the planning agent."));
-        assert!(
-            prompt.find(CODEX_INTERACTION_GUIDANCE).unwrap()
-                < prompt.find("Plan the work.").unwrap()
-        );
-    }
-
-    #[test]
-    fn request_ids_preserve_strings_and_numbers() {
-        assert_eq!(display_request_id(&json!("req-1")), "req-1");
-        assert_eq!(display_request_id(&json!(42)), "42");
-    }
-
-    #[test]
-    fn initialize_opts_into_experimental_api_for_collaboration_discovery() {
-        let params = initialize_params();
-
-        assert_eq!(params["clientInfo"]["name"], "loopdeck");
-        assert_eq!(params["capabilities"]["experimentalApi"], true);
-    }
-
-    #[test]
-    fn app_server_enables_default_mode_user_questions() {
-        let args = app_server_args(Some("http://127.0.0.1:1234"));
-
-        assert_eq!(
-            args,
-            vec![
-                "app-server",
-                "--enable",
-                "default_mode_request_user_input",
-                "--enable",
-                "code_mode_host",
-                "--code-mode-host",
-                "http://127.0.0.1:1234",
-                "--listen",
-                "stdio://",
-            ]
-        );
-
-        assert_eq!(
-            app_server_args(None),
-            vec![
-                "app-server",
-                "--enable",
-                "default_mode_request_user_input",
-                "--listen",
-                "stdio://",
-            ]
-        );
-    }
-
-    #[test]
-    fn finds_code_mode_host_beside_native_codex_binary() {
-        let dir =
-            std::env::temp_dir().join(format!("loopdeck-codex-host-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create test directory");
-        let codex = dir.join("codex");
-        let host = dir.join(if cfg!(windows) {
-            "codex-code-mode-host.exe"
-        } else {
-            "codex-code-mode-host"
-        });
-        std::fs::write(&codex, "codex").expect("create codex fixture");
-        std::fs::write(&host, "host").expect("create host fixture");
-
-        assert_eq!(
-            code_mode_host_binary(&codex).expect("find sibling host"),
-            std::fs::canonicalize(&host).expect("canonicalize sibling host")
-        );
-
-        std::fs::remove_dir_all(dir).expect("remove test directory");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn finds_code_mode_host_from_npm_launcher_symlink() {
-        use std::os::unix::fs::symlink;
-
-        let dir = std::env::temp_dir().join(format!("loopdeck-codex-npm-{}", uuid::Uuid::new_v4()));
-        let package = dir.join("package");
-        let launcher = package.join("bin/codex.js");
-        let host = package
-            .join("node_modules/@openai/codex-fixture/vendor/native/bin/codex-code-mode-host");
-        let path_entry = dir.join("path/codex");
-        std::fs::create_dir_all(launcher.parent().expect("launcher parent"))
-            .expect("create launcher directory");
-        std::fs::create_dir_all(host.parent().expect("host parent"))
-            .expect("create host directory");
-        std::fs::create_dir_all(path_entry.parent().expect("path-entry parent"))
-            .expect("create path-entry directory");
-        std::fs::write(&launcher, "launcher").expect("create launcher fixture");
-        std::fs::write(&host, "host").expect("create host fixture");
-        symlink(&launcher, &path_entry).expect("link launcher into PATH");
-
-        assert_eq!(
-            code_mode_host_binary(&path_entry).expect("find npm host"),
-            std::fs::canonicalize(&host).expect("canonicalize npm host")
-        );
-
-        std::fs::remove_dir_all(dir).expect("remove test directory");
-    }
-
-    #[test]
-    fn accepts_only_local_code_mode_endpoints() {
-        assert!(is_safe_code_mode_endpoint("grpc://127.0.0.1:43127"));
-        assert!(is_safe_code_mode_endpoint("http://127.0.0.1:43127"));
-        assert!(!is_safe_code_mode_endpoint("ws://127.0.0.1:43127"));
-        assert!(!is_safe_code_mode_endpoint("grpc://localhost:43127"));
-        assert!(!is_safe_code_mode_endpoint("grpc://192.168.1.10:43127"));
-    }
-
-    #[test]
-    fn turn_start_routes_commands_and_edits_through_loopdeck_approval() {
-        let params = turn_start_params(
-            "thread-1",
-            "Make the change",
-            &[],
-            Path::new("/repo"),
-            Some("gpt-test"),
-            Some("high"),
-            None,
-            false,
-        );
-
-        assert_eq!(params["approvalPolicy"], "on-request");
-        assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
-        assert_eq!(params["model"], "gpt-test");
-        assert_eq!(params["effort"], "high");
-    }
-
-    #[test]
-    fn autonomous_turn_uses_worktree_write_without_host_approval() {
-        let params = turn_start_params(
-            "thread-1",
-            "Run the unattended loop",
-            &[],
-            Path::new("/repo"),
-            None,
-            None,
-            None,
-            true,
-        );
-
-        assert_eq!(params["approvalPolicy"], "on-request");
-        assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
-    }
-
-    #[test]
-    fn turn_start_omits_empty_model_and_effort_overrides() {
-        let params = turn_start_params(
-            "thread-1",
-            "Inspect",
-            &[],
-            Path::new("/repo"),
-            Some(""),
-            Some(""),
-            None,
-            false,
-        );
-
-        assert!(params.get("model").is_none());
-        assert!(params.get("effort").is_none());
-    }
-
-    #[test]
-    fn turn_start_input_is_text_only_without_attachments() {
-        let params = turn_start_params(
-            "thread-1",
-            "Inspect",
-            &[],
-            Path::new("/repo"),
-            None,
-            None,
-            None,
-            false,
-        );
-
-        assert_eq!(
-            params["input"],
-            json!([{ "type": "text", "text": "Inspect" }])
-        );
-    }
-
-    #[test]
-    fn turn_start_appends_image_input_items_as_data_urls() {
-        let attachments = [Attachment {
-            media_type: "image/png".to_owned(),
-            data: "Zm9v".to_owned(),
-        }];
-        let params = turn_start_params(
-            "thread-1",
-            "What is this?",
-            &attachments,
-            Path::new("/repo"),
-            None,
-            None,
-            None,
-            false,
-        );
-
-        assert_eq!(
-            params["input"],
-            json!([
-                { "type": "text", "text": "What is this?" },
-                { "type": "image", "url": "data:image/png;base64,Zm9v" }
-            ])
-        );
-    }
-
-    #[test]
-    fn file_approval_uses_proposed_changes_from_started_item() {
-        let mut item_tools = HashMap::new();
-        item_tools.insert(
-            "item-1".to_owned(),
-            (
-                "Edit".to_owned(),
-                json!({ "changes": [{ "path": "src/main.rs", "kind": "update" }] }),
-            ),
-        );
-
-        let (name, input) = approval_tool_context(
-            "item/fileChange/requestApproval",
-            &json!({
-                "itemId": "item-1",
-                "reason": "Apply the requested fix"
-            }),
-            &item_tools,
-        );
-
-        assert_eq!(name, "Edit");
-        assert_eq!(input["changes"][0]["path"], "src/main.rs");
-    }
-
-    #[test]
-    fn file_approval_fallback_preserves_request_context() {
-        let (name, input) = approval_tool_context(
-            "item/fileChange/requestApproval",
-            &json!({
-                "itemId": "item-1",
-                "reason": "Write outside the current root",
-                "grantRoot": "/other"
-            }),
-            &HashMap::new(),
-        );
-
-        assert_eq!(name, "Edit");
-        assert_eq!(input["reason"], "Write outside the current root");
-        assert_eq!(input["grantRoot"], "/other");
-    }
-
-    #[test]
-    fn confirm_changes_parks_safe_codex_requests_for_the_user() {
-        let decision = automatic_permission_decision(
-            &PermissionPolicy::confirm_changes(),
-            "Bash",
-            &json!({ "command": "cargo test" }),
-        );
-
-        assert!(decision.is_none());
-    }
-
-    #[test]
-    fn autonomous_mode_auto_allows_safe_codex_requests() {
-        let policy = PermissionPolicy::with_mode(crate::permission::PermissionMode::Autonomous);
-        let decision =
-            automatic_permission_decision(&policy, "Bash", &json!({ "command": "cargo test" }));
-
-        assert_eq!(decision, Some(Decision::Allow));
-    }
-
-    #[test]
-    fn autonomous_mode_cannot_bypass_destructive_floor() {
-        let policy = PermissionPolicy::with_mode(crate::permission::PermissionMode::Autonomous);
-        let decision =
-            automatic_permission_decision(&policy, "Bash", &json!({ "command": "rm -rf /" }));
-
-        assert!(matches!(decision, Some(Decision::Deny(_))));
-    }
-}
+mod tests;

@@ -16,8 +16,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - [x] Add direct Resume to Project Overview and verify that the Morning Report treats recovered phases as queued.
 - [x] Reconcile verified existing pull requests on Project Overview and show retained staged, unstaged, and untracked worktree changes.
 - [x] Add phase-level recovery guidance for provider errors, interruptions, and delivery on Project Overview.
-- [ ] Continue semantic review of the remaining source comments with `/delete-comment`. See [the first pass](../docs/comment-audit.md).
-- [ ] Split oversized execution/session modules, especially commands/run_queue.rs, commands/agent.rs, claude_session.rs, codex_session.rs, epic.rs, and run_executor.rs.
+- [x] Complete the second source-comment cleanup pass. See [the comment audit](../docs/comment-audit.md).
+- [ ] Review remaining compatibility and implementation notes with `/delete-comment`.
+- [x] Split oversized Rust production modules into files organized by responsibility.
+- [x] Split the epic tests into focused parsing, editing, and loop ID suites.
+- [x] Clear the comment ratchet on PR #128 and preserve the module boundaries in an ADR.
 - [ ] Smoke-test queued-loop continuation with live Codex/Claude after interruption; verify retained edits and shared state.
 - [ ] Smoke-test the verified commit retry and post-PR completion with a live draft PR.
 - [x] Add safe legacy run worktree relocation and fix delivery reporting for retained branches.
@@ -51,10 +54,20 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - **Completed**: 2026-12-06
 - **Summary**: Revalidate the saved pull request URL, branch, and head commit immediately before recording delivery completion. Add a retry regression for a changed PR head and remove comments rejected by CI.
 
+### 2026-12-06 — Surface pending input and expand project conversations
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Added picker and rail indicators, made Stop clear pending requests and record a distinct transcript outcome, and gave the drawer a full-width mode that keeps the active conversation mounted.
+
 ### 2026-12-06 — Trial task-first Codex runs
 - **Status**: completed
 - **Completed**: 2026-12-06
 - **Summary**: Added PRD-free Codex tasks to Project Overview with isolated worktrees, saved diffs, and recovery reasons, then verified the workflow with a live Codex run in a temporary repository.
+
+### 2026-12-05 — Refactor Rust backend for maintainability
+- **Status**: completed
+- **Completed**: 2026-12-05
+- **Summary**: Split the largest backend files by responsibility, moved tests beside their implementation, and simplified transcript filtering and Codex request construction.
 
 ### 2026-11-24 — Harden operational state import and recovery
 - **Status**: completed
@@ -75,10 +88,3 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - **Status**: completed
 - **Completed**: 2026-10-30
 - **Summary**: Packaged shared SQLite operational state, interrupted-loop continuation, editable budgets, sub-agent activity, and shared writing guidance. Integrated the merged handoff implementation before final verification. Runtime execution and delivery snapshots remain local.
-
-### 2026-10-30 — Adjust stopped-run budgets
-- **Status**: completed
-- **Completed**: 2026-10-30
-- Added an existing-run budget editor for token and time limits; save limits before continuing unfinished phases. Active runs reject budget updates.
-- Validation: TypeScript type-check passed; backend budget tests recorded in session results.
-- Follow-up: smoke-test a real resource-limit stop, budget increase, and continuation in the desktop app.

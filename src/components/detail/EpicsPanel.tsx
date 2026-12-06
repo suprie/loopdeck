@@ -140,7 +140,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   /** Stable execution IDs checked in the overnight-run phase picker, in
    * selection order (prd-run-queue Phase 5). */
   const [selectedForRun, setSelectedForRun] = useState<string[]>([]);
-  /** Which create-spec dialog is open: "epic" | "prd", or null when closed. */
   const [createMode, setCreateMode] = useState<"epic" | "prd" | null>(null);
   /** Slug of the epic whose reorder dialog is open, or null when closed. */
   const [reorderingEpic, setReorderingEpic] = useState<string | null>(null);
@@ -160,8 +159,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
     [epics, progress],
   );
 
-  // Stable ID -> title, so the run-queue view can show human-readable phase
-  // names instead of raw execution IDs.
   const idToTitle = useMemo(() => buildIdToTitle(epics), [epics]);
 
   // Derived progress is a best-effort enrichment: a project still in legacy
@@ -282,7 +279,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
         prdFile,
         loop.title,
       );
-      // Optimistic local update: flip the checked flag in place.
       setEpics((prev) =>
         prev.map((e) =>
           e.slug === epicSlug
@@ -621,7 +617,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                         <PrdContent projectPath={projectPath} relPath={prdKey} />
                       </TabsContent>
 
-                      {/* Checklist — the existing toggle/promote phase list */}
                       <TabsContent value="checklist">
                         <div className="space-y-3">
                           {prd.phases.map((phase) => (

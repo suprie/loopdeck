@@ -782,9 +782,7 @@ pub fn terminal_outcome_for_error(error: &crate::error::AppError) -> TerminalOut
     match error {
         crate::error::AppError::Limit(_) => TerminalOutcome::Killed,
         crate::error::AppError::TurnParked { .. } => TerminalOutcome::Cancelled,
-        crate::error::AppError::Agent(message)
-            if message.to_ascii_lowercase().contains("interrupted") =>
-        {
+        crate::error::AppError::TurnStopped | crate::error::AppError::TurnInterrupted => {
             TerminalOutcome::Interrupted
         }
         _ => TerminalOutcome::Error,

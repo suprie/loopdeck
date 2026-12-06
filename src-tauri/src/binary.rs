@@ -253,7 +253,6 @@ mod tests {
         std::fs::set_permissions(&bin, perms).unwrap();
 
         let dir_s = dir.to_str().expect("temp dir is utf-8");
-        // Relative junk first, then the absolute temp dir holding the binary.
         let pv = path_var(&[".", "", "relative", dir_s]);
         let resolved = resolve_in("ld-mix-bin", &pv)
             .expect("must resolve from the absolute temp dir, skipping relative entries");
