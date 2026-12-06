@@ -142,6 +142,7 @@ pub(super) fn record_handoff_citations(
 }
 pub(super) fn terminate_session(state: &AppState, path: &Path) -> Result<(), AppError> {
     let session = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?

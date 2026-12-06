@@ -31,7 +31,11 @@ pub async fn inspect_run_recovery(
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
     let (plan, active) = {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state
+            .runs
+            .run_handles
+            .lock()
+            .map_err(|_| AppError::LockError)?;
         let plan = runplan::load(&root)?
             .filter(|plan| plan.id == plan_id)
             .ok_or_else(|| {
@@ -48,7 +52,11 @@ pub async fn inspect_run_recovery(
     let mut recovered = false;
     let mut reconciliation_error = None;
     if !drafts.is_empty() {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state
+            .runs
+            .run_handles
+            .lock()
+            .map_err(|_| AppError::LockError)?;
         if !handles.contains_key(&key) && runplan::load(&root)?.as_ref() == Some(&plan) {
             for (index, draft) in drafts {
                 match adopt_verified_delivery(&root, &plan, index, draft) {
@@ -289,7 +297,11 @@ pub(super) fn lock_inactive_run<'a>(
     active_error: &str,
 ) -> Result<MutexGuard<'a, HashMap<PathBuf, RunHandle>>, AppError> {
     let key = operational_store::project_root(root);
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(active_error.into()));
     }

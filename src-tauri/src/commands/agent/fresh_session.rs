@@ -24,6 +24,7 @@ pub(crate) async fn spawn_fresh(
 ) -> Result<Arc<tokio::sync::Mutex<HarnessSession>>, AppError> {
     {
         let map_guard = state
+            .sessions
             .claude_sessions
             .lock()
             .map_err(|_| AppError::LockError)?;
@@ -37,6 +38,7 @@ pub(crate) async fn spawn_fresh(
     }
 
     let dropped = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?
@@ -103,6 +105,7 @@ pub(crate) fn spawn_fresh_with_config_resume(
     }
     let arc = Arc::new(tokio::sync::Mutex::new(session));
     state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?

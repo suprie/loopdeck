@@ -243,6 +243,7 @@ pub async fn agent_promote_to_active(
     // The session map is keyed by the canonical root (installed by the agent
     // pipeline), so removing by `root` matches.
     let removed = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?
@@ -270,6 +271,7 @@ pub async fn agent_reset_session(path: String, state: State<'_, AppState>) -> Re
     // here → `ClaudeSession::Drop` closes stdin and reaps the child. The map
     // is keyed by the canonical root (installed by the agent pipeline).
     let removed = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?
@@ -331,6 +333,7 @@ pub async fn agent_answer_question(
     // stops reporting it as pending.
     let sender = {
         let guard = state
+            .sessions
             .pending_answers
             .lock()
             .map_err(|_| AppError::LockError)?;
@@ -416,6 +419,7 @@ pub async fn agent_answer_permission(
     // `agent_pending_permission` stops reporting it as pending.
     let sender = {
         let guard = state
+            .sessions
             .pending_permissions
             .lock()
             .map_err(|_| AppError::LockError)?;
@@ -511,6 +515,7 @@ pub async fn agent_answer_plan(
     // own answer) rather than consuming it on behalf of a stale request.
     let sender = {
         let guard = state
+            .sessions
             .pending_plans
             .lock()
             .map_err(|_| AppError::LockError)?;
