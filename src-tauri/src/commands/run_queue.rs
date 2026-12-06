@@ -1,14 +1,15 @@
 use super::state::{fire_interrupt, resolve_root, AppState};
 use crate::error::AppError;
-use crate::run_executor::RunHandle;
+use crate::run_executor::budget::validate_budgets;
+use crate::run_executor::recovery::{lock_inactive_run, reconcile_inactive_execution};
+use crate::run_executor::{events, validate_output_topic, RunHandle};
 use crate::runplan::non_code::{
     apply_phase_pipelines, phase_artifact_dir, validate_phase_pipelines,
 };
-use crate::runplan::{InterviewStatus, RunBudgets, RunPhase, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::runplan::{InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
 use crate::{epic, handoff, limits, operational_store, scheduler};
 use crate::{execution, run_executor, runplan};
 use chrono::Utc;
-use recovery::{lock_inactive_run, reconcile_inactive_execution};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,41 +19,17 @@ use tauri::{AppHandle, Manager, State};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-mod events;
-mod executor;
 pub(crate) mod interview;
 pub(crate) mod recovery;
-mod worktree;
 
-pub(crate) use recovery::requeue_terminal_phase;
+pub(crate) use crate::run_executor::recovery::requeue_terminal_phase;
 #[cfg(test)]
-pub(crate) use worktree::ensure_phase_worktree;
+pub(crate) use crate::run_executor::worktree::ensure_phase_worktree;
 
 #[derive(Serialize)]
 pub struct RunQueueStatus {
     plan: Option<RunPlan>,
     active: bool,
-}
-
-fn validate_budgets(budgets: &RunBudgets) -> Result<(), AppError> {
-    for (name, value) in [
-        ("per-phase token cap", budgets.per_phase_token_cap),
-        (
-            "per-phase wall-clock cap",
-            budgets.per_phase_wall_clock_secs,
-        ),
-        (
-            "total-run wall-clock cap",
-            budgets.total_run_wall_clock_secs,
-        ),
-    ] {
-        if value == Some(0) {
-            return Err(AppError::RunPlan(format!(
-                "{name} must be greater than zero"
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Apply queue-time handoff topics to a freshly built plan
@@ -91,20 +68,6 @@ fn apply_handoff_topics(
             .find(|phase| phase.execution_id == configured.execution_id)
             .expect("validated phase id");
         phase.handoff_topic = Some(configured.topic);
-    }
-    Ok(())
-}
-
-fn validate_output_topic(
-    phase: &RunPhase,
-    output_type: handoff::OutputType,
-) -> Result<(), AppError> {
-    if !output_type.is_code_branch() && phase.handoff_topic.is_none() {
-        return Err(AppError::RunPlan(format!(
-            "phase \"{}\" requires a handoff topic for {} output",
-            phase.execution_id,
-            output_type.as_str()
-        )));
     }
     Ok(())
 }
@@ -367,7 +330,7 @@ pub async fn queue_run(
     let run_root = root.clone();
     tokio::spawn(async move {
         let state = app_handle.state::<AppState>();
-        let outcome = executor::execute_run(&app_handle, &state, &run_root, &cancel).await;
+        let outcome = run_executor::execute_run(&app_handle, &state, &run_root, &cancel).await;
         let (terminal_message, is_error) = match outcome {
             Ok(()) => ("Run queue finished".into(), false),
             Err(error) => {

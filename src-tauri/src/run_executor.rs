@@ -10,7 +10,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+pub(crate) mod budget;
+pub(crate) mod events;
+mod executor;
+pub(crate) mod phase_dispatch;
 mod prompts;
+pub(crate) mod recovery;
+pub(crate) mod worktree;
+
+pub(crate) use executor::execute_run;
+#[cfg(test)]
+pub(crate) use executor::terminate_session;
+pub use recovery::reconcile_running_phases;
 
 pub(crate) use prompts::{
     build_artifact_phase_prompt, build_batch_interview_prompt, build_codex_batch_interview_prompt,
@@ -238,105 +249,32 @@ pub(crate) fn build_run_plan(
     }
 }
 
-/// Startup reconciliation for **multiple** in-flight phases
-/// (`parallel-scheduling/restart-reconcile`, superseding the single-phase
-/// `Interrupted` downgrade).
-///
-/// A `Running` phase left on disk from a killed/crashed process is not
-/// actually running on a fresh process. Per the approved restart answer, the
-/// next queue attempt **auto-resumes** each phase whose worktree and saved
-/// provider session both survive — re-queuing it so the executor starts a
-/// fresh turn in the surviving tree. Anything less parks the phase with a
-/// reason for the morning report instead of guessing.
-///
-/// `queue_run` and `get_run_status` call this before deciding whether a run is
-/// active, so a stale `Running` phase can't block a new attempt forever.
-///
-/// Returns `true` if the plan was rewritten. A missing plan is a no-op.
-pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
-    let Some(mut plan) = runplan::load(repo_path)? else {
-        return Ok(false);
-    };
-    if !plan.phases.iter().any(|phase| {
-        matches!(
-            phase.status,
-            RunPhaseStatus::Running | RunPhaseStatus::Waiting
-        )
-    }) {
-        return Ok(false);
+pub(crate) fn validate_output_topic(
+    phase: &RunPhase,
+    output_type: crate::handoff::OutputType,
+) -> Result<(), AppError> {
+    if !output_type.is_code_branch() && phase.handoff_topic.is_none() {
+        return Err(AppError::RunPlan(format!(
+            "phase \"{}\" requires a handoff topic for {} output",
+            phase.execution_id,
+            output_type.as_str()
+        )));
     }
+    Ok(())
+}
 
-    let worktrees = if plan
-        .phases
-        .iter()
-        .any(|phase| phase.status == RunPhaseStatus::Running && phase.phase_kind.is_code())
-    {
-        crate::git::worktree_list(repo_path).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut changed = false;
-    for (index, phase) in plan.phases.iter_mut().enumerate() {
-        // A `Waiting` phase from a crashed run has no live turn to re-check
-        // it. Re-queue it so the next executor pass re-derives the hold and
-        // parks it if its upstream is terminal-bad, rather than waiting
-        // forever after a restart (`prd-agent-handoff` Phase 2).
-        if phase.status == RunPhaseStatus::Waiting {
-            phase.status =
-                crate::transition::transition_phase(phase.status, RunPhaseStatus::Queued)?;
-            changed = true;
-        }
-        if phase.status != RunPhaseStatus::Running {
-            continue;
-        }
-        let (workspace, workspace_survives) = if phase.phase_kind.is_code() {
-            let worktree = phase
-                .worktree_path
-                .as_ref()
-                .or(plan.environment.worktree_path.as_ref());
-            let survives = worktree.is_some_and(|path| {
-                path.is_dir() && (worktrees.is_empty() || worktrees.contains(path))
-            });
-            ("worktree", survives)
-        } else {
-            (
-                "artifact directory",
-                runplan::non_code::artifact_dir_survives(repo_path, &plan.id, index, phase),
-            )
-        };
-        let session_survives = phase.session_id.as_ref().is_some_and(|id| !id.is_empty());
-        match crate::scheduler::classify_interrupted_phase(workspace_survives, session_survives) {
-            crate::scheduler::ResumeDecision::AutoResume => {
-                phase.status =
-                    crate::transition::transition_phase(phase.status, RunPhaseStatus::Queued)?;
-                phase.resume_session_id = phase.session_id.clone();
-                phase.park_payload.get_or_insert_with(|| {
-                    format!(
-                        "resumed after app restart: {workspace} and provider session both survived"
-                    )
-                });
-                changed = true;
-            }
-            crate::scheduler::ResumeDecision::Park => {
-                let missing = match (workspace_survives, session_survives) {
-                    (false, false) => format!("{workspace} and provider session"),
-                    (false, true) => workspace.to_owned(),
-                    (true, false) => "saved provider session".into(),
-                    (true, true) => unreachable!(),
-                };
-                phase.status =
-                    crate::transition::transition_phase(phase.status, RunPhaseStatus::Parked)?;
-                phase.park_payload = Some(format!(
-                    "interrupted by app restart: {missing} did not survive; requeue to retry"
-                ));
-                changed = true;
-            }
-        }
+fn emit_phase_artifact(root: &Path, worktree: &Path, phase: &RunPhase) -> Result<(), AppError> {
+    validate_output_topic(phase, phase.output_type)?;
+    if let Some(topic) = phase.handoff_topic.as_deref() {
+        crate::handoff::copy_agent_artifact(
+            root,
+            worktree,
+            &phase.execution_id,
+            topic,
+            phase.output_type,
+        )?;
     }
-    if changed {
-        runplan::save(repo_path, &plan)?;
-    }
-    Ok(changed)
+    Ok(())
 }
 
 #[cfg(test)]
