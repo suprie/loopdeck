@@ -44,6 +44,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## History
 
+### 2026-12-06 — Recheck verified delivery before completion
+- **Status**: completed
+- **Completed**: 2026-12-06
+- **Summary**: Revalidate the saved pull request URL, branch, and head commit immediately before recording delivery completion. Add a retry regression for a changed PR head and remove comments rejected by CI.
+
 ### 2026-12-06 — Trial task-first Codex runs
 - **Status**: completed
 - **Completed**: 2026-12-06

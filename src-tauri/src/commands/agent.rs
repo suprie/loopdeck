@@ -2043,8 +2043,6 @@ pub(crate) async fn start_fresh_and_record_streaming_in_root_with_config_resume(
     )
     .await;
     drop(session);
-    // The provider may reject a saved session after the process starts.
-    // Return control to the queue before starting a fresh agent.
     if let Ok(response) = &outcome {
         if resume_session_id.is_some()
             && response.is_error

@@ -216,6 +216,15 @@ fn deliver_checkpoint(
         .clone()
         .ok_or("missing verification checkpoint")?;
     if let Some(url) = checkpoint.pr_url {
+        let commit = checkpoint
+            .commit
+            .as_deref()
+            .ok_or("the verified delivery commit is missing")?;
+        let current_url =
+            git::verified_pull_request(&record.worktree, &record.branch, commit, None)?;
+        if current_url != url {
+            return Err("the pull request URL changed since delivery was verified".into());
+        }
         return Ok(url);
     }
     for id in &record.execution_ids {
@@ -1179,6 +1188,7 @@ mod tests {
             assert_eq!(f.prd_checked(), Some(false));
             prs[0]["headRefOid"] = git::head_commit(&f.worktree).unwrap().into();
             std::env::set_var("GH_STUB_LIST", prs.to_string());
+            std::env::set_var("GH_STUB_CREATE_URL", "https://github.com/o/r/pull/7");
 
             let outcome = run_retry(&f.root, None).unwrap();
             assert_eq!(
@@ -1300,55 +1310,104 @@ mod tests {
 
     #[test]
     fn confirmed_pr_bookkeeping_replays_without_republishing_or_completing_a_sibling() {
-        let f = fixture("finalizing");
-        let mut record = f.record_failure(DeliveryStage::Pushed, false);
-        let mut plan = runplan::load(&f.root).unwrap().unwrap();
-        let loaded = execution::load(&f.root).unwrap();
-        let sibling = loaded
-            .state
-            .promote_loop_into_current(
-                "test-epic/sibling",
-                "Sibling",
-                loaded.state.history[0].origin.clone(),
-                Utc::now(),
-            )
-            .unwrap();
-        execution::save(&f.root, &sibling, loaded.state.revision).unwrap();
-        let commit = git::head_commit(&f.worktree).unwrap();
-        let url = "https://github.com/o/r/pull/62";
-        record.checkpoint = Some(DeliveryCheckpoint {
-            run_id: plan.id.clone(),
-            head: commit.clone(),
-            tree: String::new(),
-            base: String::new(),
-            commit: Some(commit),
-            pr_url: Some(url.into()),
+        with_stub_gh(|| {
+            let f = fixture("finalizing");
+            let mut record = f.record_failure(DeliveryStage::Pushed, false);
+            let mut plan = runplan::load(&f.root).unwrap().unwrap();
+            let loaded = execution::load(&f.root).unwrap();
+            let sibling = loaded
+                .state
+                .promote_loop_into_current(
+                    "test-epic/sibling",
+                    "Sibling",
+                    loaded.state.history[0].origin.clone(),
+                    Utc::now(),
+                )
+                .unwrap();
+            execution::save(&f.root, &sibling, loaded.state.revision).unwrap();
+            let commit = git::head_commit(&f.worktree).unwrap();
+            let url = "https://github.com/o/r/pull/62";
+            std::env::set_var("GH_STUB_CREATE_URL", url);
+            record.checkpoint = Some(DeliveryCheckpoint {
+                run_id: plan.id.clone(),
+                head: commit.clone(),
+                tree: String::new(),
+                base: String::new(),
+                commit: Some(commit),
+                pr_url: Some(url.into()),
+            });
+            record.stage = DeliveryStage::Finalizing;
+            let (file, _) = crate::epic::unique_loop_location(&f.root, LOOP_ID).unwrap();
+            let prd = f.root.join("docs/epics").join(file);
+            let spec = std::fs::read_to_string(&prd).unwrap();
+            std::fs::write(&prd, spec.replace(LOOP_ID, "test-epic/renamed")).unwrap();
+            assert!(finish(&f.root, &record, url, Some(&mut plan)).is_err());
+            assert_eq!(f.phase_status(), RunPhaseStatus::Parked);
+            std::fs::write(&prd, &spec).unwrap();
+            assert!(matches!(
+                run_retry(&f.root, Some(BRANCH)).unwrap(),
+                RetryOutcome::DeliveryCompleted { .. }
+            ));
+            finish(&f.root, &record, url, None).unwrap();
+            let state = execution::load(&f.root).unwrap().state;
+            assert_eq!(state.current.unwrap().id, "test-epic/sibling");
+            assert_eq!(
+                state
+                    .history
+                    .iter()
+                    .filter(|entry| entry.outcome == execution::Outcome::Completed)
+                    .count(),
+                1
+            );
+            assert_eq!(std::fs::read_to_string(prd).unwrap(), spec);
+            std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
         });
-        record.stage = DeliveryStage::Finalizing;
-        let (file, _) = crate::epic::unique_loop_location(&f.root, LOOP_ID).unwrap();
-        let prd = f.root.join("docs/epics").join(file);
-        let spec = std::fs::read_to_string(&prd).unwrap();
-        std::fs::write(&prd, spec.replace(LOOP_ID, "test-epic/renamed")).unwrap();
-        assert!(finish(&f.root, &record, url, Some(&mut plan)).is_err());
-        assert_eq!(f.phase_status(), RunPhaseStatus::Parked);
-        std::fs::write(&prd, &spec).unwrap();
-        assert!(matches!(
-            run_retry(&f.root, Some(BRANCH)).unwrap(),
-            RetryOutcome::DeliveryCompleted { .. }
-        ));
-        finish(&f.root, &record, url, None).unwrap();
-        let state = execution::load(&f.root).unwrap().state;
-        assert_eq!(state.current.unwrap().id, "test-epic/sibling");
-        assert_eq!(
-            state
-                .history
-                .iter()
-                .filter(|entry| entry.outcome == execution::Outcome::Completed)
-                .count(),
-            1
-        );
-        assert_eq!(std::fs::read_to_string(prd).unwrap(), spec);
-        std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn retry_rejects_a_saved_pr_whose_head_changed() {
+        with_stub_gh(|| {
+            let f = fixture("stale-pr-head");
+            let mut record = f.record_failure(DeliveryStage::Pushed, false);
+            let commit = git::head_commit(&f.worktree).unwrap();
+            let url = "https://github.com/o/r/pull/64";
+            record.stage = DeliveryStage::Finalizing;
+            record.checkpoint = Some(DeliveryCheckpoint {
+                run_id: runplan::load(&f.root).unwrap().unwrap().id,
+                head: commit.clone(),
+                tree: String::new(),
+                base: String::new(),
+                commit: Some(commit.clone()),
+                pr_url: Some(url.into()),
+            });
+            save(&f.root, &record).unwrap();
+            let mut evidence = serde_json::json!({
+                "url": url, "state": "OPEN", "isDraft": true,
+                "isCrossRepository": false, "headRefName": BRANCH,
+                "headRefOid": "different-head",
+            });
+            std::env::set_var("GH_STUB_LIST", evidence.to_string());
+            assert!(matches!(
+                run_retry(&f.root, Some(BRANCH)).unwrap(),
+                RetryOutcome::StillBlocked { reason, .. }
+                    if reason.contains("does not match")
+            ));
+            assert_eq!(f.prd_checked(), Some(false));
+            assert_eq!(f.phase_status(), RunPhaseStatus::Parked);
+            assert_eq!(
+                load_all(&f.root).unwrap()[0].stage,
+                DeliveryStage::Finalizing
+            );
+
+            evidence["headRefOid"] = commit.into();
+            std::env::set_var("GH_STUB_LIST", evidence.to_string());
+            assert!(matches!(
+                run_retry(&f.root, Some(BRANCH)).unwrap(),
+                RetryOutcome::DeliveryCompleted { .. }
+            ));
+            assert!(load_all(&f.root).unwrap().is_empty());
+            std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
+        });
     }
 
     #[test]
