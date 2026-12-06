@@ -39,6 +39,10 @@ export function NightRunTab({
 
   const title = (phase: RunPhase) => idToTitle[phase.execution_id] ?? phase.execution_id;
   const runningPhase = plan.phases.find((phase) => phase.status === "running");
+  const includesCode = plan.phases.some((phase) => (phase.phase_kind ?? "code-branch") === "code-branch");
+  const includesArtifacts = plan.phases.some((phase) => phase.phase_kind && phase.phase_kind !== "code-branch");
+  const keepsWorktree = plan.environment.worktree_kept
+    && (plan.environment.worktree_path || plan.phases.some((phase) => phase.worktree_path));
   const workerState = active
     ? runningPhase
       ? "Running"
@@ -55,7 +59,7 @@ export function NightRunTab({
         <span className="text-[10px] text-muted-foreground">
           {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
           {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
-          {plan.environment.worktree_kept ? " · worktree kept for review" : ""}
+          {keepsWorktree ? " · worktree kept for review" : ""}
         </span>
       </div>
 
@@ -74,7 +78,9 @@ export function NightRunTab({
             <strong className="font-medium text-foreground">Worker:</strong> configured Codex/agent profile
           </span>
           <span>
-            <strong className="font-medium text-foreground">Workspace:</strong> managed worktree
+            <strong className="font-medium text-foreground">Workspace:</strong>{" "}
+            {includesCode ? "Managed worktree" : <code>.loopdeck/artifacts/</code>}
+            {includesCode && includesArtifacts && <> and <code>.loopdeck/artifacts/</code></>}
           </span>
           {runningPhase && (
             <span className="sm:col-span-2">
@@ -84,7 +90,7 @@ export function NightRunTab({
         </div>
         <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
           Open <span className="font-medium text-foreground">Worker activity</span> below for the live
-          transcript and tool activity. Changes are isolated until the run is reviewed.
+          transcript and tool activity.
         </p>
       </div>
 

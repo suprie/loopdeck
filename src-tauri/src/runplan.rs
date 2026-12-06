@@ -15,6 +15,10 @@
 //! executor), not the mix of CLI + UI callers `execution.yaml` supports.
 
 mod adjudication;
+pub(crate) mod non_code;
+
+pub use adjudication::Review;
+pub use non_code::{PhasePipeline, RunPhaseKind};
 
 use crate::error::AppError;
 use crate::handoff::{HandoffLedgerEntry, OutputType};
@@ -133,6 +137,12 @@ pub struct RunPhase {
     pub execution_id: String,
     #[serde(default = "default_status")]
     pub status: RunPhaseStatus,
+    #[serde(default, skip_serializing_if = "RunPhaseKind::is_code")]
+    pub phase_kind: RunPhaseKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_phase_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<Review>,
     /// Number of provider dispatches attempted for this phase.
     #[serde(default)]
     pub attempt: u32,
@@ -371,6 +381,8 @@ pub struct PhaseReportEntry {
     pub assigned_agent: Option<String>,
     /// Extracted from `park_payload` for Completed phases that shipped a draft PR.
     pub draft_pr_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_path: Option<PathBuf>,
     /// The park/kill/fail reason, verbatim from `park_payload`.
     pub reason: Option<String>,
     /// Per-role attribution: the roster entry *name* captured at queue time
@@ -425,14 +437,30 @@ impl RunReport {
         let phases = plan
             .phases
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(index, p)| {
                 let (verdict, draft_pr_url) = derive_verdict(p);
+                let artifact_path = if p.status == RunPhaseStatus::Completed {
+                    let filename = match p.phase_kind {
+                        RunPhaseKind::Doc | RunPhaseKind::Content => Some(non_code::ARTIFACT_FILE),
+                        RunPhaseKind::ReviewGate => Some(non_code::APPROVED_FILE),
+                        RunPhaseKind::CodeBranch => None,
+                    };
+                    filename.and_then(|filename| {
+                        non_code::phase_artifact_dir(Path::new(""), &plan, index)
+                            .ok()
+                            .map(|dir| dir.join(filename))
+                    })
+                } else {
+                    None
+                };
                 PhaseReportEntry {
                     execution_id: p.execution_id.clone(),
                     status: p.status,
                     verdict,
                     assigned_agent: p.assigned_agent.clone(),
                     draft_pr_url,
+                    artifact_path,
                     reason: p.park_payload.clone(),
                     assigned_agent_name: p.assigned_agent_name.clone(),
                     token_usage: p.token_usage,
@@ -440,11 +468,12 @@ impl RunReport {
                 }
             })
             .collect();
+        let adjudications = adjudication::from_phases(&plan.phases);
         Self {
             plan,
             phases,
             audit,
-            adjudications: Vec::new(),
+            adjudications,
             handoffs: Vec::new(),
         }
     }

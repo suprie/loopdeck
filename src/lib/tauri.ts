@@ -29,6 +29,7 @@ import type {
   PhaseAgentAssignment,
   PhaseHandoffTopic,
   OutputType,
+  PhasePipeline,
   RunPlan,
   RunReport,
   RunQueueStatus,
@@ -289,6 +290,7 @@ export async function exportExecutionSummary(path: string): Promise<string> {
  * `code-branch`. A `doc` or `content` phase needs a `handoffTopics` entry.
  * `maxConcurrency` (prd-parallel-scheduling Phase 2) bounds concurrent phase
  * turns; omit to keep the backend's four-phase default.
+ * `phasePipelines` configures document authors, content authors, and review gates.
  */
 export async function createRunPlan(
   path: string,
@@ -300,6 +302,7 @@ export async function createRunPlan(
   handoffTopics: PhaseHandoffTopic[] = [],
   maxConcurrency?: number,
   dependencies?: Record<string, string[]>,
+  phasePipelines?: PhasePipeline[],
   outputTypes?: Record<string, OutputType>,
 ): Promise<RunPlan> {
   return invoke<RunPlan>("create_run_plan", {
@@ -312,6 +315,7 @@ export async function createRunPlan(
     handoffTopics,
     maxConcurrency,
     dependencies,
+    phasePipelines,
     outputTypes,
   });
 }
