@@ -43,7 +43,9 @@ use crate::runplan::non_code::{
     create_phase_artifact_dir, parse_review, phase_artifact_dir, publish_approved_artifact,
     read_artifact, validate_phase_pipelines,
 };
-use crate::runplan::{self, InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::runplan::{
+    self, InterviewStatus, RunBudgets, RunPhase, RunPhaseStatus, RunPlan, StallPolicy,
+};
 use crate::scheduler;
 use chrono::Utc;
 use serde::Serialize;
@@ -327,19 +329,17 @@ fn record_handoff(root: &Path, branch: &str, worktree: &Path, pr_url: &str) {
 /// project's persistent handoff store. Validation and duplicate detection
 /// live in `handoff`; a missing or mismatched artifact errors so the executor
 /// can park the phase without losing the original.
-fn emit_phase_artifact(
-    root: &Path,
-    worktree: &Path,
-    execution_id: &str,
-    topic: Option<&str>,
-) -> Result<(), AppError> {
-    // Handoffs are opt-in per phase (`prd-agent-handoff` Phase 1): a phase
-    // without a configured topic has no artifact contract, so legacy plans
-    // keep executing unchanged (ADR-3).
-    let Some(topic) = topic else {
-        return Ok(());
-    };
-    handoff::copy_agent_artifact(root, worktree, execution_id, topic)?;
+fn emit_phase_artifact(root: &Path, worktree: &Path, phase: &RunPhase) -> Result<(), AppError> {
+    validate_output_topic(phase, phase.output_type)?;
+    if let Some(topic) = phase.handoff_topic.as_deref() {
+        handoff::copy_agent_artifact(
+            root,
+            worktree,
+            &phase.execution_id,
+            topic,
+            phase.output_type,
+        )?;
+    }
     Ok(())
 }
 
@@ -653,6 +653,40 @@ fn apply_handoff_topics(
     Ok(())
 }
 
+fn validate_output_topic(
+    phase: &RunPhase,
+    output_type: handoff::OutputType,
+) -> Result<(), AppError> {
+    if !output_type.is_code_branch() && phase.handoff_topic.is_none() {
+        return Err(AppError::RunPlan(format!(
+            "phase \"{}\" requires a handoff topic for {} output",
+            phase.execution_id,
+            output_type.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn apply_output_types(
+    plan: &mut RunPlan,
+    output_types: HashMap<String, handoff::OutputType>,
+) -> Result<(), AppError> {
+    for (id, output_type) in output_types {
+        let phase = plan
+            .phases
+            .iter_mut()
+            .find(|phase| phase.execution_id == id)
+            .ok_or_else(|| {
+                AppError::RunPlan(format!(
+                    "output type references phase \"{id}\", which is not part of this plan"
+                ))
+            })?;
+        validate_output_topic(phase, output_type)?;
+        phase.output_type = output_type;
+    }
+    Ok(())
+}
+
 /// Build and persist a new `.loopdeck/run-plan.yaml` from a picker selection
 /// (Phase 5): the phases the user checked, in the order they were selected,
 /// under one queue-time `stall_policy` and draft-PR consent.
@@ -687,6 +721,7 @@ pub async fn create_run_plan(
     assignments: Option<Vec<runplan::PhaseAgentAssignment>>,
     handoff_topics: Option<Vec<runplan::PhaseHandoffTopic>>,
     phase_pipelines: Option<Vec<runplan::PhasePipeline>>,
+    output_types: Option<HashMap<String, handoff::OutputType>>,
     // Maximum phases that may execute at once (`prd-parallel-scheduling`
     // Phase 2). `None` keeps the four-phase default; the picker may set any
     // value in 1..=MAX_RUN_MAX_CONCURRENCY.
@@ -795,6 +830,7 @@ pub async fn create_run_plan(
         &execution_ids,
         handoff_topics.unwrap_or_default(),
     )?;
+    apply_output_types(&mut plan, output_types.unwrap_or_default())?;
     if let Some(dependencies) = dependencies {
         plan.set_dependencies(dependencies)?;
     }
@@ -1114,16 +1150,8 @@ fn adopt_verified_delivery(
         }
         return Ok(matching_retry);
     }
-    if !matches!(
-        phase.status,
-        RunPhaseStatus::Completed | RunPhaseStatus::Delivered
-    ) {
-        emit_phase_artifact(
-            root,
-            worktree,
-            &phase.execution_id,
-            phase.handoff_topic.as_deref(),
-        )?;
+    if !terminal {
+        emit_phase_artifact(root, worktree, phase)?;
     }
     let record = delivery_retry::DeliveryRetryRecord {
         execution_ids: vec![phase.execution_id.clone()],
@@ -2245,6 +2273,12 @@ fn build_phase_prompt(
             "\n\nThis phase must write its required contract artifact to `.loopdeck/handoff-artifacts/{topic}.md`. If the general instructions above name a different artifact topic, this configured topic wins. Use YAML frontmatter with `artifact: {topic}`, `author_role` set to the assigned role name or `planner`, `phase: {}`, `type: report`, `created` as today's date, and a one-line `summary`; then include `## Summary` and concise sections matching `docs/epics/role-based-orchestration/handoff-artifact-contract.md`. Do not choose or derive a different topic.",
             phase.execution_id
         ));
+        if let Some(section) = phase.output_type.required_section() {
+            let output_type = phase.output_type.as_str();
+            prompt.push_str(&format!(
+                "\n\nAdd `output_type: {output_type}` to this artifact's YAML frontmatter. Write the output in a nonempty `## {section}` section.",
+            ));
+        }
     }
     let upstream: Vec<(&str, &str)> = phase
         .depends_on
@@ -2520,9 +2554,8 @@ fn apply_phase_outcome(
                 extract_verdict(report)
             };
             if verdict == Some(RunVerdict::Pass) {
-                let topic = plan.phases[index].handoff_topic.clone();
                 if let Err(error) =
-                    emit_phase_artifact(root, &outcome.workdir, &execution_id, topic.as_deref())
+                    emit_phase_artifact(root, &outcome.workdir, &plan.phases[index])
                 {
                     return park_phase(
                         root,
@@ -3571,6 +3604,7 @@ mod unattended_tests {
                 author_role: "planner".into(),
                 phase: "phase-a".into(),
                 artifact_type: handoff::ArtifactType::Plan,
+                output_type: handoff::OutputType::CodeBranch,
                 created: chrono::NaiveDate::from_ymd_opt(2026, 10, 30).unwrap(),
                 summary: "Upstream plan.".into(),
                 cites: vec![],
@@ -3672,6 +3706,74 @@ mod unattended_tests {
             .phases
             .iter()
             .all(|phase| phase.handoff_topic.is_none()));
+    }
+
+    #[test]
+    fn phase_prompt_uses_the_configured_output_contract() {
+        use handoff::OutputType;
+
+        let mut plan = parked_chain();
+        plan.phases[0].handoff_topic = Some("project-brief".into());
+        plan.phases[1].handoff_topic = Some("project-draft".into());
+        plan.phases[2].handoff_topic = Some("delivery-report".into());
+        apply_output_types(
+            &mut plan,
+            HashMap::from([
+                ("phase-a".into(), OutputType::Doc),
+                ("phase-b".into(), OutputType::Content),
+            ]),
+        )
+        .unwrap();
+
+        let loc = epic::LoopLocation {
+            epic: "test-epic".into(),
+            prd: "test-prd".into(),
+            phase: "Phase 1".into(),
+            title: "Test phase".into(),
+        };
+        for (index, topic, output_type, section) in [
+            (0, "project-brief", "doc", "Document"),
+            (1, "project-draft", "content", "Draft"),
+        ] {
+            let prompt = build_phase_prompt(&plan, index, &loc, "test-branch");
+            assert!(prompt.contains(&format!(".loopdeck/handoff-artifacts/{topic}.md")));
+            assert!(prompt.contains(&format!("`output_type: {output_type}`")));
+            assert!(prompt.contains(&format!("a nonempty `## {section}` section")));
+            assert!(prompt.contains("`type: report`"));
+        }
+
+        assert_eq!(plan.phases[2].output_type, OutputType::CodeBranch);
+        let legacy = build_phase_prompt(&plan, 2, &loc, "test-branch");
+        assert!(legacy.contains(".loopdeck/handoff-artifacts/delivery-report.md"));
+        assert!(!legacy.contains("output_type:"));
+    }
+
+    #[test]
+    fn output_type_requires_a_known_phase_and_topic_for_non_code() {
+        use handoff::OutputType;
+
+        let mut plan = parked_chain();
+        let unknown = apply_output_types(
+            &mut plan,
+            HashMap::from([("not-in-plan".into(), OutputType::Doc)]),
+        )
+        .unwrap_err();
+        assert!(unknown.to_string().contains("not part of this plan"));
+
+        let missing_topic = apply_output_types(
+            &mut plan,
+            HashMap::from([("phase-a".into(), OutputType::Content)]),
+        )
+        .unwrap_err();
+        assert!(missing_topic
+            .to_string()
+            .contains("requires a handoff topic"));
+        assert_eq!(plan.phases[0].output_type, OutputType::CodeBranch);
+        apply_output_types(
+            &mut plan,
+            HashMap::from([("phase-a".into(), OutputType::CodeBranch)]),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -3928,8 +4030,19 @@ mod unattended_tests {
         plan.phases[0].worktree_branch = Some(branch.clone());
         plan.phases[0].status = RunPhaseStatus::Queued;
         plan.phases[0].resume_session_id = Some("codex:saved".into());
+        plan.phases[0].handoff_topic = Some("recovered-doc".into());
+        plan.phases[0].output_type = handoff::OutputType::Doc;
         runplan::save(&dir, &plan).unwrap();
         std::fs::write(worktree.join("local.txt"), "keep me").unwrap();
+        let artifact_dir = worktree.join(".loopdeck/handoff-artifacts");
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        std::fs::write(
+            artifact_dir.join("recovered-doc.md"),
+            "---\nartifact: recovered-doc\nauthor_role: planner\nphase: sample/recovered\n\
+             type: report\noutput_type: doc\ncreated: 2026-11-28\nsummary: Recovered document\n\
+             ---\n## Summary\nRecovered document.\n\n## Document\nRecovered output.\n",
+        )
+        .unwrap();
 
         let make_evidence = |commit: String| {
             let rubric = delivery::rubric_from_phase_draft(
@@ -3963,6 +4076,11 @@ mod unattended_tests {
         let commit = git::head_commit(&worktree).unwrap();
         assert!(adopt_verified_delivery(&dir, &plan, 0, make_evidence(commit.clone())).unwrap());
         assert_eq!(delivery_retry::load_all(&dir).unwrap(), vec![retry]);
+        let artifact = handoff::load_artifact(&dir, "recovered-doc")
+            .unwrap()
+            .unwrap();
+        assert_eq!(artifact.record.output_type, handoff::OutputType::Doc);
+        assert!(artifact.body.contains("## Document\nRecovered output."));
         let updated = runplan::load(&dir).unwrap().unwrap();
         assert_eq!(updated.phases[0].status, RunPhaseStatus::Delivered);
         assert!(updated.phases[0].resume_session_id.is_none());

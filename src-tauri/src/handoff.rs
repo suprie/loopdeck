@@ -48,6 +48,8 @@ pub struct HandoffLedgerNode {
     pub author_role: String,
     pub phase: String,
     pub artifact_type: ArtifactType,
+    #[serde(default, skip_serializing_if = "OutputType::is_code_branch")]
+    pub output_type: OutputType,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,6 +120,38 @@ pub enum ArtifactType {
     Content,
 }
 
+/// The phase output contract, independent of the handoff's metadata `type`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputType {
+    #[default]
+    CodeBranch,
+    Doc,
+    Content,
+}
+
+impl OutputType {
+    pub fn is_code_branch(&self) -> bool {
+        *self == Self::CodeBranch
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CodeBranch => "code-branch",
+            Self::Doc => "doc",
+            Self::Content => "content",
+        }
+    }
+
+    pub fn required_section(self) -> Option<&'static str> {
+        match self {
+            Self::CodeBranch => None,
+            Self::Doc => Some("Document"),
+            Self::Content => Some("Draft"),
+        }
+    }
+}
+
 /// Machine-readable metadata carried by an artifact's YAML frontmatter.
 /// `path` is the durable path in the project's handoff store and is not
 /// duplicated in frontmatter.
@@ -128,6 +162,8 @@ pub struct ArtifactRecord {
     pub phase: String,
     #[serde(rename = "type")]
     pub artifact_type: ArtifactType,
+    #[serde(default, skip_serializing_if = "OutputType::is_code_branch")]
+    pub output_type: OutputType,
     pub created: chrono::NaiveDate,
     pub summary: String,
     #[serde(default)]
@@ -312,12 +348,20 @@ pub fn render_injection(consumer_id: &str, artifacts: &[InjectedArtifact]) -> St
         let record = &injected.artifact.record;
         let path = store_relative_path(&injected.topic);
         block.push_str(&format!(
-            "\n### {path}\n\n- Path: `{path}`\n- Author role: `{}`\n- Phase: `{}`\n- Type: `{}`\n\n{}\n",
+            "\n### {path}\n\n- Path: `{path}`\n- Author role: `{}`\n- Phase: `{}`\n- Type: `{}`\n",
             record.author_role,
             record.phase,
             artifact_type_label(record.artifact_type),
-            injected.artifact.body.trim_end(),
         ));
+        if !record.output_type.is_code_branch() {
+            block.push_str(&format!(
+                "- Output type: `{}`\n",
+                record.output_type.as_str()
+            ));
+        }
+        block.push('\n');
+        block.push_str(injected.artifact.body.trim_end());
+        block.push('\n');
     }
     block
 }
@@ -477,6 +521,7 @@ pub fn save_artifact(repo_path: &Path, artifact: &Artifact) -> Result<(), AppErr
         author_role: artifact.record.author_role.clone(),
         phase: artifact.record.phase.clone(),
         artifact_type: artifact.record.artifact_type,
+        output_type: artifact.record.output_type,
     });
     ledger.links.extend(
         artifact
@@ -500,6 +545,7 @@ pub fn copy_agent_artifact(
     worktree: &Path,
     phase: &str,
     topic: &str,
+    expected_output_type: OutputType,
 ) -> Result<Artifact, AppError> {
     let topic = topic_for_phase(topic);
     if topic.is_empty() {
@@ -520,6 +566,13 @@ pub fn copy_agent_artifact(
         return Err(AppError::RunPlan(format!(
             "handoff artifact {} declares phase \"{}\", expected \"{phase}\"",
             artifact.record.artifact, artifact.record.phase
+        )));
+    }
+    if artifact.record.output_type != expected_output_type {
+        return Err(AppError::RunPlan(format!(
+            "handoff artifact {topic} declares output_type \"{}\", expected \"{}\"",
+            artifact.record.output_type.as_str(),
+            expected_output_type.as_str(),
         )));
     }
     let destination = artifact_path(repo_path, &topic)?;
@@ -617,7 +670,7 @@ fn normalize_schema_headings(artifact: &mut Artifact) {
     let mut sections: Vec<Section> = Vec::new();
     for line in artifact.body.lines() {
         if let Some(title) = line.strip_prefix("## ") {
-            let heading = match canonical_section(title) {
+            let heading = match canonical_section(title, artifact.record.output_type) {
                 Some(canonical) => format!("## {canonical}"),
                 None => format!("### {}", title.trim()),
             };
@@ -699,7 +752,7 @@ fn normalize_schema_headings(artifact: &mut Artifact) {
 
 /// Map a free-form heading to the contract's canonical section name. Matching
 /// is case-insensitive and tolerant of whitespace and a trailing colon.
-fn canonical_section(title: &str) -> Option<&'static str> {
+fn canonical_section(title: &str, output_type: OutputType) -> Option<&'static str> {
     let normalized = title.trim().trim_end_matches(':').to_ascii_lowercase();
     let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
     match normalized.as_str() {
@@ -708,7 +761,9 @@ fn canonical_section(title: &str) -> Option<&'static str> {
         "constraint" | "constraints" | "limitation" | "limitations" => Some("Constraints"),
         "non-goal" | "non-goals" | "non goal" | "non goals" => Some("Non-Goals"),
         "open question" | "open questions" | "question" | "questions" => Some("Open Questions"),
-        _ => None,
+        _ => output_type
+            .required_section()
+            .filter(|section| section.eq_ignore_ascii_case(&normalized)),
     }
 }
 
@@ -771,6 +826,22 @@ fn validate_artifact(artifact: &Artifact, expected_topic: Option<&str>) -> Resul
             "handoff artifact {} is missing the required ## Non-Goals section",
             record.artifact
         )));
+    }
+    if let Some(section) = record.output_type.required_section() {
+        let has_payload = artifact
+            .body
+            .lines()
+            .skip_while(|line| line.strip_prefix("## ") != Some(section))
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .any(|line| !line.trim().is_empty());
+        if !has_payload {
+            return Err(AppError::RunPlan(format!(
+                "handoff artifact {} requires a nonempty ## {section} section for output_type \"{}\"",
+                record.artifact,
+                record.output_type.as_str(),
+            )));
+        }
     }
     let sections = headings.len();
     if sections > 8 {
@@ -877,6 +948,7 @@ mod tests {
                 author_role: "engineering-manager".into(),
                 phase: phase.into(),
                 artifact_type,
+                output_type: OutputType::CodeBranch,
                 created: chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap(),
                 summary: "A valid handoff artifact".into(),
                 cites: vec![],
@@ -900,6 +972,10 @@ mod tests {
         assert_eq!(loaded.record.artifact, "store-model");
         assert_eq!(loaded.record.author_role, "engineering-manager");
         assert_eq!(loaded.record.artifact_type, ArtifactType::Plan);
+        assert_eq!(loaded.record.output_type, OutputType::CodeBranch);
+        assert!(!std::fs::read_to_string(&loaded.record.path)
+            .unwrap()
+            .contains("output_type:"));
         assert_eq!(loaded.record.phase, original.record.phase);
         assert_eq!(loaded.body, original.body);
         assert_eq!(
@@ -925,6 +1001,7 @@ mod tests {
                 author_role: "planner".into(),
                 phase: "epic/plan".into(),
                 artifact_type: ArtifactType::Plan,
+                output_type: OutputType::CodeBranch,
             }],
             links: vec![HandoffLedgerLink {
                 from_topic: "upstream-plan".into(),
@@ -944,6 +1021,7 @@ mod tests {
         let raw = std::fs::read_to_string(ledger_path(&dir)).unwrap();
         assert!(raw.contains("\"nodes\""));
         assert!(raw.contains("\"links\""));
+        assert!(!raw.contains("\"output_type\""));
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -991,6 +1069,7 @@ mod tests {
             &worktree,
             "agent-handoff/store-model",
             "agent-handoff-store-model",
+            OutputType::CodeBranch,
         )
         .unwrap();
         assert_eq!(
@@ -1013,7 +1092,13 @@ mod tests {
         let source = worktree.join(".loopdeck/handoff-artifacts/drifted.md");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, contents).unwrap();
-        copy_agent_artifact(root, worktree, "agent-handoff/artifact-write", "drifted")
+        copy_agent_artifact(
+            root,
+            worktree,
+            "agent-handoff/artifact-write",
+            "drifted",
+            OutputType::CodeBranch,
+        )
     }
 
     /// The executor, not the agent, owns the schema headings (spike finding:
@@ -1061,9 +1146,94 @@ mod tests {
     #[test]
     fn copy_rejects_a_missing_configured_topic() {
         let root = std::env::temp_dir().join(format!("loopdeck-topic-{}", uuid::Uuid::new_v4()));
-        let error = copy_agent_artifact(&root, &root, "agent-handoff/artifact-write", "")
-            .expect_err("empty topic must not derive one from the phase id");
+        let error = copy_agent_artifact(
+            &root,
+            &root,
+            "agent-handoff/artifact-write",
+            "",
+            OutputType::CodeBranch,
+        )
+        .expect_err("empty topic must not derive one from the phase id");
         assert!(error.to_string().contains("no configured handoff topic"));
+    }
+
+    #[test]
+    fn typed_outputs_keep_their_payload_and_legacy_metadata() {
+        let root = std::env::temp_dir().join(format!("loopdeck-outputs-{}", uuid::Uuid::new_v4()));
+        let worktree = root.join("worktree");
+        let staging = worktree.join(".loopdeck/handoff-artifacts");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        for (output_type, label, section) in [
+            (OutputType::Doc, "doc", "Document"),
+            (OutputType::Content, "content", "Draft"),
+        ] {
+            let topic = format!("example-{label}");
+            let source = staging.join(format!("{topic}.md"));
+            let mut written = artifact(&topic, "epic/phase", ArtifactType::Plan);
+            written.record.output_type = output_type;
+            written.body = format!(
+                "{}\n\n## {section}\nHere is the phase output.",
+                written.body
+            );
+            let markdown = render_artifact(&written).unwrap();
+            assert!(markdown.contains("\ntype: plan\n"));
+            assert!(markdown.contains(&format!("\noutput_type: {label}\n")));
+            std::fs::write(source, markdown).unwrap();
+
+            let mismatch = copy_agent_artifact(
+                &root,
+                &worktree,
+                "epic/phase",
+                &topic,
+                OutputType::CodeBranch,
+            )
+            .unwrap_err();
+            assert!(mismatch.to_string().contains("expected \"code-branch\""));
+            assert!(load_artifact(&root, &topic).unwrap().is_none());
+
+            copy_agent_artifact(&root, &worktree, "epic/phase", &topic, output_type).unwrap();
+            let persisted = load_artifact(&root, &topic).unwrap().unwrap();
+            assert_eq!(persisted.record.artifact_type, ArtifactType::Plan);
+            assert_eq!(persisted.record.output_type, output_type);
+            assert_eq!(persisted.body, written.body);
+            assert!(citable_elements(&persisted).contains(&section.to_owned()));
+            let injection = render_injection(
+                "epic/consumer",
+                &[InjectedArtifact {
+                    topic,
+                    artifact: persisted,
+                }],
+            );
+            assert!(injection.contains(&format!("- Output type: `{label}`\n")));
+        }
+
+        let ledger = load_ledger(&root).unwrap();
+        assert_eq!(ledger.nodes[0].output_type, OutputType::Doc);
+        assert_eq!(ledger.nodes[1].output_type, OutputType::Content);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn typed_outputs_reject_missing_or_empty_payload_sections() {
+        for (output_type, section, other) in [
+            (OutputType::Doc, "Document", "Draft"),
+            (OutputType::Content, "Draft", "Document"),
+        ] {
+            let mut written = artifact("example", "epic/phase", ArtifactType::Report);
+            written.record.output_type = output_type;
+            for body in [
+                format!("## Summary\nNotes.\n\n## {other}\nHere is the wrong output."),
+                format!("## Summary\nNotes.\n\n## {section}\n  \n\n## Constraints\nDetails."),
+            ] {
+                written.body = body;
+                let markdown = render_artifact(&written).unwrap();
+                let error = parse_artifact(&markdown, "example", PathBuf::new()).unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains(&format!("nonempty ## {section}")));
+            }
+        }
     }
 
     #[test]

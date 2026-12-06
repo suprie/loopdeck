@@ -28,6 +28,7 @@ import type {
   RunBudgets,
   PhaseAgentAssignment,
   PhaseHandoffTopic,
+  OutputType,
   PhasePipeline,
   RunPlan,
   RunReport,
@@ -285,6 +286,8 @@ export async function exportExecutionSummary(path: string): Promise<string> {
  * `handoffTopics` (prd-agent-handoff Phase 1) opts phases into a contract
  * artifact; unlisted phases emit nothing. Each topic is a unique kebab-case
  * slug fixed at queue time.
+ * `outputTypes` selects phase outputs by execution ID. Omitted entries use
+ * `code-branch`. A `doc` or `content` phase needs a `handoffTopics` entry.
  * `maxConcurrency` (prd-parallel-scheduling Phase 2) bounds concurrent phase
  * turns; omit to keep the backend's four-phase default.
  * `phasePipelines` configures document authors, content authors, and review gates.
@@ -300,6 +303,7 @@ export async function createRunPlan(
   maxConcurrency?: number,
   dependencies?: Record<string, string[]>,
   phasePipelines?: PhasePipeline[],
+  outputTypes?: Record<string, OutputType>,
 ): Promise<RunPlan> {
   return invoke<RunPlan>("create_run_plan", {
     path,
@@ -312,6 +316,7 @@ export async function createRunPlan(
     maxConcurrency,
     dependencies,
     phasePipelines,
+    outputTypes,
   });
 }
 
