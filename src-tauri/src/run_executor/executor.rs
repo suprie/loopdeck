@@ -276,6 +276,7 @@ fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) {
 
 pub(crate) fn terminate_session(state: &AppState, path: &Path) -> Result<(), AppError> {
     let session = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?

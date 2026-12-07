@@ -275,7 +275,11 @@ pub async fn queue_run(
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let mut handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let mut handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(
             "a run is already in progress for this project".into(),
@@ -346,7 +350,7 @@ pub async fn queue_run(
             terminal_message,
             is_error,
         );
-        if let Ok(mut handles) = state.run_handles.lock() {
+        if let Ok(mut handles) = state.runs.run_handles.lock() {
             handles.remove(&key);
         };
     });
@@ -360,7 +364,11 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
     let root = {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state
+            .runs
+            .run_handles
+            .lock()
+            .map_err(|_| AppError::LockError)?;
         let handle = handles
             .get(&key)
             .ok_or_else(|| AppError::RunPlan("no run is in progress for this project".into()))?;
@@ -399,7 +407,11 @@ pub async fn get_run_status(
 ) -> Result<RunQueueStatus, AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let active = handles.contains_key(&key);
     if !active {
         run_executor::reconcile_running_phases(&root)?;
@@ -441,7 +453,11 @@ pub async fn answer_parked_question(
     state: State<'_, AppState>,
 ) -> Result<crate::runplan::RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let _handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is available for this project".into()))?;
 

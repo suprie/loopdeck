@@ -1,7 +1,9 @@
 use super::fixtures::{create_temp_repo, write_epic, write_prd, VALID_EPIC_README, VALID_PRD};
+use crate::epic::checklist::complete_prd_loop;
+use crate::epic::frontmatter::parse_prd;
 use crate::epic::{
-    complete_prd_loop, migrate_prd_order, parse_epics, parse_prd, promote_epic_loop,
-    read_spec_file, set_prd_order, toggle_prd_loop, write_spec_file,
+    migrate_prd_order, parse_epics, promote_epic_loop, read_spec_file, set_prd_order,
+    toggle_prd_loop, write_spec_file,
 };
 use crate::error::AppError;
 use std::path::Path;

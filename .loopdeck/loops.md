@@ -21,6 +21,7 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - [x] Split oversized Rust production modules into files organized by responsibility.
 - [x] Split the epic tests into focused parsing, editing, and loop ID suites.
 - [x] Clear the comment ratchet on PR #128 and preserve the module boundaries in an ADR.
+- [x] Audit the extracted session adapters for PR #132 and preserve provider invariants in the [session ADR](../docs/decisions/agent-session-and-queue-boundaries.md).
 - [ ] Smoke-test queued-loop continuation with live Codex/Claude after interruption; verify retained edits and shared state.
 - [ ] Smoke-test the verified commit retry and post-PR completion with a live draft PR.
 - [x] Add safe legacy run worktree relocation and fix delivery reporting for retained branches.
@@ -48,6 +49,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 - [ ] Human smoke of `DeliveryReportTab` (RetryCard/HandoffBanner) in the running app (Tauri webview not drivable headless)
 
 ## History
+
+### 2026-12-07 — Document AppState lock ordering
+- **Status**: completed
+- **Completed**: 2026-12-07
+- **Summary**: Moved lock ordering into the [session and queue ADR](../docs/decisions/agent-session-and-queue-boundaries.md#application-state-and-lock-ordering) and cleared the source comment ratchet on PR #134.
 
 ### 2026-12-06 — Recheck verified delivery before completion
 - **Status**: completed

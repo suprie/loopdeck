@@ -636,7 +636,7 @@ fn requeue_and_budget_edits_preserve_both_updates() {
                 requeue_loaded.send(()).unwrap();
                 wait_for_budget.recv().unwrap();
                 assert!(matches!(
-                    state.run_handles.try_lock(),
+                    state.runs.run_handles.try_lock(),
                     Err(std::sync::TryLockError::WouldBlock)
                 ));
                 requeue_terminal_phase(plan, execution_id)
@@ -740,17 +740,7 @@ async fn turn_error_within_budget_is_not_mistaken_for_a_timeout() {
 }
 
 fn empty_app_state() -> AppState {
-    AppState {
-        config: std::sync::Mutex::new(crate::config::GlobalConfig::default()),
-        claude_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_answers: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_permissions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_plans: std::sync::Mutex::new(std::collections::HashMap::new()),
-        interrupt_slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-        run_handles: std::sync::Mutex::new(std::collections::HashMap::new()),
-        multi_agent_active_runs: std::sync::Mutex::new(std::collections::HashSet::new()),
-        multi_agent_manifest_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
-    }
+    AppState::new(crate::config::GlobalConfig::default())
 }
 
 fn init_test_repo(dir: &Path) {

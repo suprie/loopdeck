@@ -29,7 +29,6 @@ pub(crate) use prompts::{
     extract_batch_interview_answers, extract_interview_answers, ResolvedBudgets,
 };
 
-/// Per-project handle for a live queued run. See `AppState::run_handles`.
 pub struct RunHandle {
     pub root: PathBuf,
     /// Checked by the executor loop between phases (and passed through to
