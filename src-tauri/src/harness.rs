@@ -16,7 +16,6 @@ use crate::permission::PermissionPolicy;
 use std::path::Path;
 use tauri::ipc::Channel;
 
-/// Shared writing policy for every Selasar-managed agent session.
 pub(crate) const WRITING_GUIDANCE: &str = "## Selasar writing style\n\
 Use ASD-STE100 Simplified Technical English principles for user-facing explanations and reports. \
 Use short sentences, active voice, simple words, and consistent technical terms. \
@@ -40,8 +39,6 @@ pub(crate) fn session_prompt(config: &AgentConfig) -> String {
     prompt
 }
 
-/// Provider adapter contract used by the heterogeneous session owner below.
-///
 /// The two command-line harnesses intentionally retain concrete session types:
 /// their wire protocols, child-process lifetimes, and internal control flows
 /// differ substantially. Their command-facing surface, however, is identical.
