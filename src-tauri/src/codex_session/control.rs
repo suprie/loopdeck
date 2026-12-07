@@ -12,9 +12,6 @@ use std::collections::HashMap;
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
-/// Tool arguments are diagnostic data and can be large (notably Code Mode
-/// JavaScript cells). Keep logs useful without allowing a single request to
-/// consume an unbounded amount of the rolling application log.
 const CODEX_TOOL_LOG_MAX_CHARS: usize = 8_192;
 
 impl CodexSession {
@@ -58,9 +55,6 @@ impl CodexSession {
                 if let Some(sink) = self.run_events.as_mut() {
                     sink.unsupported("client_declared_dynamic_tool", Some(redact_value(&params)));
                 }
-                // Code Mode's host currently owns execution. This response is
-                // retained as a truthful fallback for client-declared dynamic
-                // tools that Selasar has not registered.
                 self.write_message(json!({
                     "id": id,
                     "error": {
@@ -163,8 +157,6 @@ impl CodexSession {
             }
             _ => {
                 if let Some(sink) = self.run_events.as_mut() {
-                    // Codex has no plan-approval capability; an attempted plan
-                    // request stays an explicit gap, not a generic request.
                     let capability = if method.contains("plan") {
                         "plan_approval"
                     } else {
@@ -172,8 +164,6 @@ impl CodexSession {
                     };
                     sink.unsupported(capability, Some(redact_value(&params)));
                 }
-                // Unknown client-side request: return a JSON-RPC-style error so
-                // Codex can recover instead of hanging forever.
                 self.write_message(json!({
                     "id": id,
                     "error": {

@@ -14,18 +14,9 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
-/// A graceful Stop should complete quickly. If app-server itself is wedged,
-/// waiting forever would leave the project locked in "Agent is working".
 const INTERRUPT_GRACE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl CodexSession {
-    /// `slots.plan` is unused here — Codex has no `ExitPlanMode` concept (its
-    /// own approval model is `readOnly` + `on-request` for interactive turns
-    /// and `workspaceWrite` + `never` for autonomous turns), so only the
-    /// question/permission slots this session actually parks on are threaded
-    /// down to `send_turn`. `ParkSlots` is accepted (rather than separate
-    /// `question_slot`/`permission_slot` params) purely so `HarnessSession`
-    /// can hand the same bundle to either backend.
     pub async fn send_message(
         &mut self,
         text: &str,
@@ -46,8 +37,6 @@ impl CodexSession {
         .await
     }
 
-    /// Codex Plan collaboration mode is used for interactive interviews;
-    /// ordinary agent turns remain in the default mode.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_message_streaming(
         &mut self,
@@ -143,9 +132,6 @@ impl CodexSession {
             }
         }
         let request_id = self.next_id();
-        // Charter injection: a pending charter (set at spawn) is prepended to
-        // this first task prompt — role identity first, task second. Consumed
-        // on take, so subsequent turns on the same thread don't repeat it.
         let text = app_server_protocol::first_turn_prompt(self.charter_prompt.take(), text);
         let collaboration_mode = if plan_mode {
             Some(self.plan_collaboration_mode.as_ref().ok_or_else(|| {
@@ -321,8 +307,6 @@ impl CodexSession {
                 .zip(event_turn_id)
                 .is_some_and(|(active, event)| active != event);
             if other_thread || other_turn {
-                // Child approvals still need the tool context, but child events
-                // must not affect the parent transcript, budget, or completion.
                 if other_thread && method == "item/started" {
                     if let Some(item) = params.get("item") {
                         if let (Some(id), Some(tool)) = (
@@ -422,8 +406,6 @@ impl CodexSession {
                             item_type = item.get("type").and_then(|value| value.as_str()).unwrap_or("unknown"),
                             "Codex item completed"
                         );
-                        // A collab result can include newly assigned child IDs and
-                        // statuses that were unavailable when the call started.
                         if let Some((name, input)) =
                             app_server_protocol::collab_tool_completion(item)
                         {
@@ -452,10 +434,6 @@ impl CodexSession {
                                 {
                                     final_answer = Some(final_text.to_owned());
                                 }
-                                // Deltas are expected, but the completed item
-                                // is authoritative and can be the only text on
-                                // older/newer servers or after notification
-                                // suppression. Preserve a usable transcript.
                                 if text_acc.is_empty() && !final_text.is_empty() {
                                     text_acc.push_str(final_text);
                                     append_text_block(&mut blocks, final_text);
@@ -608,9 +586,6 @@ impl CodexSession {
     }
 }
 
-/// Preserve semantic block ordering without persisting one block per streamed
-/// token. A tool/thinking block remains a boundary, so only adjacent text
-/// deltas are coalesced.
 pub(super) fn append_text_block(blocks: &mut Vec<ContentBlockRecord>, delta: &str) {
     match blocks.last_mut() {
         Some(ContentBlockRecord::Text { text }) => text.push_str(delta),
@@ -620,7 +595,6 @@ pub(super) fn append_text_block(blocks: &mut Vec<ContentBlockRecord>, delta: &st
     }
 }
 
-/// Thinking deltas follow the same adjacency rule as assistant text.
 pub(super) fn append_thinking_block(blocks: &mut Vec<ContentBlockRecord>, delta: &str) {
     match blocks.last_mut() {
         Some(ContentBlockRecord::Thinking { thinking }) => thinking.push_str(delta),

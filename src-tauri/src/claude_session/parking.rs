@@ -97,7 +97,6 @@ pub(super) async fn park_until<T>(
     }
 }
 
-/// Preserve a bounded description for unattended callers when a park expires.
 pub(super) fn turn_deadline_expired_error(
     pending_detail: &str,
     questions_json: Option<String>,

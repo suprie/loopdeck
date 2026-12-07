@@ -4,9 +4,6 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-/// Bound app-server setup handshakes so a broken child cannot hold the first
-/// turn forever. Once a turn has been accepted, protocol silence is valid:
-/// Codex may spend longer than this inside a tool without emitting JSONL.
 pub(super) const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 impl CodexSession {

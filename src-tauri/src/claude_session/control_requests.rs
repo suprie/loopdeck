@@ -17,7 +17,6 @@ use tauri::ipc::Channel;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
-/// A mode switch is a control exchange, not a model turn.
 const SET_PERMISSION_MODE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ClaudeSession {
@@ -39,41 +38,6 @@ impl ClaudeSession {
             .inspect_err(|error| tracing::warn!("Claude interrupt failed: {error}"))
     }
 
-    /// Enter or leave the CLI's `plan` permission mode for the upcoming turn.
-    ///
-    /// `plan_mode` mirrors Claude Code's own shift-tab toggle: when true, the
-    /// CLI restricts the model to read-only tools plus `ExitPlanMode` (which
-    /// `answer_plan_approval` intercepts) for the duration of plan mode —
-    /// entirely client-enforced, not something Selasar's permission layer has
-    /// to police.
-    ///
-    /// Tracks the last mode we asked for in `plan_mode_active` so this is a
-    /// no-op when nothing changed, and — importantly — so a turn that leaves
-    /// plan mode without ever calling `ExitPlanMode` (Stop, an error, or the
-    /// model just answering directly without proposing anything) is
-    /// defensively reset to `default` the next time a normal (non-plan) send
-    /// goes out. Without this, a stuck `plan_mode_active` would silently keep
-    /// every later turn read-only-restricted with no visible cause. An
-    /// approved `ExitPlanMode` clears the flag itself (the CLI reverts
-    /// internally), so the common path never re-sends here.
-    ///
-    /// **Failure is fatal, by design.** If the write, flush, or response
-    /// validation fails we return `Err` — the caller propagates this as a
-    /// turn failure rather than sending the user's message anyway. The
-    /// alternative (log-and-continue, updating the flag regardless) would let
-    /// a turn silently run under `default` permissions — full edit access —
-    /// right after the user asked for a read-only plan-first review, which is
-    /// exactly the kind of unattended mutation this app's whole
-    /// confirm-before-mutate posture exists to prevent.
-    ///
-    /// **On failure, the cached state is marked unknown (`None`), not left
-    /// unchanged.** `write_set_permission_mode`'s write can succeed and the
-    /// CLI can apply the new mode even when we then fail to *confirm* it (a
-    /// lost/errored/timed-out `control_response`) — so "unchanged" would
-    /// mean "possibly wrong". Marking it unknown forces the *next* call,
-    /// whichever mode it requests, to skip the equality shortcut and always
-    /// re-send + revalidate, rather than trusting stale cached state that may
-    /// no longer match what the live process is actually doing.
     pub(super) async fn ensure_permission_mode(&mut self, plan_mode: bool) -> Result<(), AppError> {
         if self.plan_mode_active == Some(plan_mode) {
             return Ok(());
@@ -85,26 +49,6 @@ impl ClaudeSession {
         Ok(())
     }
 
-    /// Write a `set_permission_mode` control_request to the live process and
-    /// wait for the matching `control_response`.
-    ///
-    /// A successful *write* is not the same as a successful mode switch: the
-    /// installed CLI has explicit rejection paths for `set_permission_mode`
-    /// (e.g. "onSetPermissionMode callback not registered"), so we read
-    /// stdout until we see the `control_response` carrying our `request_id`
-    /// and only return `Ok` for `subtype: "success"` — a `subtype: "error"`
-    /// (or a timeout) is surfaced as a real error, which `ensure_permission_mode`
-    /// propagates instead of flipping `plan_mode_active` on an unconfirmed
-    /// change.
-    ///
-    /// This is safe to read here (outside the normal per-turn read loop)
-    /// because no turn is in flight at this call site — it always runs
-    /// before the user-turn line is written (see `ensure_permission_mode`'s
-    /// caller), so the CLI cannot be emitting assistant/result events in this
-    /// window. Any unrelated line encountered while waiting (the one-time
-    /// `system` init line on a fresh process, or a stray non-matching
-    /// response) is skipped rather than treated as the answer, bounded overall
-    /// by [`SET_PERMISSION_MODE_TIMEOUT`].
     async fn write_set_permission_mode(&mut self, mode: &str) -> Result<(), AppError> {
         let request_id = format!("set-mode-{}", uuid::Uuid::new_v4());
         {
@@ -165,8 +109,6 @@ impl ClaudeSession {
                         "claude closed stdout while waiting for the set_permission_mode({mode}) response"
                     )));
                 }
-                // Discard and keep waiting — an oversized line can't be our
-                // small control_response.
                 BoundedRead::Oversized => continue,
                 BoundedRead::Line => {}
             }
@@ -190,9 +132,6 @@ impl ClaudeSession {
                         )))
                     };
                 }
-                // Not our response (the one-time `system` init line on a
-                // fresh process, or an unrelated echo) — keep waiting,
-                // bounded by the deadline above.
                 _ => continue,
             }
         }

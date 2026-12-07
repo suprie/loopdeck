@@ -82,9 +82,6 @@ impl CodexSession {
             "spawning Codex app-server harness"
         );
 
-        // Code Mode is optional in the npm distribution. The regular app-server
-        // (including request_user_input) must remain usable when the optional
-        // sidecar package is not installed.
         let code_mode_host = if enable_code_mode {
             match code_mode_host::code_mode_host_binary(binary) {
                 Ok(host_binary) => Some(code_mode_host::spawn_code_mode_host_binary(&host_binary)?),
@@ -253,8 +250,6 @@ impl CodexSession {
                 if self.require_native_resume {
                     return Err(AppError::RunSessionUnavailable);
                 }
-                // No task has been sent yet. A missing provider-local thread
-                // can safely fall back to a new thread with the recovery prompt.
                 tracing::warn!(
                     "saved Codex thread is unavailable; starting recovery thread: {error}"
                 );
