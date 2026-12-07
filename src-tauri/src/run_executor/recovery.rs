@@ -677,21 +677,6 @@ pub(crate) fn requeue_all_terminal_phases(plan: &mut RunPlan) -> usize {
     requeued
 }
 
-/// Startup reconciliation for **multiple** in-flight phases
-/// (`parallel-scheduling/restart-reconcile`, superseding the single-phase
-/// `Interrupted` downgrade).
-///
-/// A `Running` phase left on disk from a killed/crashed process is not
-/// actually running on a fresh process. Per the approved restart answer, the
-/// next queue attempt **auto-resumes** each phase whose worktree and saved
-/// provider session both survive — re-queuing it so the executor starts a
-/// fresh turn in the surviving tree. Anything less parks the phase with a
-/// reason for the morning report instead of guessing.
-///
-/// `queue_run` and `get_run_status` call this before deciding whether a run is
-/// active, so a stale `Running` phase can't block a new attempt forever.
-///
-/// Returns `true` if the plan was rewritten. A missing plan is a no-op.
 pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
     let Some(mut plan) = runplan::load(repo_path)? else {
         return Ok(false);
@@ -716,10 +701,6 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
     };
     let mut changed = false;
     for (index, phase) in plan.phases.iter_mut().enumerate() {
-        // A `Waiting` phase from a crashed run has no live turn to re-check
-        // it. Re-queue it so the next executor pass re-derives the hold and
-        // parks it if its upstream is terminal-bad, rather than waiting
-        // forever after a restart (`prd-agent-handoff` Phase 2).
         if phase.status == RunPhaseStatus::Waiting {
             phase.status =
                 crate::transition::transition_phase(phase.status, RunPhaseStatus::Queued)?;

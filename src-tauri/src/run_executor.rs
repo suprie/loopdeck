@@ -31,7 +31,6 @@ pub(crate) use prompts::{
 
 /// Per-project handle for a live queued run. See `AppState::run_handles`.
 pub struct RunHandle {
-    /// Registered root used for this run's interrupt slot and events.
     pub root: PathBuf,
     /// Checked by the executor loop between phases (and passed through to
     /// `cancel_run`, which also fires the project's interrupt slot so an

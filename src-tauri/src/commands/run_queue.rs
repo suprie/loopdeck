@@ -121,8 +121,6 @@ pub async fn create_run_plan(
     stall_policy: StallPolicy,
     draft_pr_authorized: bool,
     budgets: RunBudgets,
-    // Per-phase agent staffing (`prd-role-foundations` Phase 4). Optional
-    // and sparse — phases without an entry stay on the default agent.
     assignments: Option<Vec<runplan::PhaseAgentAssignment>>,
     handoff_topics: Option<Vec<runplan::PhaseHandoffTopic>>,
     phase_pipelines: Option<Vec<runplan::PhasePipeline>>,
@@ -457,9 +455,6 @@ pub async fn answer_parked_question(
             ))
         })?;
 
-    // Pin each answer as a PinnedAnswer. Labels are joined with ", "; free-text
-    // "Other" answers use the raw text. Matches the answer format the existing
-    // `agent_answer_question` uses for live turns.
     for (question, answer) in &answers {
         let text = if !answer.other_text.as_deref().unwrap_or("").trim().is_empty() {
             answer.other_text.clone().unwrap_or_default()
