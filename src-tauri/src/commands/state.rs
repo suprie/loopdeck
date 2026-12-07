@@ -1,21 +1,3 @@
-//! Shared `AppState`, the IPC-facing entry types, and the plumbing shared
-//! across every command module.
-//!
-//! Everything here is `pub(crate)` so the sibling command modules
-//! (`composer`, `project`, `config_cmds`, `epics`, `agent`) can reach it via
-//! `use super::state::*`, and the top-level `commands::mod.rs` re-exports the
-//! public surface (`AppState`, `DirEntry`, `SkillEntry`) for `lib.rs`.
-//!
-//! # Lock invariant
-//! `claude_sessions` uses a two-layer lock so projects run concurrently while
-//! turns within one project serialize (one process, one stdin):
-//! - **Outer** `std::sync::Mutex` guards the map for insert/lookup only —
-//!   held for microseconds, NEVER across `.await` (would deadlock / is unsound
-//!   across threads). The guard is dropped before any async work.
-//! - **Inner** `tokio::sync::Mutex` per project, held for one full turn
-//!   (seconds–minutes). Different projects take different inner locks, so
-//!   they run in true parallel.
-
 use crate::claude_session::{InterruptSlot, PermissionSlot, PlanSlot, QuestionSlot};
 use crate::config::{AgentConfig, AgentHarness, GlobalConfig, ProjectEntry, RunState};
 use crate::conversation;
@@ -31,37 +13,54 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Shared application state managed by Tauri.
-///
-/// See the [module docs](self) for the two-layer lock invariant on
-/// `claude_sessions`.
 pub struct AppState {
     pub config: Mutex<GlobalConfig>,
-    pub claude_sessions: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<HarnessSession>>>>,
+    pub(crate) sessions: AgentSessionRegistry,
+    pub(crate) runs: RunRegistry,
+}
+
+impl AppState {
+    pub(crate) fn new(config: GlobalConfig) -> Self {
+        Self {
+            config: Mutex::new(config),
+            sessions: AgentSessionRegistry::default(),
+            runs: RunRegistry::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct AgentSessionRegistry {
+    pub(crate) claude_sessions: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<HarnessSession>>>>,
     /// Per-project pending `AskUserQuestion` slots. When Claude asks a
     /// question mid-turn, the read loop parks on the slot's oneshot receiver;
     /// the `agent_answer_question` command pops the sender here to deliver the
     /// user's answers and wake the parked turn. Keyed by project path so
     /// different projects' questions can't collide.
-    pub pending_answers: Mutex<HashMap<PathBuf, QuestionSlot>>,
+    pub(crate) pending_answers: Mutex<HashMap<PathBuf, QuestionSlot>>,
     /// Per-project pending manual-approval slots for `can_use_tool` requests on
     /// mutating/executing tools (Bash/Edit/Write/…). When such a tool call
     /// arrives, the read loop parks on the slot's oneshot receiver; the
     /// `agent_answer_permission` command pops the sender here to deliver the
     /// user's Allow/Deny and wake the parked turn. Mirrors `pending_answers`.
-    pub pending_permissions: Mutex<HashMap<PathBuf, PermissionSlot>>,
+    pub(crate) pending_permissions: Mutex<HashMap<PathBuf, PermissionSlot>>,
     /// Per-project pending `ExitPlanMode` slots. When the agent (running under
     /// `plan` permission mode) finishes planning and asks to leave plan mode,
     /// the read loop parks on the slot's oneshot receiver; the
     /// `agent_answer_plan` command pops the sender here to deliver the user's
     /// Approve/Reject verdict and wake the parked turn. Mirrors
     /// `pending_permissions`.
-    pub pending_plans: Mutex<HashMap<PathBuf, PlanSlot>>,
+    pub(crate) pending_plans: Mutex<HashMap<PathBuf, PlanSlot>>,
     /// Per-project interrupt slots for graceful Stop. The streaming read loop
     /// installs a fresh oneshot sender per turn and `select!`s on the
     /// receiver; `agent_interrupt` pops + fires the sender, the loop wakes and
     /// writes the `interrupt` control_request, ending the turn while keeping
     /// the live process (and its context) alive.
-    pub interrupt_slots: Mutex<HashMap<PathBuf, InterruptSlot>>,
+    pub(crate) interrupt_slots: Mutex<HashMap<PathBuf, InterruptSlot>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RunRegistry {
     /// Per-project handle for an in-progress queued run (`prd-run-queue`
     /// Phase 2). Presence of a key is the "a run is active" signal `queue_run`
     /// checks before starting another; the executor task removes its own
@@ -70,20 +69,21 @@ pub struct AppState {
     /// truth for *what happened*; this map only tracks *whether a live task
     /// is driving it right now*, so a restart (no entry, ever) is
     /// distinguishable from a still-running process.
-    pub run_handles: Mutex<HashMap<PathBuf, RunHandle>>,
+    pub(crate) run_handles: Mutex<HashMap<PathBuf, RunHandle>>,
     /// Roots currently owned by a live multi-agent worker. This is an
     /// in-memory admission lock, deliberately separate from the durable
     /// manifest: a fresh app reconciles stale manifest state before accepting
     /// another run.
-    pub multi_agent_active_runs: Mutex<HashSet<PathBuf>>,
+    multi_agent_active_runs: Mutex<HashSet<PathBuf>>,
     /// Serializes durable manifest transitions and linked-worktree creation
     /// for each project, preventing an interrupt/retry from racing a worker's
     /// queued → running transition.
-    pub multi_agent_manifest_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    multi_agent_manifest_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 pub(crate) fn acquire_multi_agent_run(state: &AppState, root: &Path) -> Result<(), AppError> {
     let mut active = state
+        .runs
         .multi_agent_active_runs
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -97,6 +97,7 @@ pub(crate) fn acquire_multi_agent_run(state: &AppState, root: &Path) -> Result<(
 
 pub(crate) fn release_multi_agent_run(state: &AppState, root: &Path) -> Result<(), AppError> {
     state
+        .runs
         .multi_agent_active_runs
         .lock()
         .map_err(|_| AppError::LockError)?
@@ -109,6 +110,7 @@ pub(crate) fn multi_agent_manifest_lock(
     root: &Path,
 ) -> Result<Arc<tokio::sync::Mutex<()>>, AppError> {
     let mut locks = state
+        .runs
         .multi_agent_manifest_locks
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -125,6 +127,7 @@ pub(crate) fn multi_agent_manifest_lock(
 /// was empty).
 pub(crate) fn fire_interrupt(state: &AppState, path: &Path) -> Result<bool, AppError> {
     let guard = state
+        .sessions
         .interrupt_slots
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -287,31 +290,15 @@ pub(crate) fn resolve_permission_policy(state: &AppState, path: &Path) -> Permis
     }
 }
 
-/// Get the live `ClaudeSession` for `path` as an owned `Arc`, spawning one if
-/// none exists (or resuming a prior conversation via `--resume`).
-///
-/// The caller `.lock().await`s the Arc to take the per-project turn lock — so
-/// turns within one project serialize, while different projects (different map
-/// entries, different inner locks) run concurrently. Returning the Arc (not a
-/// guard) avoids lifetime tangles: the Arc is owned and stays referenced in
-/// the map, keeping the process alive between turns.
-///
-/// # Lock invariant
-/// The outer `std::sync::Mutex` guard is dropped **before** the caller awaits
-/// the inner lock. Holding the std Mutex across `.await` would deadlock (or, if
-/// sent across threads, be unsound). The map guard is a plainly-scoped
-/// block-local that ends inside this function, before it returns.
 pub(crate) async fn with_session(
     state: &AppState,
     path: &Path,
 ) -> Result<Arc<tokio::sync::Mutex<HarnessSession>>, AppError> {
-    // Resolve before taking the session-map lock so lock ordering remains
-    // config → sessions everywhere (project listing uses the same order).
     let agent_config = resolve_agent_config(state)?;
     let desired_harness = agent_config.harness;
 
-    // ── Outer (map) lock: held only to read/insert the Arc. ──
     let mut map_guard = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -333,8 +320,6 @@ pub(crate) async fn with_session(
         }
     }
 
-    // No compatible live session — spawn one. The config was resolved before
-    // the map lock to avoid nested lock-order inversions.
     let policy = resolve_permission_policy(state, path);
 
     let resume_id = conversation::last_session_id(path);
@@ -367,6 +352,7 @@ fn should_replace_cached_session(
 /// its contents are always `None` outside a pending question.
 pub(crate) fn question_slot(state: &AppState, path: &Path) -> Result<QuestionSlot, AppError> {
     let mut guard = state
+        .sessions
         .pending_answers
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -385,6 +371,7 @@ pub(crate) fn question_slot(state: &AppState, path: &Path) -> Result<QuestionSlo
 /// `None` outside a pending approval.
 pub(crate) fn permission_slot(state: &AppState, path: &Path) -> Result<PermissionSlot, AppError> {
     let mut guard = state
+        .sessions
         .pending_permissions
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -403,6 +390,7 @@ pub(crate) fn permission_slot(state: &AppState, path: &Path) -> Result<Permissio
 /// `None` outside a pending plan approval.
 pub(crate) fn plan_slot(state: &AppState, path: &Path) -> Result<PlanSlot, AppError> {
     let mut guard = state
+        .sessions
         .pending_plans
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -420,6 +408,7 @@ pub(crate) fn plan_slot(state: &AppState, path: &Path) -> Result<PlanSlot, AppEr
 /// turn.
 pub(crate) fn interrupt_slot(state: &AppState, path: &Path) -> Result<InterruptSlot, AppError> {
     let mut guard = state
+        .sessions
         .interrupt_slots
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -460,14 +449,20 @@ pub(crate) fn derive_run_states(state: &AppState, projects: &mut [ProjectEntry])
 
     let pending_paths: std::collections::HashSet<PathBuf> = {
         let perms = state
+            .sessions
             .pending_permissions
             .lock()
             .map_err(|_| AppError::LockError);
         let answers = state
+            .sessions
             .pending_answers
             .lock()
             .map_err(|_| AppError::LockError);
-        let plans = state.pending_plans.lock().map_err(|_| AppError::LockError);
+        let plans = state
+            .sessions
+            .pending_plans
+            .lock()
+            .map_err(|_| AppError::LockError);
         let (Ok(perms), Ok(answers), Ok(plans)) = (perms, answers, plans) else {
             // If we can't observe pending state, leave everything as-is.
             return;
@@ -503,6 +498,7 @@ pub(crate) fn derive_run_states(state: &AppState, projects: &mut [ProjectEntry])
 /// an `.await`.
 pub(crate) fn project_busy(state: &AppState, path: &Path) -> bool {
     let session_arc = state
+        .sessions
         .claude_sessions
         .lock()
         .ok()
@@ -547,17 +543,7 @@ mod tests {
     }
 
     fn empty_state() -> AppState {
-        AppState {
-            config: Mutex::new(GlobalConfig::default()),
-            claude_sessions: Mutex::new(HashMap::new()),
-            pending_answers: Mutex::new(HashMap::new()),
-            pending_permissions: Mutex::new(HashMap::new()),
-            pending_plans: Mutex::new(HashMap::new()),
-            interrupt_slots: Mutex::new(HashMap::new()),
-            run_handles: Mutex::new(HashMap::new()),
-            multi_agent_active_runs: Mutex::new(HashSet::new()),
-            multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-        }
+        AppState::new(GlobalConfig::default())
     }
 
     #[test]
@@ -579,6 +565,7 @@ mod tests {
         let state = empty_state();
         let path = PathBuf::from("/tmp/resolved-slot-project");
         state
+            .sessions
             .pending_permissions
             .lock()
             .unwrap()
@@ -597,7 +584,7 @@ mod tests {
     fn still_pending_slot_reports_waiting() {
         let state = empty_state();
         let path = PathBuf::from("/tmp/pending-slot-project");
-        state.pending_answers.lock().unwrap().insert(
+        state.sessions.pending_answers.lock().unwrap().insert(
             path.clone(),
             Arc::new(Mutex::new(Some(crate::claude_session::PendingQuestion {
                 request_id: "req-1".into(),

@@ -50,6 +50,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## History
 
+### 2026-12-07 — Document AppState lock ordering
+- **Status**: completed
+- **Completed**: 2026-12-07
+- **Summary**: Moved lock ordering into the [session and queue ADR](../docs/decisions/agent-session-and-queue-boundaries.md#application-state-and-lock-ordering) and cleared the source comment ratchet on PR #134.
+
 ### 2026-12-06 — Recheck verified delivery before completion
 - **Status**: completed
 - **Completed**: 2026-12-06

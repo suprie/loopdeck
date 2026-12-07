@@ -1,34 +1,5 @@
 use super::{PrdLoop, PrdPhase};
 
-pub(super) fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
-    let after_open = content
-        .strip_prefix("---\n")
-        .or_else(|| content.strip_prefix("---\r\n"))?;
-
-    let bytes = after_open.as_bytes();
-    let mut search_from = 0;
-    while search_from < after_open.len() {
-        let rel = after_open[search_from..].find("\n---")?;
-        let abs = search_from + rel;
-        let after_fence = abs + 4;
-        let is_line_end = after_fence == after_open.len()
-            || after_open[after_fence..].starts_with('\n')
-            || after_open[after_fence..].starts_with("\r\n");
-        if is_line_end {
-            let frontmatter = &after_open[..abs];
-            let mut body_start = after_fence;
-            if after_open[body_start..].starts_with("\r\n") {
-                body_start += 2;
-            } else if bytes.get(body_start) == Some(&b'\n') {
-                body_start += 1;
-            }
-            return Some((frontmatter, &after_open[body_start..]));
-        }
-        search_from = abs + 4;
-    }
-    None
-}
-
 pub(super) fn parse_prd_phases(body: &str) -> Vec<PrdPhase> {
     let defenced = blank_fenced_lines(body);
     let normalized = format!("\n{defenced}");
