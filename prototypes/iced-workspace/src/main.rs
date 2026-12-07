@@ -19,7 +19,7 @@ const MAX_TRANSCRIPT_WIDTH: f32 = 760.0;
 
 fn main() -> iced::Result {
     iced::application(Workspace::boot, Workspace::update, Workspace::view)
-        .title("LoopDeck · Iced")
+        .title("Selasar · Iced")
         .theme(|workspace: &Workspace| workspace.theme.clone())
         .subscription(Workspace::subscription)
         .window(window::Settings {

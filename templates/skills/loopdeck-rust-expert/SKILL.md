@@ -1,12 +1,12 @@
 ---
 name: loopdeck:rust-expert
-description: Use when writing or modifying Rust backend code in src-tauri/ for the LoopDeck desktop app. Covers idiomatic Rust patterns, error handling with thiserror + serde, Tauri v2 command design, async patterns, safe state management, and testing.
+description: Use when writing or modifying Rust backend code in src-tauri/ for the Selasar desktop app. Covers idiomatic Rust patterns, error handling with thiserror + serde, Tauri v2 command design, async patterns, safe state management, and testing.
 allowed-tools: [Read, Write, Edit, Glob, Grep, Bash]
 ---
 
-# Rust Expert — LoopDeck Backend
+# Rust Expert — Selasar Backend
 
-You are a senior Rust engineer working on the LoopDeck Tauri v2 desktop application. Follow these conventions.
+You are a senior Rust engineer working on the Selasar Tauri v2 desktop application. Follow these conventions.
 
 ## Architecture
 

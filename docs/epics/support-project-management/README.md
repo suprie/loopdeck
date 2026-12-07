@@ -17,7 +17,7 @@ description: >
 
 ## Motivation
 
-LoopDeck today executes work as a flat list of loops in `.loopdeck/loops.md`.
+Selasar today executes work as a flat list of loops in `.loopdeck/loops.md`.
 That works for single-session iterations but breaks down past ~10 items: the
 planning and the execution live in the same file, the plan is treated as
 mutable app state, and there is no way to group loops by the outcome they
@@ -175,7 +175,7 @@ re-litigating the ownership rule.
   are present instead.
 - An existing project (pre-split) can run "Refresh skills" and receive the
   three new skills, with the old orchestrator removed and the action logged.
-- LoopDeck's own 0.2.0 work is planned and tracked using this very epic.
+- Selasar's own 0.2.0 work is planned and tracked using this very epic.
 - Loop title edits no longer break plan-to-execution identity after the 0.2.1
   structured-state refinement.
 

@@ -10,22 +10,22 @@ The existing [Low-Ceremony AI Workflow proposal](../epics/ai-workflow-streamlini
 
 ## Start with a task
 
-Enter a request and select a repository. LoopDeck saves a **task** with the request, base commit, and optional check requirements. An issue or PRD item can supply the request. LoopDeck snapshots the text at launch and keeps the source link. Editing, moving, or deleting the source leaves the task runnable and its result reviewable. If a linked checklist entry disappears, the task shows that its source link needs attention.
+Enter a request and select a repository. Selasar saves a **task** with the request, base commit, and optional check requirements. An issue or PRD item can supply the request. Selasar snapshots the text at launch and keeps the source link. Editing, moving, or deleting the source leaves the task runnable and its result reviewable. If a linked checklist entry disappears, the task shows that its source link needs attention.
 
-Each **attempt** records one execution of a task. LoopDeck opens an isolated worktree, starts an agent, and shows progress in the task detail. The agent can plan its work internally. A question appears only when progress genuinely depends on a user decision or a required approval. The task parks with that exact request, and other runnable tasks proceed.
+Each **attempt** records one execution of a task. Selasar opens an isolated worktree, starts an agent, and shows progress in the task detail. The agent can plan its work internally. A question appears only when progress genuinely depends on a user decision or a required approval. The task parks with that exact request, and other runnable tasks proceed.
 
 ## Make every stop explainable
 
 One backend module owns attempt state in SQLite. The queue, task detail, and morning summary read the same state. Claude and Codex adapters supply lifecycle events, provider errors, and available session references. Model summaries are shown as context. Completion and delivery are determined from recorded execution, Git, and check evidence.
 
-While an attempt is active, show what LoopDeck is doing and when it last observed progress. If the attempt stops, save the last confirmed step, the reason and its source, the worktree and change summary when available, and the next action. Keep a redacted activity log. When a provider supplies no explanation, show the facts LoopDeck observed. For example, “Codex exited before reporting a result. Exit code 1. Three changed files are saved.”
+While an attempt is active, show what Selasar is doing and when it last observed progress. If the attempt stops, save the last confirmed step, the reason and its source, the worktree and change summary when available, and the next action. Keep a redacted activity log. When a provider supplies no explanation, show the facts Selasar observed. For example, “Codex exited before reporting a result. Exit code 1. Three changed files are saved.”
 
 | What happened | What the task shows | Available action |
 | --- | --- | --- |
 | Agent is active | Current activity and last event | Stop |
 | Agent requires a decision or approval | Needs input, with the exact request | Respond or cancel |
 | Provider exited, timed out, or lost its session | Stopped, with the observed cause and retained changes | Resume the saved session when supported, or explicitly start a new session on the saved worktree |
-| App quit during an attempt | Recovering while LoopDeck checks the recorded process and worktree, then resumed or stopped with evidence | Resume if available, or inspect changes |
+| App quit during an attempt | Recovering while Selasar checks the recorded process and worktree, then resumed or stopped with evidence | Resume if available, or inspect changes |
 | Checks failed or required evidence is unavailable | Checks need attention, with failed commands or missing checks | Inspect results or rerun checks |
 | Required checks passed on the saved revision | Ready for review, with the diff and check results | Review changes |
 | Draft creation failed after verification | Delivery failed, with the verified commit and Git or hosting error | Retry delivery from that commit |
@@ -36,17 +36,17 @@ Running attempts have a deadline even when provider events stop. Restart reconci
 
 Show one review item per task when its diff is ready. That item includes the request, diff, check results for the exact revision, and any unresolved limitations. A task with no configured checks can present its diff for manual review with “No checks configured.” An explicitly required check that fails or cannot run remains visible as a blocker. Changes after verification invalidate the affected evidence. A run with no diff shows that outcome without creating a code review item.
 
-Opening a draft PR is a delivery action available under the existing consent policy and with the required evidence. If a draft exists, the task's review item links to it. LoopDeck does not add a second approval step for the same diff. Provider approval prompts still apply when an action needs them. Morning summaries link to the same task items and never create extra reviews.
+Opening a draft PR is a delivery action available under the existing consent policy and with the required evidence. If a draft exists, the task's review item links to it. Selasar does not add a second approval step for the same diff. Provider approval prompts still apply when an action needs them. Morning summaries link to the same task items and never create extra reviews.
 
 ## Build the first slice
 
-Implement one end-to-end path in LoopDeck behind a separate task launch entry. A prompt starts a local Codex attempt in an isolated worktree. The task remains visible after restart and offers either a single diff review or a stopped attempt with a reason and recovery action. Use a test provider adapter for failure injection, then exercise the real Codex adapter. Reuse worktree, provider-event, and persistence primitives where they already meet the contract. Add Claude and draft delivery once the local path demonstrates the intended behavior. Existing queued plans stay in their current workflow during rollout. A later change can launch tasks from PRD items; conversion of live runs can be evaluated separately.
+Implement one end-to-end path in Selasar behind a separate task launch entry. A prompt starts a local Codex attempt in an isolated worktree. The task remains visible after restart and offers either a single diff review or a stopped attempt with a reason and recovery action. Use a test provider adapter for failure injection, then exercise the real Codex adapter. Reuse worktree, provider-event, and persistence primitives where they already meet the contract. Add Claude and draft delivery once the local path demonstrates the intended behavior. Existing queued plans stay in their current workflow during rollout. A later change can launch tasks from PRD items; conversion of live runs can be evaluated separately.
 
 Acceptance scenarios for the first slice:
 
 - Launch from a single sentence in a repository without a PRD. A changed revision with passing checks reaches one review item even if the final provider message contains no verdict marker.
-- Exit the provider after it edits a file. Open the task after restarting LoopDeck and see the observed cause and retained file, with an appropriate recovery action.
-- Quit LoopDeck during execution. Relaunch to a bounded reconciliation that either reconnects to the same attempt or records a stop, with no duplicate worker.
+- Exit the provider after it edits a file. Open the task after restarting Selasar and see the observed cause and retained file, with an appropriate recovery action.
+- Quit Selasar during execution. Relaunch to a bounded reconciliation that either reconnects to the same attempt or records a stop, with no duplicate worker.
 - Make a configured check fail or leave no repository diff. See the actual outcome in the same task detail. Neither case produces a passing, review-ready change.
 
 The main trade-off is that a single task may produce too large a diff. Start with one independently reviewable change per task. Split a larger request when its changes can be reviewed independently. Revisit grouping after seeing how much the review inbox grows in real use.
