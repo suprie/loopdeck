@@ -41,6 +41,7 @@ mod secret_scan;
 mod secrets;
 mod skills;
 mod state_cli;
+mod store_cli;
 mod task_run;
 #[allow(dead_code)]
 mod transition;
@@ -69,6 +70,7 @@ pub use state_cli::run_state_cli;
 /// (`prd-unattended-ship.md` P1). Branch is taken in `main.rs` when the
 /// binary's first arg is `secret-scan`.
 pub use secret_scan::run_secret_scan_cli;
+pub use store_cli::run_store_cli;
 
 use commands::AppState;
 use config::GlobalConfig;

@@ -350,7 +350,7 @@ pub fn load_all(repo_path: &Path) -> Result<Vec<DeliveryRetryRecord>, AppError> 
     parse_records(contents.as_deref())
 }
 
-fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
+pub(crate) fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
     let Some(contents) = contents else {
         return Ok(Vec::new());
     };

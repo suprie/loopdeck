@@ -17,6 +17,10 @@ fn main() {
             let code = loopdeck_lib::run_secret_scan_cli(args.collect());
             std::process::exit(code);
         }
+        Some("store") => {
+            let code = loopdeck_lib::run_store_cli(args.collect());
+            std::process::exit(code);
+        }
         _ => loopdeck_lib::run(),
     }
 }

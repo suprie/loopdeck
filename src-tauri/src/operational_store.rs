@@ -7,10 +7,12 @@
 use crate::error::AppError;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-    Row, SqlitePool,
+    Row, SqliteConnection, SqlitePool,
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
+
+pub(crate) mod legacy_import;
 
 const SCHEMA_VERSION: i64 = 1;
 // Existing callers expose synchronous persistence. Serialize their short DB
@@ -108,19 +110,25 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
     .execute(&pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    let row = sqlx::query("SELECT version FROM schema_meta WHERE id = 1")
-        .fetch_one(&pool)
+    let mut connection = pool
+        .acquire()
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    let version: i64 = row
-        .try_get(0)
+    check_schema_version(&mut connection).await?;
+    Ok(pool)
+}
+
+async fn check_schema_version(connection: &mut SqliteConnection) -> Result<(), AppError> {
+    let version: i64 = sqlx::query_scalar("SELECT version FROM schema_meta WHERE id = 1")
+        .fetch_one(connection)
+        .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     if version != SCHEMA_VERSION {
         return Err(AppError::OperationalStore(format!(
             "unsupported schema version {version} (expected {SCHEMA_VERSION})"
         )));
     }
-    Ok(pool)
+    Ok(())
 }
 
 /// Read an operational snapshot, importing `legacy_path` exactly once when
