@@ -11,8 +11,12 @@ use sqlx::{
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 1;
+mod schema;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
+
 // Existing callers expose synchronous persistence. Serialize their short DB
 // operations on worker threads; providers never hold this lock while running.
 static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -62,13 +66,11 @@ fn sync<T, F, Fut>(make_future: F) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T, AppError>> + Send + 'static,
+    Fut: Future<Output = Result<T, AppError>>,
 {
-    let future: std::pin::Pin<Box<dyn Future<Output = Result<T, AppError>> + Send>> =
-        Box::pin(make_future());
     std::thread::spawn(move || {
         let _guard = STORE_LOCK.lock().map_err(|_| AppError::LockError)?;
-        runtime()?.block_on(future)
+        runtime()?.block_on(make_future())
     })
     .join()
     .map_err(|_| AppError::OperationalStore("database worker panicked".into()))?
@@ -81,45 +83,34 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
     let options = SqliteConnectOptions::new()
         .filename(&path)
         .create_if_missing(true)
+        .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(std::time::Duration::from_secs(3));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    sqlx::raw_sql(
-        "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS schema_meta (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 version INTEGER NOT NULL
-             );
-             INSERT OR IGNORE INTO schema_meta(id, version) VALUES(1, 1);
-             CREATE TABLE IF NOT EXISTS operational_documents (
-                 project_key TEXT NOT NULL,
-                 kind TEXT NOT NULL,
-                 payload TEXT NOT NULL,
-                 source_path TEXT,
-                 imported_at TEXT,
-                 updated_at TEXT NOT NULL,
-                 PRIMARY KEY(project_key, kind)
-             );",
-    )
-    .execute(&pool)
-    .await
-    .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    let row = sqlx::query("SELECT version FROM schema_meta WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    let version: i64 = row
-        .try_get(0)
-        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    if version != SCHEMA_VERSION {
-        return Err(AppError::OperationalStore(format!(
-            "unsupported schema version {version} (expected {SCHEMA_VERSION})"
-        )));
-    }
+        .busy_timeout(BUSY_TIMEOUT);
+    // Changing a new database to WAL mode can return SQLITE_BUSY without waiting.
+    let deadline = tokio::time::Instant::now() + BUSY_TIMEOUT;
+    let pool = loop {
+        let connection = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone());
+        match tokio::time::timeout_at(deadline, connection).await {
+            Ok(Ok(pool)) => break pool,
+            Err(_) => {
+                return Err(AppError::Conflict("operational store is busy".into()));
+            }
+            Ok(Err(error)) => {
+                let error = schema::store_error(error);
+                if !matches!(error, AppError::Conflict(_)) {
+                    return Err(error);
+                }
+                let retry = tokio::time::Instant::now() + Duration::from_millis(10);
+                if retry >= deadline {
+                    return Err(error);
+                }
+                tokio::time::sleep_until(retry).await;
+            }
+        }
+    };
+    schema::migrate(&pool).await?;
     Ok(pool)
 }
 
@@ -414,7 +405,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn temp_dir(label: &str) -> PathBuf {
+    pub(super) fn temp_dir(label: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("loopdeck-store-{label}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
