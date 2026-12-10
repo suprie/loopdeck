@@ -568,6 +568,39 @@ fn imports_representative_history_and_repeating_preserves_every_row() {
 }
 
 #[test]
+fn dry_run_leaves_version_one_database_unchanged() {
+    let fixture = Fixture::new();
+    let runtime = super::super::runtime().unwrap();
+    runtime.block_on(async {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&fixture.db)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../0001_documents.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE schema_meta SET version = 1 WHERE id = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    });
+    let before = fs::read(&fixture.db).unwrap();
+
+    let report = import_at(fixture.db.clone(), &fixture.root, true).unwrap();
+
+    assert!(report.dry_run);
+    assert!(report.project_created);
+    assert_eq!(fs::read(&fixture.db).unwrap(), before);
+}
+
+#[test]
 fn dry_run_and_import_select_sqlite_snapshots_and_report_yaml_differences() {
     let fixture = Fixture::new();
     let old_plan = run_plan(&fixture.root);

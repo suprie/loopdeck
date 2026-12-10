@@ -1,11 +1,10 @@
-use super::{app_database_path, check_schema_version, open, project_key, project_root, sync};
+use super::{app_database_path, open, project_key, project_root, schema, sync, BUSY_TIMEOUT};
 use crate::error::AppError;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, Connection, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use uuid::Uuid;
 
 mod mapping;
@@ -132,10 +131,14 @@ pub(super) fn import_at(
             let options = SqliteConnectOptions::new()
                 .filename(&db_path)
                 .read_only(true)
-                .busy_timeout(Duration::from_secs(3));
+                .busy_timeout(BUSY_TIMEOUT);
             let mut connection = options.connect().await.map_err(db_error)?;
             let mut tx = connection.begin().await.map_err(db_error)?;
-            check_schema_version(&mut tx).await?;
+            if schema::schema_version(&mut tx).await? == 0 {
+                return Err(AppError::OperationalStore(
+                    "operational store has no initialized schema".into(),
+                ));
+            }
             let report = import_transaction(&mut tx, &project, &locator, id, db_path, true).await?;
             tx.commit().await.map_err(db_error)?;
             return Ok(report);
