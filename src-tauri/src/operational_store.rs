@@ -13,6 +13,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) mod legacy_import;
 mod schema;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);

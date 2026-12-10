@@ -46,7 +46,7 @@ pub(super) async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {
     transaction.commit().await.map_err(store_error)
 }
 
-async fn schema_version(connection: &mut SqliteConnection) -> Result<i64, AppError> {
+pub(super) async fn schema_version(connection: &mut SqliteConnection) -> Result<i64, AppError> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_meta')",
     )
