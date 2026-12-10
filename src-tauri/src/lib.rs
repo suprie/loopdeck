@@ -74,10 +74,6 @@ pub use store_cli::run_store_cli;
 
 use commands::AppState;
 use config::GlobalConfig;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
-};
 
 pub fn run() {
     // Initialize tracing FIRST, before any plugin/spawn — so early logs from
@@ -146,12 +142,6 @@ pub fn run() {
         }
     }
 
-    // Same restart-recovery reasoning as the transcript reconciliation above,
-    // for `prd-run-queue` Phase 2's run plans: a `Running` phase left on disk
-    // by a killed/crashed process is not actually running on this fresh
-    // process (`AppState.run_handles` starts empty) — downgrade it to
-    // `Interrupted` so it's requeueable instead of the plan silently claiming
-    // forward progress that never happened.
     for project in &config.projects {
         match run_executor::reconcile_running_phases(&project.path) {
             Ok(true) => tracing::info!(
@@ -177,17 +167,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .manage(task_run::TaskRuntime::default())
-        .manage(AppState {
-            config: Mutex::new(config),
-            claude_sessions: Mutex::new(HashMap::new()),
-            pending_answers: Mutex::new(HashMap::new()),
-            pending_permissions: Mutex::new(HashMap::new()),
-            pending_plans: Mutex::new(HashMap::new()),
-            interrupt_slots: Mutex::new(HashMap::new()),
-            run_handles: Mutex::new(HashMap::new()),
-            multi_agent_active_runs: Mutex::new(HashSet::new()),
-            multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-        })
+        .manage(AppState::new(config))
         .invoke_handler(tauri::generate_handler![
             task_run::list_local_tasks,
             task_run::launch_local_task,
@@ -251,7 +231,6 @@ pub fn run() {
             commands::run_queue::recovery::requeue_run_phase,
             commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::get_phase_activity,
-            commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::relink_delivered_phase,
             commands::run_queue::recovery::requeue_failed_run_phases,
             // Delivery reconciliation (prd-verified-delivery-reconciliation)

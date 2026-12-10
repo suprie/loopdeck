@@ -1,4 +1,4 @@
-# LoopDeck — Visual Redesign Brief for Lovable
+# Selasar — Visual Redesign Brief for Lovable
 
 > Pair this document with the main Lovable prompt. It contains the design
 > system tokens, component anatomy, and ASCII mockups for every key screen in
@@ -169,7 +169,7 @@ Icons: Sun / Monitor / Moon from lucide
 
 ```
 ┌─────────────────┬──────────────────────────────────────────────────────┐
-│ ◆ LoopDeck      │  Dashboard                          [+ Import Repo] │
+│ ◆ Selasar       │  Dashboard                          [+ Import Repo] │
 │ ENGINEERING     │  12 projects · 8 active                              │
 │ COCKPIT         ├──────────────────────────────────────────────────────┤
 │                 │                                                      │
@@ -201,7 +201,7 @@ Icons: Sun / Monitor / Moon from lucide
 
 ```
 ┌─────────────────┬──────────────────────────────────────────────────────┐
-│ ◆ LoopDeck      │  Dashboard                          [+ Import Repo] │
+│ ◆ Selasar       │  Dashboard                          [+ Import Repo] │
 │ ENGINEERING     │  12 projects · 8 active                              │
 │ COCKPIT         ├──────────────────────────────────────────────────────┤
 │                 │                                                      │
@@ -276,7 +276,7 @@ Icons: Sun / Monitor / Moon from lucide
 │              No projects found                       │
 │                                                      │
 │         Scan a folder to discover repositories       │
-│         and create project memory. LoopDeck          │
+│         and create project memory. Selasar           │
 │         stores context inside each repository.       │
 │                                                      │
 │            ┌──────────────────────┐                  │
@@ -335,7 +335,7 @@ Icons: Sun / Monitor / Moon from lucide
 
 ### 3.6 Agent Chat — the signature screen
 
-This is where LoopDeck should feel most premium. Model it on Linear's issue view + Claude's chat.
+This is where Selasar should feel most premium. Model it on Linear's issue view + Claude's chat.
 
 ```
 ┌─ Agent · loopdeck ──────────────────────────────────────────────────┐

@@ -1,19 +1,24 @@
-use super::executor::{
-    append_approved_artifacts, assess_artifact_phase, build_phase_prompt, finalize_worktree,
-    handoff_injections, race_with_watchdog, record_handoff_citations, resolved_phase_timeout,
-    resolved_phase_token_cap, resolved_run_timeout, terminate_session, ReviewInput, RunClock,
-    WatchdogOutcome,
-};
 use super::interview::{preflight_question_payload, unavailable_codex_questions};
-use super::recovery::{
-    adopt_verified_delivery, edit_inactive_run_plan, reconcile_inactive_execution_state,
-    requeue_all_terminal_phases, requeue_terminal_phase, saved_recovery, PhaseRecovery,
-};
-use super::worktree::{ensure_phase_worktree, wait_for_bootstrap_child, BootstrapStop};
-use super::{apply_handoff_topics, apply_output_types, validate_budgets};
+use super::{apply_handoff_topics, apply_output_types};
 use crate::commands::state::AppState;
 use crate::error::AppError;
 use crate::execution::{ExecutionState, LoopOrigin};
+use crate::run_executor::budget::{
+    resolved_phase_timeout, resolved_phase_token_cap, resolved_run_timeout, validate_budgets,
+    RunClock,
+};
+use crate::run_executor::phase_dispatch::{
+    append_approved_artifacts, assess_artifact_phase, build_phase_prompt, handoff_injections,
+    race_with_watchdog, record_handoff_citations, ReviewInput, WatchdogOutcome,
+};
+use crate::run_executor::recovery::{
+    adopt_verified_delivery, edit_inactive_run_plan, reconcile_inactive_execution_state,
+    requeue_all_terminal_phases, requeue_terminal_phase, saved_recovery, PhaseRecovery,
+};
+use crate::run_executor::terminate_session;
+use crate::run_executor::worktree::{
+    ensure_phase_worktree, finalize_worktree, wait_for_bootstrap_child, BootstrapStop,
+};
 use crate::runplan::non_code::{apply_phase_pipelines, create_phase_artifact_dir, read_artifact};
 use crate::runplan::{InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
 use crate::{delivery, delivery_retry, epic, git, handoff, limits, run_recovery};
@@ -631,7 +636,7 @@ fn requeue_and_budget_edits_preserve_both_updates() {
                 requeue_loaded.send(()).unwrap();
                 wait_for_budget.recv().unwrap();
                 assert!(matches!(
-                    state.run_handles.try_lock(),
+                    state.runs.run_handles.try_lock(),
                     Err(std::sync::TryLockError::WouldBlock)
                 ));
                 requeue_terminal_phase(plan, execution_id)
@@ -735,17 +740,7 @@ async fn turn_error_within_budget_is_not_mistaken_for_a_timeout() {
 }
 
 fn empty_app_state() -> AppState {
-    AppState {
-        config: std::sync::Mutex::new(crate::config::GlobalConfig::default()),
-        claude_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_answers: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_permissions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_plans: std::sync::Mutex::new(std::collections::HashMap::new()),
-        interrupt_slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-        run_handles: std::sync::Mutex::new(std::collections::HashMap::new()),
-        multi_agent_active_runs: std::sync::Mutex::new(std::collections::HashSet::new()),
-        multi_agent_manifest_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
-    }
+    AppState::new(crate::config::GlobalConfig::default())
 }
 
 fn init_test_repo(dir: &Path) {

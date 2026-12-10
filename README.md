@@ -1,16 +1,16 @@
-# LoopDeck
+# Selasar
 
 [![CI](https://github.com/suprie/loopdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/suprie/loopdeck/actions/workflows/ci.yml)
 
 **Local-first desktop app for structured project memory — stored right inside your repo — with a built-in agent loop that reads and writes that memory.**
 
-LoopDeck discovers your local repositories and creates a standardized `.loopdeck/` folder in each one, carrying project descriptions, architectural decisions, and development loops alongside your source code. It also runs an on-device AI agent (the `claude` CLI) that drives the next development loop against that memory — reading `.loopdeck/loops.md`, implementing the next step, and updating the memory files when done. No cloud, no database, no lock-in.
+Selasar discovers local repositories and creates a `.loopdeck/` folder in each repository you import. The folder holds project descriptions, decisions, and development loops alongside your source code. Selasar runs local Claude Code and Codex processes and keeps run state in local SQLite storage.
 
 ## Why?
 
 Developers working with AI tools lose project context constantly — purpose, decisions, constraints, current goals — all scattered across chat histories and notes. When you switch projects, you re-explain everything from scratch.
 
-LoopDeck solves this by storing project memory **inside the repository** using a simple, file-based convention:
+Selasar solves this by storing project memory **inside the repository** using a simple, file-based convention:
 
 ```
 your-repo/
@@ -29,7 +29,7 @@ your-repo/
     └── skills/             # Codex project skills
 ```
 
-Any tool — AI agent, CLI, editor — can read and write these files. LoopDeck provides the desktop UI and the agent runtime.
+Any tool — AI agent, CLI, editor — can read and write these files. Selasar provides the desktop UI and the agent runtime.
 
 ## What It Does
 
@@ -102,7 +102,7 @@ npx tsc --noEmit && npm run build
 | Toasts | Sonner |
 | Backend | Rust (tokio for async process I/O) |
 | Agent runtime | `claude` CLI subprocess over NDJSON stdin/stdout |
-| Storage | YAML + JSONL files on disk — no database |
+| Storage | Repository YAML and JSONL, global YAML registry, local SQLite for run state |
 
 ### Architecture
 
@@ -159,7 +159,8 @@ loopdeck/
 │   └── types/                 # TS interfaces mirroring Rust structs
 ├── src-tauri/                 # Rust backend
 │   └── src/
-│       ├── commands.rs        # 33 Tauri IPC handlers + AppState
+│       ├── lib.rs             # Tauri setup and IPC registration
+│       ├── commands/          # IPC handlers by domain and shared AppState
 │       ├── config.rs          # GlobalConfig, XDG paths, AgentConfig
 │       ├── scanner.rs         # repo discovery (walkdir + marker files)
 │       ├── project.rs         # .loopdeck/ bootstrap, README parsing
@@ -176,12 +177,12 @@ loopdeck/
 │   ├── skills/                # orchestrator + rust/tauri/go/ios experts
 │   └── hooks/                 # memory-write, stop, orchestrator-start
 ├── docs/                      # PRDs, research notes, postmortems
-└── .loopdeck/                 # LoopDeck's own project memory (dogfooding)
+└── .loopdeck/                 # Selasar's own project memory (dogfooding)
 ```
 
 ## IPC Commands
 
-All 33 commands are typed on the frontend — raw `invoke()` is never called from components.
+Components use typed IPC wrappers. The tables below show common commands. [Frontend wrappers](src/lib/tauri.ts) · [Tauri registration list](src-tauri/src/lib.rs)
 
 **Discovery & files**
 | Command | What it does |

@@ -1,8 +1,6 @@
-use super::{
-    park_until, read_bounded_line, turn_deadline_expired_error, user_turn_json, BoundedRead,
-    ClaudeSession, InterruptSlot, ParkOutcome, ParkSlots, PermissionSlot, PlanSlot, QuestionSlot,
-    TURN_DEADLINE,
-};
+use super::parking::{park_until, turn_deadline_expired_error, ParkOutcome, TURN_DEADLINE};
+use super::stream::{read_bounded_line, user_turn_json, BoundedRead};
+use super::{ClaudeSession, InterruptSlot, ParkSlots, PermissionSlot, PlanSlot, QuestionSlot};
 use crate::config::AgentConfig;
 use crate::conversation::Attachment;
 use crate::error::AppError;

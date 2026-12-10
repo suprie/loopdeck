@@ -4,7 +4,7 @@ epic: ai-workflow-streamlining
 milestone: "0.6.0"
 status: proposed
 description: >
-  Make LoopDeck immediately useful for any AI-assisted project by supporting
+  Make Selasar immediately useful for any AI-assisted project by supporting
   PRD-free quick tasks, surfacing git and external CLI AI activity, and
   unifying overlapping run and agent UI surfaces.
 order: 30
@@ -16,14 +16,14 @@ order: 30
 
 Lower the onboarding and daily-usage barrier so developers get immediate value
 managing AI-assisted repositories—even when they do not author `docs/epics/`
-PRDs upfront or run every AI prompt inside LoopDeck.
+PRDs upfront or run every AI prompt inside Selasar.
 
 ## Problem Statement
 
-Today, LoopDeck's strongest features (isolated worktree runs, phase tracking,
+Today, Selasar's strongest features (isolated worktree runs, phase tracking,
 night runs, morning reports) assume the user structures work into
 `Epic -> PRD -> Phase -> Loop` markdown files with strict frontmatter and runs
-agents exclusively inside LoopDeck. Users who work ad-hoc, use external AI
+agents exclusively inside Selasar. Users who work ad-hoc, use external AI
 tools (Claude Code CLI, Codex CLI, Cursor, etc.), or open a project drawer for
 the first time face both high upfront ceremony and overlapping UI surfaces
 (`RunQueuePanel` vs `PlanTonightWizard`/`NightRunTab`/`MorningReportTab`, and
@@ -59,7 +59,7 @@ wireframes to be resolved before implementation._
 ### Phase 1 — Zero-ceremony task and AI change capture
 
 - [ ] `low-ceremony/quick-task-launch` Add a quick-task launcher that starts an isolated worktree agent run from a one-line prompt or pasted issue without requiring an `Epic` or `PRD` file.
-- [ ] `low-ceremony/git-ai-summary-timeline` Surface recent git commits, active LoopDeck/external worktrees, and diff stats in the project Overview tab.
+- [ ] `low-ceremony/git-ai-summary-timeline` Surface recent git commits, active Selasar and external worktrees, and diff stats in the project Overview tab.
 - [ ] `low-ceremony/ingest-external-sessions` Discover local external Claude Code and Codex CLI transcripts matching a project path and display them read-only in project activity.
 
 ### Phase 2 — Unify overlapping run and agent surfaces

@@ -5,7 +5,8 @@ use super::app_server_protocol::{
 };
 use super::app_server_protocol::{TurnSandbox, TurnStart};
 use super::code_mode_host::{code_mode_host_binary, is_safe_code_mode_endpoint};
-use super::{append_text_block, append_thinking_block, CodexSession};
+use super::stream::{append_text_block, append_thinking_block};
+use super::CodexSession;
 use crate::agents::ContentBlockRecord;
 use crate::claude_session::{InterruptSlot, PermissionSlot, QuestionSlot};
 use crate::conversation::Attachment;

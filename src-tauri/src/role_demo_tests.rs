@@ -33,9 +33,8 @@ use crate::config::{AgentConfig, GlobalConfig, NamedAgentConfig, RoleCharter};
 use crate::epic;
 use crate::run_executor::build_run_plan;
 use crate::runplan::{self, RunPhaseStatus, StallPolicy};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Instant;
 use tauri::ipc::Channel;
 
@@ -158,17 +157,7 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
     }
     let _restore = RegistryRestore(disk_registry);
 
-    let state = AppState {
-        config: Mutex::new(registry),
-        claude_sessions: Mutex::new(HashMap::new()),
-        pending_answers: Mutex::new(HashMap::new()),
-        pending_permissions: Mutex::new(HashMap::new()),
-        pending_plans: Mutex::new(HashMap::new()),
-        interrupt_slots: Mutex::new(HashMap::new()),
-        run_handles: Mutex::new(HashMap::new()),
-        multi_agent_active_runs: Mutex::new(HashSet::new()),
-        multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-    };
+    let state = AppState::new(registry);
 
     let execution_ids = vec![
         "role-demo/dev-build".to_string(),
