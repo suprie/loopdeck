@@ -7,7 +7,7 @@ started: 2026-08-17
 owner: Suprie
 description: >
   A user staffs a queued plan with specialized role agents — business
-  analyst, engineering manager, developer, QA, marketing — and LoopDeck
+  analyst, engineering manager, developer, QA, marketing — and Selasar
   routes each phase to the right role, hands work between agents over
   auditable files, and arbitrates competing outputs with a recorded
   decision, instead of fanning one identical prompt out to N model configs.
@@ -15,7 +15,7 @@ description: >
 
 ## Motivation
 
-Today "multi-agent" in LoopDeck means an ensemble, not a team: up to 8 named
+Today "multi-agent" in Selasar means an ensemble, not a team: up to 8 named
 configs receive the identical prompt in isolated worktrees, and nobody
 delegates, reviews, or decides anything (`multi_agent.rs` sub-runs have no
 message passing, no handoff, no lead). An "agent" is a connection profile —

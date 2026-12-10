@@ -74,20 +74,16 @@ pub struct DeliveryRetryRecord {
     /// The loops whose delivery stopped (execution IDs, re-resolved fresh at
     /// retry time — never trust a stale PRD location).
     pub execution_ids: Vec<String>,
-    /// The run's branch (pushed or about to be).
     pub branch: String,
-    /// The retained managed worktree the delivery ran in.
     pub worktree: PathBuf,
     /// Stage detected when the failure was recorded; re-detected live on
     /// every retry.
     pub stage: DeliveryStage,
-    /// Why the delivery stopped, as reported to the user.
     pub reason: String,
     /// The rubric result the passing turn produced, retained so the retry's
     /// PR body carries the same evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rubric: Option<RubricResult>,
-    /// Human title for the PR (the delivered loop's title).
     pub pr_title: String,
     pub recorded_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,7 +375,7 @@ pub fn load_all(repo_path: &Path) -> Result<Vec<DeliveryRetryRecord>, AppError> 
     parse_records(contents.as_deref())
 }
 
-fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
+pub(crate) fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
     let Some(contents) = contents else {
         return Ok(Vec::new());
     };
@@ -420,7 +416,6 @@ fn update_records(
     )
 }
 
-/// What one retry invocation did — the UI's toast and the report's outcome.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum RetryOutcome {
@@ -584,9 +579,6 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
     let live_stage = detect_stage(&record.worktree);
     record.stage = live_stage;
 
-    // Stage `nothing_mutated`: nothing in Git to deliver. The safe resume is
-    // a fresh agent turn — requeue the recorded phases, same as the morning
-    // report's phase retry.
     if live_stage == DeliveryStage::NothingMutated {
         let mut requeued = Vec::new();
         let mut invalid_transition = None;
@@ -870,7 +862,7 @@ fn completed_run_plan(
         phase.park_payload = Some(payload.clone());
     }
     for id in unblocked_by_delivery {
-        crate::commands::run_queue::recovery::requeue_blocked_dependents(&mut next, &id)?;
+        crate::run_executor::recovery::requeue_blocked_dependents(&mut next, &id)?;
     }
     Ok((next != *plan).then_some(next))
 }

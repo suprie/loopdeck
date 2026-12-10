@@ -119,6 +119,7 @@ pub async fn agent_pending_permission(
 ) -> Result<Option<PendingPermissionInfo>, AppError> {
     let repo_path = PathBuf::from(&path);
     let guard = state
+        .sessions
         .pending_permissions
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -140,6 +141,7 @@ pub async fn agent_pending_question(
 ) -> Result<Option<PendingQuestionInfo>, AppError> {
     let repo_path = PathBuf::from(&path);
     let guard = state
+        .sessions
         .pending_answers
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -157,14 +159,14 @@ pub async fn agent_pending_question(
 pub async fn list_pending_questions(
     state: State<'_, AppState>,
 ) -> Result<Vec<PendingQuestionEntry>, AppError> {
-    collect_pending_questions(&state.pending_answers)
+    collect_pending_questions(&state.sessions.pending_answers)
 }
 
 #[tauri::command]
 pub async fn list_pending_permissions(
     state: State<'_, AppState>,
 ) -> Result<Vec<PendingPermissionEntry>, AppError> {
-    collect_pending_permissions(&state.pending_permissions)
+    collect_pending_permissions(&state.sessions.pending_permissions)
 }
 
 #[tauri::command]
@@ -174,6 +176,7 @@ pub async fn agent_pending_plan(
 ) -> Result<Option<PendingPlanInfo>, AppError> {
     let repo_path = PathBuf::from(&path);
     let guard = state
+        .sessions
         .pending_plans
         .lock()
         .map_err(|_| AppError::LockError)?;
@@ -191,5 +194,5 @@ pub async fn agent_pending_plan(
 pub async fn list_pending_plans(
     state: State<'_, AppState>,
 ) -> Result<Vec<PendingPlanEntry>, AppError> {
-    collect_pending_plans(&state.pending_plans)
+    collect_pending_plans(&state.sessions.pending_plans)
 }

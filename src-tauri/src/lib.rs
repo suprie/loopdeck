@@ -40,6 +40,7 @@ mod secret_scan;
 mod secrets;
 mod skills;
 mod state_cli;
+mod store_cli;
 mod task_run;
 mod transition;
 
@@ -59,21 +60,13 @@ mod provider_fixture_tests;
 #[cfg(test)]
 mod provider_contract_tests;
 
-/// Entry point for the `loopdeck state` subcommand (Phase 3 `state-command`).
-/// Branch is taken in `main.rs` when the binary's first arg is `state`.
 pub use state_cli::run_state_cli;
 
-/// Entry point for the `loopdeck secret-scan` subcommand
-/// (`prd-unattended-ship.md` P1). Branch is taken in `main.rs` when the
-/// binary's first arg is `secret-scan`.
 pub use secret_scan::run_secret_scan_cli;
+pub use store_cli::run_store_cli;
 
 use commands::AppState;
 use config::GlobalConfig;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
-};
 
 pub fn run() {
     // Initialize tracing FIRST, before any plugin/spawn — so early logs from
@@ -142,12 +135,6 @@ pub fn run() {
         }
     }
 
-    // Same restart-recovery reasoning as the transcript reconciliation above,
-    // for `prd-run-queue` Phase 2's run plans: a `Running` phase left on disk
-    // by a killed/crashed process is not actually running on this fresh
-    // process (`AppState.run_handles` starts empty) — downgrade it to
-    // `Interrupted` so it's requeueable instead of the plan silently claiming
-    // forward progress that never happened.
     for project in &config.projects {
         match run_executor::reconcile_running_phases(&project.path) {
             Ok(true) => tracing::info!(
@@ -173,17 +160,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .manage(task_run::TaskRuntime::default())
-        .manage(AppState {
-            config: Mutex::new(config),
-            claude_sessions: Mutex::new(HashMap::new()),
-            pending_answers: Mutex::new(HashMap::new()),
-            pending_permissions: Mutex::new(HashMap::new()),
-            pending_plans: Mutex::new(HashMap::new()),
-            interrupt_slots: Mutex::new(HashMap::new()),
-            run_handles: Mutex::new(HashMap::new()),
-            multi_agent_active_runs: Mutex::new(HashSet::new()),
-            multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-        })
+        .manage(AppState::new(config))
         .invoke_handler(tauri::generate_handler![
             task_run::list_local_tasks,
             task_run::launch_local_task,
@@ -191,12 +168,10 @@ pub fn run() {
             task_run::stop_local_task,
             task_run::answer_local_task,
             task_run::local_task_diff,
-            // Composer + scan (composer.rs)
             commands::composer::list_dir_entries,
             commands::composer::search_project_files,
             commands::composer::list_skills,
             commands::composer::scan_directory,
-            // Project management (project.rs)
             commands::project::import_project,
             commands::project::create_project,
             commands::project::list_projects,
@@ -211,7 +186,6 @@ pub fn run() {
             commands::project::rescan_project,
             commands::project::refresh_skills,
             commands::project::get_graphify_stats,
-            // Decisions / loops / epics / specs (epics.rs)
             commands::epics::get_decisions,
             commands::epics::get_loops,
             commands::epics::get_epics,
@@ -225,7 +199,6 @@ pub fn run() {
             commands::epics::set_prd_order,
             commands::epics::read_spec_file,
             commands::epics::write_spec_file,
-            // Structured execution state (execution.rs) — 0.2.1
             commands::execution::get_execution_state,
             commands::execution::promote_loop_by_id,
             commands::execution::complete_current_loop,
@@ -247,10 +220,8 @@ pub fn run() {
             commands::run_queue::recovery::requeue_run_phase,
             commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::get_phase_activity,
-            commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::relink_delivered_phase,
             commands::run_queue::recovery::requeue_failed_run_phases,
-            // Delivery reconciliation (prd-verified-delivery-reconciliation)
             commands::delivery::get_delivery_report,
             commands::delivery::run_delivery_rubric,
             commands::delivery::detect_external_worktrees,
@@ -259,7 +230,6 @@ pub fn run() {
             commands::run_queue::interview::run_phase_interview,
             commands::run_queue::interview::run_batch_phase_interviews,
             commands::run_queue::interview::skip_phase_interview,
-            // Agent config + auth token + diagnostics (config_cmds.rs)
             commands::config_cmds::get_agent_config,
             commands::config_cmds::set_agent_config,
             commands::config_cmds::clear_auth_token,
@@ -272,7 +242,6 @@ pub fn run() {
             commands::config_cmds::set_default_agent_config,
             commands::config_cmds::get_log_info,
             commands::config_cmds::reveal_log_dir,
-            // Agent / Claude session (agent.rs)
             commands::agent::agent_start_loop,
             commands::agent::agent_start_loop_streaming,
             multi_agent::agent_start_multi_loop_streaming,

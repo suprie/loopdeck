@@ -1,17 +1,3 @@
-//! Structured execution state — `.loopdeck/execution.yaml`.
-//!
-//! Phase 2 of `prd-structured-execution-state.md` (milestone 0.2.1). This is
-//! the app-managed structured-state counterpart to the human-authored spec
-//! layer ([`crate::epic`]) and the legacy runtime layer ([`crate::memory`] /
-//! `loops.md`). One YAML file holds the current loop, the queue, and the
-//! completion history, joined to PRD checklist items by a stable loop ID
-//! (Phase 1, [`crate::epic::PrdLoop::id`]).
-//!
-//! This module is the **data layer**: versioned types, validation, pure
-//! transitions, and crash-safe persistence with non-destructive recovery. The
-//! `commands::execution` IPC layer wraps the transitions; the `loopdeck-state`
-//! CLI (for bundled skills/hooks) and the derived-progress UI are later phases.
-
 use crate::error::AppError;
 use crate::limits;
 #[cfg(test)]
@@ -51,7 +37,6 @@ pub struct GitEvidence {
     pub commit: String,
 }
 
-/// Outcome of a finished loop, recorded in `history`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -87,7 +72,6 @@ pub struct ActiveLoop {
     pub delivery: Option<crate::delivery::DeliveryLinks>,
 }
 
-/// A planned-but-not-started loop (`queue:`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QueuedLoop {
     pub id: String,
@@ -96,7 +80,6 @@ pub struct QueuedLoop {
     pub queued_at: DateTime<Utc>,
 }
 
-/// A finished loop (`history:`), completed or abandoned.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryLoop {
     pub id: String,
@@ -119,8 +102,6 @@ pub struct HistoryLoop {
     pub reason: Option<String>,
 }
 
-/// The full structured execution state — the on-disk shape of
-/// `.loopdeck/execution.yaml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExecutionState {
     #[serde(default = "default_schema_version")]
@@ -136,7 +117,6 @@ pub struct ExecutionState {
 }
 
 impl Default for ExecutionState {
-    /// A fresh, empty state: current schema, no loops, revision 0.
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -180,7 +160,6 @@ impl ExecutionState {
     pub fn validate_invariants(&self) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
 
-        // Queue: no duplicate IDs.
         let mut queue_seen: HashSet<&str> = HashSet::new();
         for q in &self.queue {
             if !queue_seen.insert(q.id.as_str()) {
@@ -201,7 +180,6 @@ impl ExecutionState {
                     ),
                 ));
             }
-            // Current must not also be queued.
             if self.queue.iter().any(|q| q.id == current.id) {
                 issues.push(ValidationIssue::new(
                     "duplicate_id",
@@ -283,8 +261,6 @@ impl ExecutionState {
             "execution state is invalid: {detail}"
         )))
     }
-
-    // ── Pure transitions (Phase 3 wraps these in commands / the CLI) ──
 
     /// Atomically complete the current loop in one pure transition: append a
     /// `Completed` history record, clear `current`, and bump `revision`. When
@@ -570,16 +546,11 @@ pub enum LoadSource {
     BackupRecovered,
 }
 
-/// A loaded execution state plus its provenance and any non-fatal warnings.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoadedExecution {
     pub state: ExecutionState,
     pub source: LoadSource,
     pub warnings: Vec<String>,
-    /// Whether `execution.yaml` exists on disk (vs a fresh default synthesized
-    /// for a missing file). Lets the UI branch on structured-vs-legacy mode
-    /// without a separate probe (0.2.1 Phase 4 migration surface). Mirrors
-    /// `source != LoadSource::Default`, exposed as a plain bool for the wire.
     pub file_present: bool,
 }
 
@@ -709,9 +680,6 @@ fn recover_from_backup(path: &Path) -> Result<LoadedExecution, ()> {
     })
 }
 
-/// Read-only schema-version gate. A newer schema must never be rewritten; an
-/// older one is not auto-migrated in Phase 2 (migration from legacy
-/// `loops.md` arrives in Phase 4).
 pub(crate) fn check_schema_version(
     version: u32,
     location: impl std::fmt::Display,
@@ -734,10 +702,6 @@ pub(crate) fn check_schema_version(
     }
 }
 
-// ── Save (validate + OCC + backup + atomic write) ───────────────────
-
-/// Persist `new_state` to `.loopdeck/execution.yaml` for `repo_path`. See
-/// [`save_to_path`].
 pub fn save(
     repo_path: &Path,
     new_state: &ExecutionState,
@@ -892,7 +856,6 @@ mod tests {
         state.revision = 3;
 
         save_to_path(&path, &state, 0).unwrap();
-        // OCC: a second write must use the revision now on disk (3).
         let loaded = load_from_path(&path).unwrap();
         assert_eq!(loaded.source, LoadSource::Primary);
         assert!(loaded.warnings.is_empty());
@@ -909,7 +872,6 @@ mod tests {
         s1.current = Some(active("prd/loop", 1));
         save_to_path(&path, &s1, 0).unwrap();
 
-        // A real transition bumps the on-disk revision 0 -> 1.
         let loaded = load_from_path(&path).unwrap();
         let completed = loaded
             .state
@@ -917,7 +879,6 @@ mod tests {
             .unwrap();
         save_to_path(&path, &completed, loaded.state.revision).unwrap();
 
-        // A stale writer that still expects revision 0 must be rejected.
         let stale = ExecutionState::default();
         let err = save_to_path(&path, &stale, 0).unwrap_err();
         assert!(
@@ -961,10 +922,8 @@ mod tests {
             delivery: None,
             reason: None,
         });
-        // Re-running attempt 1 is invalid.
         s.current = Some(active("prd/retry", 1));
         assert!(s.validate().is_err());
-        // A fresh attempt (2) is a valid retry.
         s.current = Some(active("prd/retry", 2));
         assert!(s.validate().is_ok());
     }
@@ -1018,7 +977,6 @@ mod tests {
         let err = load_from_path(&path).unwrap_err();
         assert!(matches!(err, AppError::ExecutionState(_)));
         assert!(err.to_string().to_lowercase().contains("newer"));
-        // The file is untouched — never rewritten.
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1044,7 +1002,6 @@ mod tests {
         let backup = backup_path(&path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
-        // A valid last-known-good backup on disk.
         let good = ExecutionState {
             schema_version: CURRENT_SCHEMA_VERSION,
             revision: 7,
@@ -1053,7 +1010,6 @@ mod tests {
             history: vec![],
         };
         fs::write(&backup, serde_yaml::to_string(&good).unwrap()).unwrap();
-        // A garbled primary.
         fs::write(&path, "schema_version: : :\n  not: [valid yaml").unwrap();
         let before = fs::read_to_string(&path).unwrap();
 
@@ -1061,7 +1017,6 @@ mod tests {
         assert_eq!(loaded.source, LoadSource::BackupRecovered);
         assert!(loaded.warnings[0].to_lowercase().contains("malformed"));
         assert_eq!(loaded.state.revision, 7);
-        // The malformed primary is preserved untouched.
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1140,7 +1095,6 @@ mod tests {
         assert_eq!(next.history[0].id, "prd/loop");
         assert_eq!(next.history[0].completed_at, now);
         assert_eq!(next.revision, s.revision + 1);
-        // Pure transform — the input is untouched.
         assert!(s.current.is_some());
     }
 
@@ -1323,7 +1277,6 @@ mod tests {
         let s = ExecutionState::default();
         let err = save_to_path(&path, &s, 0).unwrap_err();
         assert!(matches!(err, AppError::ExecutionState(_)));
-        // The malformed primary is preserved, not overwritten.
         assert_eq!(fs::read_to_string(&path).unwrap(), "::: garbage :::");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1339,7 +1292,6 @@ mod tests {
         save_to_path(&path, &s, 0).unwrap();
         assert!(path.exists());
 
-        // A transition + second save must leave a last-known-good .bak.
         let loaded = load_from_path(&path).unwrap();
         let next = loaded
             .state

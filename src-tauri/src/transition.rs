@@ -1,9 +1,6 @@
 use crate::error::AppError;
 use crate::runplan::RunPhaseStatus;
 
-/// Run-level lifecycle states shared by interactive, queued, and multi-agent
-/// execution. `Completed`, `Delivered`, and the other terminal states never
-/// transition again; a retry creates a new attempt rather than reopening one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus {
     Queued,
@@ -140,7 +137,6 @@ pub fn recover_verified_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, Ap
     }
 }
 
-/// Validate a decision/approval transition.
 pub fn transition_decision(
     from: DecisionStatus,
     to: DecisionStatus,
@@ -164,7 +160,6 @@ pub fn transition_decision(
     }
 }
 
-/// Validate a delivery-evidence transition.
 pub fn transition_delivery(
     from: DeliveryStatus,
     to: DeliveryStatus,
@@ -233,8 +228,6 @@ mod tests {
             (
                 RunStatus::Running,
                 &[
-                    // Restart reconciliation re-queues a recoverable
-                    // in-flight phase instead of interrupting it.
                     RunStatus::Queued,
                     RunStatus::Parked,
                     RunStatus::Cancelled,
@@ -337,7 +330,6 @@ mod tests {
 
     #[test]
     fn waiting_is_a_scheduler_hold_not_a_terminal_state() {
-        // Queued -> Waiting -> Queued when the dependency is satisfied.
         assert_eq!(
             transition_phase(RunPhaseStatus::Queued, RunPhaseStatus::Waiting).unwrap(),
             RunPhaseStatus::Waiting
@@ -346,12 +338,10 @@ mod tests {
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Queued).unwrap(),
             RunPhaseStatus::Queued
         );
-        // A terminal-bad upstream or the run's end parks it.
         assert_eq!(
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Parked).unwrap(),
             RunPhaseStatus::Parked
         );
-        // Cancellation and budgets kill it; a direct dispatch is allowed.
         assert_eq!(
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Killed).unwrap(),
             RunPhaseStatus::Killed

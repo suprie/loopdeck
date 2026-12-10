@@ -69,7 +69,7 @@ struct RunQueueEvent {
     execution_id: String,
     event: serde_json::Value,
 }
-pub(super) fn emit_run_queue_terminal(
+pub(crate) fn emit_run_queue_terminal(
     app: &AppHandle,
     root: &Path,
     run_id: &str,

@@ -1,7 +1,7 @@
-# LoopDeck — Release Artifact Pipeline
+# Selasar — Release Artifact Pipeline
 
 > **Status:** Gate B (Public V0.1 foundation). This document defines **how a
-> LoopDeck release artifact is produced and verified**. It is the companion to
+> Selasar release artifact is produced and verified**. It is the companion to
 > [`alpha-distribution.md`](./alpha-distribution.md), which defines **how a user
 > installs, upgrades, and rolls back** an artifact once it exists.
 >
@@ -20,9 +20,9 @@ Consistent with the alpha distribution contract, **macOS on Apple Silicon
 
 | Artifact | OS | Status | Installer format |
 |---|---|---|---|
-| **`LoopDeck_<v>_aarch64.dmg`** | macOS / Apple Silicon (arm64) | ✅ **Supported** — smoke-tested | `.dmg` → `LoopDeck.app` |
-| `LoopDeck_<v>_amd64.deb` / `.AppImage` | Linux (x86_64) | 🧪 Experimental | `.deb`, `.AppImage` |
-| `LoopDeck_<v>_x64-setup.exe` / `.msi` | Windows (x86_64) | 🧪 Experimental | `.exe` (NSIS), `.msi` |
+| **`Selasar_<v>_aarch64.dmg`** | macOS / Apple Silicon (arm64) | ✅ **Supported** — smoke-tested | `.dmg` → `Selasar.app` |
+| Linux packages | Linux (x86_64) | 🧪 Experimental | `.deb`, `.AppImage` |
+| Windows installers | Windows (x86_64) | 🧪 Experimental | `.exe` (NSIS), `.msi` |
 
 - **Supported** = built, installation-smoke-tested (see §6), documented install
   path, and covered by `alpha-distribution.md`.
@@ -38,7 +38,7 @@ Consistent with the alpha distribution contract, **macOS on Apple Silicon
 
 ## 2. Where the version lives
 
-LoopDeck's version is **declared in three places that must agree**, and the
+Selasar's version is **declared in three places that must agree**, and the
 release tag must match all three:
 
 | File | Field |
@@ -71,9 +71,9 @@ Output lands under:
 ```
 src-tauri/target/release/bundle/
 ├── macos/
-│   └── LoopDeck.app                          # the app bundle
+│   └── Selasar.app                          # the app bundle
 └── dmg/
-    └── LoopDeck_<v>_aarch64.dmg              # the distributable disk image
+    └── Selasar_<v>_aarch64.dmg              # the distributable disk image
 ```
 
 ### 3b. CI build (`.github/workflows/build.yml`)
@@ -114,7 +114,7 @@ which attaches each artifact to a **GitHub Release** named after the tag.
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │  STAGE 3 — Bundle                                               │
-│   tauri-bundler → LoopDeck.app (+ .dmg on macOS; .deb/.AppImage │
+│   tauri-bundler → Selasar.app (+ .dmg on macOS; .deb/.AppImage  │
 │   on Linux; .exe/.msi on Windows). Signing OFF.                 │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -178,8 +178,8 @@ operations the contract describes:
   what "state lives outside the bundle" reduces to. Use this in CI / as a fast
   pre-tag gate.
 - **Real artifact (`--app <path>` / `--dmg <path>`):** additionally mounts a
-  real `.dmg`, copies the real `LoopDeck.app`, and asserts the bundle's
-  internal structure (`Contents/MacOS/LoopDeck` binary present,
+  real `.dmg`, copies the real `Selasar.app`, and asserts the bundle's
+  internal structure (`Contents/MacOS/Selasar` binary present,
   `Contents/Info.plist` present). Use this against a freshly built
   `src-tauri/target/release/bundle/...` output before tagging.
 
@@ -191,11 +191,11 @@ scripts/smoke-test-release.sh
 
 # against a real local build
 scripts/smoke-test-release.sh \
-  --app src-tauri/target/release/bundle/macos/LoopDeck.app
+  --app src-tauri/target/release/bundle/macos/Selasar.app
 
 # against a real .dmg (mounts, copies, unmounts)
 scripts/smoke-test-release.sh \
-  --dmg src-tauri/target/release/bundle/dmg/LoopDeck_*_aarch64.dmg
+  --dmg src-tauri/target/release/bundle/dmg/Selasar_*_aarch64.dmg
 ```
 
 The script **never touches the real** `~/Library/Application Support/...`,
@@ -213,7 +213,7 @@ on a headless runner. Before announcing a release, do this once on a real Mac:
    `~/Library/Application Support/com.loopdeck.LoopDeck/agent_token`.
 3. Import one repo; start a turn; approve/deny one permission; confirm the
    transcript lands in `<repo>/.loopdeck/sessions/active.jsonl`.
-4. Quit (⌘Q). **Upgrade**: replace `/Applications/LoopDeck.app` with the next
+4. Quit (⌘Q). **Upgrade**: replace `/Applications/Selasar.app` with the next
    build, relaunch. Confirm the imported project, the token, and the transcript
    are all still present (state survived the bundle replacement).
 5. **Rollback**: replace with the prior build + the §6 registry `.bak` path;

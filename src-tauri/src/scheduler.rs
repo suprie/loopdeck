@@ -512,7 +512,6 @@ mod tests {
         let order = topological_order(&plan.phases).expect("order");
         assert_eq!(order, vec!["a", "b", "c", "d"]);
 
-        // Only the root is ready before anything lands.
         mark_waiting(&mut plan).unwrap();
         assert_eq!(plan.phases[0].status, RunPhaseStatus::Queued);
         assert!(plan.phases[1..]
@@ -561,7 +560,6 @@ mod tests {
         let reason = d.park_payload.as_deref().expect("reason");
         assert!(reason.contains("upstream phase \"b\""), "{reason}");
         assert!(reason.contains("verify verdict: BLOCK"), "{reason}");
-        // The independent sibling c is untouched.
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Queued);
     }
 
@@ -580,7 +578,6 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("phase token budget exceeded"));
-        // A budget kill ends only that phase; the in-flight sibling keeps going.
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Running);
     }
 
@@ -702,8 +699,6 @@ mod tests {
         assert_eq!(plan.phases[3].status, RunPhaseStatus::Waiting);
     }
 
-    // ── Property tests over generated graphs (`parallel-scheduling/tests`) ──
-    //
     // A deterministic 64-bit LCG keeps the "random" graphs reproducible in CI
     // without adding a property-test dependency. Each case is a real graph
     // property, not a snapshot: every generated DAG must validate, and the
@@ -760,7 +755,6 @@ mod tests {
             mark_waiting(&mut plan).unwrap();
             let mut in_flight: HashSet<String> = HashSet::new();
             let mut executed = 0;
-            // Simulate the executor with a concurrency of three.
             for _ in 0..(plan.phases.len() * 4) {
                 let ready = select_ready(&plan, &in_flight, 3);
                 for start in ready {

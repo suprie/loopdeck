@@ -96,7 +96,11 @@ pub async fn run_phase_interview(
     .await?;
     let answers = extract_interview_answers(&response.result);
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let _handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
@@ -200,7 +204,11 @@ pub async fn run_batch_phase_interviews(
     .await?;
     let answers_by_phase = extract_batch_interview_answers(&response.result);
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let _handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
@@ -270,7 +278,11 @@ pub async fn skip_phase_interview(
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let _handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let phase = plan

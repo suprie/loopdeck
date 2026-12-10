@@ -13,17 +13,6 @@
 //! ```text
 //! cargo test role_demo -- --ignored --nocapture
 //! ```
-//!
-//! Deviations from a literal overnight run (recorded in the run record,
-//! `docs/epics/role-based-orchestration/role-demo-run.md`, mirroring the
-//! handoff-spike run's "operator deviation" convention):
-//!
-//! - The turn prompt is demo-authored rather than
-//!   `build_combined_phase_prompt` — the production prompt instructs the
-//!   verify→ship / draft-PR flow, which a remoteless scratch repo must not
-//!   attempt. The per-phase assignment machinery under test (batch split by
-//!   agent, roster resolution, charter-carrying spawn, plan/report
-//!   attribution) is exactly the executor's.
 
 use crate::agents::{ClaudeEvent, TokenBudget};
 use crate::commands::agent::start_fresh_and_record_streaming_in_root_with_config;
@@ -33,9 +22,8 @@ use crate::config::{AgentConfig, GlobalConfig, NamedAgentConfig, RoleCharter};
 use crate::epic;
 use crate::run_executor::build_run_plan;
 use crate::runplan::{self, RunPhaseStatus, StallPolicy};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Instant;
 use tauri::ipc::Channel;
 
@@ -110,8 +98,6 @@ fn fixture_repo() -> PathBuf {
     repo
 }
 
-/// The demo's own per-phase prompt (see module docs for why not
-/// `build_combined_phase_prompt`).
 fn demo_prompt(loop_id: &str, title: &str, phase: &str) -> String {
     let scope = if phase == "Phase 1 — Dev build" {
         "This is a scratch fixture repo — do NOT create branches, commits, PRs, or run any \
@@ -135,7 +121,6 @@ fn demo_prompt(loop_id: &str, title: &str, phase: &str) -> String {
 async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
     let repo = fixture_repo();
 
-    // ── Roster: temp dev/QA entries in the real registry, removed after. ──
     let disk_registry = GlobalConfig::load().ok();
     let mut registry = disk_registry.clone().unwrap_or_default();
     let mut dev =
@@ -158,17 +143,7 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
     }
     let _restore = RegistryRestore(disk_registry);
 
-    let state = AppState {
-        config: Mutex::new(registry),
-        claude_sessions: Mutex::new(HashMap::new()),
-        pending_answers: Mutex::new(HashMap::new()),
-        pending_permissions: Mutex::new(HashMap::new()),
-        pending_plans: Mutex::new(HashMap::new()),
-        interrupt_slots: Mutex::new(HashMap::new()),
-        run_handles: Mutex::new(HashMap::new()),
-        multi_agent_active_runs: Mutex::new(HashSet::new()),
-        multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-    };
+    let state = AppState::new(registry);
 
     let execution_ids = vec![
         "role-demo/dev-build".to_string(),

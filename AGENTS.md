@@ -1,60 +1,45 @@
-# LoopDeck — AI Project Manager Desktop App
+# Selasar desktop app
 
 ## Tech Stack
 
-- **Frontend**: Tauri v2 + Vite + React 19 + TypeScript
-- **Backend**: Rust (src-tauri/)
-- **Storage**: Repository-authored specs/memory + global YAML registry; mutable run plans and execution snapshots live outside repositories
-- **Database**: Per-user local SQLite operational store — local-first, offline-first
+- The desktop app uses Tauri v2, Rust, Vite, React 19, and TypeScript.
+- Repository files hold authored specs and project memory. A global YAML registry holds projects and settings.
+- A per-user SQLite store holds mutable run plans and execution snapshots. Linked worktrees share their project's operational state.
 
-## Project Structure
+## IPC architecture
 
-```
-loopdeck/
-├── src/                         # Vite + React frontend (TypeScript)
-│   ├── main.tsx                 # Entry point
-│   ├── App.tsx / App.css        # Root layout
-│   ├── types/index.ts           # TS types mirroring Rust structs
-│   ├── lib/tauri.ts             # Typed IPC wrappers
-│   ├── store/appStore.ts        # Zustand store
-│   ├── hooks/                   # Async IPC hooks
-│   └── components/              # UI components by domain
-├── src-tauri/                   # Rust + Tauri backend
-│   ├── src/
-│   │   ├── main.rs              # Thin entry point
-│   │   ├── lib.rs               # Tauri builder, state, command reg
-│   │   ├── error.rs             # AppError enum + Serialize
-│   │   ├── config.rs            # GlobalConfig, load/save
-│   │   ├── scanner.rs           # Repo discovery by marker files
-│   │   ├── project.rs           # .loopdeck/ bootstrap + desc gen
-│   │   ├── memory.rs            # .loopdeck/ decisions & loops parser
-│   │   └── commands.rs          # Tauri IPC handlers (12 commands)
-│   ├── capabilities/default.json
-│   └── tauri.conf.json
-├── docs/
-│   └── PRD.md                   # Product requirements
-└── .Codex/skills/              # Dev skills for LoopDeck
-```
+The React frontend uses typed wrappers in [`src/lib/tauri.ts`](src/lib/tauri.ts) to call Rust through Tauri IPC.
+Keep TypeScript payloads in sync with Rust types. See [`src/types/index.ts`](src/types/index.ts) and `src/types/generated/`.
 
-## Key Architecture Decisions
+[`src-tauri/src/lib.rs`](src-tauri/src/lib.rs) registers handlers in `tauri::generate_handler!` using their defining module paths.
+Use [`src-tauri/src/commands/mod.rs`](src-tauri/src/commands/mod.rs) to find the command modules.
 
-- **State**: Tauri-managed `Mutex<GlobalConfig>`, per-session async locks, and centralized SQLite run/execution snapshots shared by linked worktrees
-- **Scanner**: `walkdir` with marker-file detection (`.git`, `Cargo.toml`, `package.json`, etc.)
-- **Config paths**: `directories` crate for XDG cross-platform resolution
-- **Frontend state**: Zustand with selector subscriptions, typed IPC wrappers (never raw `invoke()`)
-- **Error handling**: `thiserror` + manual `serde::Serialize` for structured IPC errors
+| Module | Responsibility |
+|---|---|
+| `commands::composer` | File and skill lookup, directory scanning |
+| `commands::project` | Project import, registration, metadata, and repository actions |
+| `commands::config_cmds` | Agent settings, tokens, and diagnostics |
+| `commands::epics` | Decisions, loops, epics, and specs |
+| `commands::execution` | Execution state, progress, and migration |
+| `commands::run_queue` | Queued runs, interviews, and recovery |
+| `commands::delivery` | Delivery reports, reconciliation, and retries |
+| `commands::agent` | Agent sessions, conversations, and pending interactions |
+| `task_run` and `multi_agent` | Task attempts and multi-agent runs registered from top-level modules |
 
-## Context Discipline (token cost)
+Tauri manages `AppState` from [`commands/state.rs`](src-tauri/src/commands/state.rs) and a separate `TaskRuntime` from [`task_run.rs`](src-tauri/src/task_run.rs).
+Release the outer session-map lock before awaiting the per-project session lock.
+Use `AppError` for structured IPC errors and Zustand selectors for frontend state.
 
-Several backend files are large (`commands.rs` ~30K tok, `claude_session.rs` ~24K,
-`conversation.rs` / `agents.rs` / `epic.rs` / `config.rs` each >12K). Re-reading
-them across iterations is the dominant token cost in long sessions.
+## Product name
 
-- **Do not re-read a file already read this session** — the contents are in
-  context; use `Grep` or offset-`Read` to locate a specific symbol.
-- **Prefer `Grep` over full `Read`** when you need one function or constant.
-- **Cite `file:line`** so the next turn doesn't re-read to verify.
-- Files past ~1500 lines should be flagged in `loops.md` for splitting.
+Use Selasar in product documentation, UI copy, and window titles.
+Keep `.loopdeck/`, `loopdeck-*` skill names, and existing storage identifiers for compatibility.
+
+## Context discipline
+
+- Search for symbols and read only the relevant lines of large files.
+- Reuse earlier file reads and cite `file:line` in handoffs.
+- In the main checkout, flag files over approximately 1,500 lines in `loops.md` for splitting.
 
 ## Development Commands
 
@@ -80,30 +65,30 @@ npx tsc --noEmit
 
 ## Skills
 
-Use these skills when working on LoopDeck:
+Find project skills in `.agents/skills/` and bundled Rust and Tauri skills in `templates/skills/`.
 
 | Skill | When to use |
 |---|---|
-| `/rust-expert` | Writing Rust backend code in `src-tauri/` |
-| `/rust-code-reviewer` | Reviewing Rust backend code |
-| `/tauri-expert` | Tauri v2 config, IPC, capabilities, plugins |
-| `/tauri-code-reviewer` | Reviewing Tauri setup, security, and integration |
-| `/vite-senior-engineer` | Writing frontend code in `src/` |
+| `loopdeck-rust-expert` | Write Rust backend code in `src-tauri/`. |
+| `loopdeck-rust-code-reviewer` | Review Rust backend code. |
+| `loopdeck-tauri-expert` | Change Tauri config, IPC, capabilities, or plugins. |
+| `loopdeck-tauri-code-reviewer` | Review Tauri setup and integration. |
+| `loopdeck-vite-senior-engineer` | Write frontend code in `src/`. |
+| `loopdeck-orchestrator` | Implement a PRD or a queued PRD phase. |
+| `loopdeck-prd-verifier` | Check changes against PRD acceptance criteria. |
+| `loopdeck-loop-runner` | Execute an active loop. |
+| `loopdeck-open-pr` | Deliver approved work through a draft PR. |
+| `loopdeck-memory` | Record project decisions and loop status. |
+| `loopdeck-epic-author` | Draft an epic or PRD. |
 
 ## PRD Reference
 
-See `docs/PRD.md` for full product requirements — V1 focuses on:
-1. Discover local repositories
-2. Create `.loopdeck/project.yaml` memory structure
-3. Generate project descriptions (README.md → description)
-4. Maintain local registry at `~/.config/loopdeck/config.yaml`
-
-V1 does NOT include agents, loops, cloud, or collaboration.
+Read the active PRD in [`docs/epics/`](docs/epics/) for its scope and acceptance criteria.
+[`docs/PRD.md`](docs/PRD.md) records the V1 requirements and later amendments.
 
 ## .loopdeck/ Memory Convention
 
-This project itself is a LoopDeck-tracked project. AI agents working on this repo
-MUST update the `.loopdeck/` memory files after significant work.
+Update the `.loopdeck/` memory files in the main checkout after significant work.
 
 ### After each session, update:
 
@@ -112,11 +97,10 @@ MUST update the `.loopdeck/` memory files after significant work.
 | `.loopdeck/decisions.md` | Append any architectural decisions made (date, status, context) |
 | `.loopdeck/loops.md` | Update current loop status, next steps, move completed loops to history |
 
-**Exception — LoopDeck-managed unattended worktrees:** the registered project's
-main checkout owns `.loopdeck/execution.yaml`, `.loopdeck/run-plan.yaml`, and
-delivery bookkeeping. Do not read, edit, or commit `.loopdeck/` state from a
-managed run worktree; the queue executor supplies the authoritative queued-loop
-context and performs those transitions.
+In managed run worktrees, use the queued-loop context from the executor.
+The executor owns `.loopdeck/execution.yaml`, `.loopdeck/run-plan.yaml`, and delivery bookkeeping in the main checkout.
+Do not read, edit, or commit `.loopdeck/` state from a managed run worktree.
+Write any handoff artifact that the queued phase explicitly requests.
 
 ### Decision format
 
@@ -144,4 +128,4 @@ context and performs those transitions.
 - **Completed**: YYYY-MM-DD
 ```
 
-The Stop hook in `.Codex/settings.local.json` enforces this convention automatically.
+The Stop hook in `.codex/hooks.json` checks this convention.

@@ -248,7 +248,7 @@ fn reconcile(root: &Path, task: &mut LocalTask) -> Result<(), AppError> {
         }
         attempt.status = Status::Stopped;
         attempt.reason =
-            Some("LoopDeck closed before this attempt finished. The worktree was kept.".into());
+            Some("Selasar closed before this attempt finished. The worktree was kept.".into());
         save(root, task)?;
     }
     Ok(())
@@ -690,7 +690,7 @@ async fn run_codex_with_binary(
         plan: &Default::default(),
     };
     let prompt = format!(
-        "Work on the task below in this isolated worktree. Leave the changes here for review. Do not push, open a pull request, or update LoopDeck execution bookkeeping. Ask for input if you cannot proceed without a decision.\n\n{}",
+        "Work on the task below in this isolated worktree. Leave the changes here for review. Do not push, open a pull request, or update Selasar execution bookkeeping. Ask for input if you cannot proceed without a decision.\n\n{}",
         task.prompt
     );
     let token_budget = TokenBudget::new(crate::limits::DEFAULT_RUN_PHASE_TOKEN_CAP);
