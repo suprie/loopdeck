@@ -8,6 +8,7 @@ use super::{events, park_waiting_at_run_end};
 use crate::commands::state::{fire_interrupt, AppState};
 use crate::error::AppError;
 use crate::runplan::{RunPhaseStatus, RunPlan};
+use crate::transition::transition_phase;
 use crate::{runplan, scheduler};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,8 +36,8 @@ pub(crate) async fn execute_run(
         ignore_managed_runs_dir(root);
     }
     scheduler::validate_dependency_graph(&plan.phases)?;
-    scheduler::mark_waiting(&mut plan);
-    scheduler::reconcile_gates(&mut plan);
+    scheduler::mark_waiting(&mut plan)?;
+    scheduler::reconcile_gates(&mut plan)?;
     runplan::save(root, &plan)?;
 
     let mut tasks: tokio::task::JoinSet<PhaseTurnOutcome> = tokio::task::JoinSet::new();
@@ -47,11 +48,11 @@ pub(crate) async fn execute_run(
         plan.wall_clock_secs = clock.elapsed().as_secs();
 
         if cancel.load(Ordering::SeqCst) {
+            stop_unfinished_phases(&mut plan, "run cancelled")?;
             for (_, worktree) in running.values() {
                 let _ = terminate_session(state, worktree);
                 let _ = fire_interrupt(state, worktree);
             }
-            stop_unfinished_phases(&mut plan, "run cancelled");
             plan.environment.worktree_kept = true;
             runplan::save(root, &plan)?;
             tasks.abort_all();
@@ -64,10 +65,10 @@ pub(crate) async fn execute_run(
         }
 
         if clock.remaining(resolved_run_timeout(&plan)).is_zero() {
+            stop_unfinished_phases(&mut plan, "total run wall-clock budget exceeded")?;
             for (_, worktree) in running.values() {
                 let _ = terminate_session(state, worktree);
             }
-            stop_unfinished_phases(&mut plan, "total run wall-clock budget exceeded");
             plan.environment.worktree_kept = true;
             runplan::save(root, &plan)?;
             tasks.abort_all();
@@ -84,7 +85,7 @@ pub(crate) async fn execute_run(
             return Ok(());
         }
 
-        let (released, failed) = scheduler::reconcile_gates(&mut plan);
+        let (released, failed) = scheduler::reconcile_gates(&mut plan)?;
         if released + failed > 0 {
             runplan::save(root, &plan)?;
         }
@@ -110,6 +111,8 @@ pub(crate) async fn execute_run(
             else {
                 break;
             };
+            let running_status =
+                transition_phase(plan.phases[index].status, RunPhaseStatus::Running)?;
             let started = session_started.clone();
             match prepare_phase(app, state, root, &mut plan, index, &clock, move |id| {
                 let _ = started.send((index, id));
@@ -121,7 +124,7 @@ pub(crate) async fn execute_run(
                     let cancel_flag = Arc::clone(cancel);
                     let phase = &mut plan.phases[index];
                     phase.session_id.clone_from(&task.resume_session_id);
-                    phase.status = RunPhaseStatus::Running;
+                    phase.status = running_status;
                     phase.allow_fresh_recovery = false;
                     phase.attempt = phase.attempt.saturating_add(1);
                     if phase.recovery_requested && phase.recovery_notes.is_none() {
@@ -147,10 +150,11 @@ pub(crate) async fn execute_run(
                         ),
                     };
                     let execution_id = plan.phases[index].execution_id.clone();
-                    plan.phases[index].status = status;
-                    plan.phases[index].park_payload = Some(reason.clone());
+                    let phase = &mut plan.phases[index];
+                    phase.status = transition_phase(phase.status, status)?;
+                    phase.park_payload = Some(reason.clone());
                     plan.environment.worktree_kept = true;
-                    scheduler::fail_dependents(&mut plan, &execution_id, &reason);
+                    scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
                     runplan::save(root, &plan)?;
                 }
             }
@@ -171,7 +175,7 @@ pub(crate) async fn execute_run(
                 .collect();
             for phase in &mut plan.phases {
                 if scheduler::is_active(phase.status) {
-                    phase.status = RunPhaseStatus::Failed;
+                    phase.status = transition_phase(phase.status, RunPhaseStatus::Failed)?;
                     phase.park_payload = Some(format!(
                         "scheduler stalled: no runnable phase (dependency gate blocked: {})",
                         stalled.join(", ")
@@ -212,12 +216,13 @@ pub(crate) async fn execute_run(
                     }
                     Some(Err(join_error)) => {
                         if let Some((index, worktree)) = running.remove(&join_error.id()) {
+                            let phase = &mut plan.phases[index];
+                            phase.status = transition_phase(phase.status, RunPhaseStatus::Failed)?;
                             let _ = terminate_session(state, &worktree);
                             let reason = format!("phase task failed unexpectedly: {join_error}");
-                            plan.phases[index].status = RunPhaseStatus::Failed;
-                            plan.phases[index].park_payload = Some(reason.clone());
-                            let execution_id = plan.phases[index].execution_id.clone();
-                            scheduler::fail_dependents(&mut plan, &execution_id, &reason);
+                            phase.park_payload = Some(reason.clone());
+                            let execution_id = phase.execution_id.clone();
+                            scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
                             plan.environment.worktree_kept = true;
                             runplan::save(root, &plan)?;
                             end_phase_execution(root, &execution_id, reason)?;
@@ -265,13 +270,14 @@ pub(crate) async fn execute_run(
     Ok(())
 }
 
-fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) {
+fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) -> Result<(), AppError> {
     for phase in &mut plan.phases {
         if scheduler::is_active(phase.status) {
-            phase.status = RunPhaseStatus::Killed;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Killed)?;
             phase.park_payload = Some(reason.to_string());
         }
     }
+    Ok(())
 }
 
 pub(crate) fn terminate_session(state: &AppState, path: &Path) -> Result<(), AppError> {

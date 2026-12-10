@@ -302,9 +302,12 @@ fn retrying_a_parked_phase_preserves_independent_parks() {
 #[test]
 fn retry_rejects_a_phase_that_is_not_retryable() {
     let mut plan = parked_chain();
+    let before = plan.clone();
     let error = requeue_terminal_phase(&mut plan, "phase-a")
         .expect_err("queued phase must not be silently restarted");
-    assert!(error.to_string().contains("is not retryable"));
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Queued" && to == "Queued"));
+    assert_eq!(plan, before);
 }
 
 #[test]
@@ -334,9 +337,10 @@ fn delivered_phase_is_never_retryable() {
 
     let error = requeue_terminal_phase(&mut plan, "phase-a")
         .expect_err("delivered work must be relinked, never rerun");
-    assert!(error.to_string().contains("not retryable"));
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Delivered" && to == "Queued"));
     assert_eq!(plan.phases[0].status, RunPhaseStatus::Delivered);
-    assert_eq!(requeue_all_terminal_phases(&mut plan), 0);
+    assert_eq!(requeue_all_terminal_phases(&mut plan).unwrap(), 0);
 }
 
 #[test]
@@ -349,7 +353,7 @@ fn requeue_all_terminal_phases_requeues_every_retryable_status() {
     plan.phases[2].status = RunPhaseStatus::Parked;
     plan.phases[2].park_payload = Some("verify verdict: BLOCK".into());
 
-    let requeued = requeue_all_terminal_phases(&mut plan);
+    let requeued = requeue_all_terminal_phases(&mut plan).unwrap();
 
     assert_eq!(requeued, 3);
     assert!(plan
@@ -378,7 +382,7 @@ fn requeue_all_terminal_phases_leaves_active_and_completed_phases_alone() {
     plan.phases[2].status = RunPhaseStatus::Interrupted;
     plan.phases[2].park_payload = Some("turn interrupted".into());
 
-    let requeued = requeue_all_terminal_phases(&mut plan);
+    let requeued = requeue_all_terminal_phases(&mut plan).unwrap();
 
     assert_eq!(requeued, 1);
     assert_eq!(plan.phases[0].status, RunPhaseStatus::Completed);
@@ -398,7 +402,7 @@ fn requeue_all_terminal_phases_counts_zero_when_nothing_is_retryable() {
         phase.status = RunPhaseStatus::Completed;
     }
 
-    assert_eq!(requeue_all_terminal_phases(&mut plan), 0);
+    assert_eq!(requeue_all_terminal_phases(&mut plan).unwrap(), 0);
 }
 
 #[test]
@@ -871,7 +875,10 @@ fn verified_existing_delivery_closes_run_once_and_preserves_worktree_edits() {
     let history = execution::load(&dir).unwrap().state.history;
     let links = history.last().unwrap().delivery.as_ref().unwrap();
     assert_eq!(links.commit.as_ref(), Some(&commit));
+    assert!(!adopt_verified_delivery(&dir, &completed, 0, make_evidence(commit.clone())).unwrap());
+    std::fs::remove_file(prd_dir.join("prd-recovered.md")).unwrap();
     assert!(!adopt_verified_delivery(&dir, &completed, 0, make_evidence(commit)).unwrap());
+    assert_eq!(runplan::load(&dir).unwrap().unwrap(), completed);
     assert_eq!(
         std::fs::read_to_string(worktree.join("local.txt")).unwrap(),
         "keep me"

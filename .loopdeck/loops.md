@@ -9,6 +9,8 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #143 against the new executor module layout and preserve transition validation through dispatch and recovery.
+
 - [x] Resolve PR #127 against main and preserve verified code delivery alongside artifact phase recovery.
 
 - [x] Surface the last queued run, recorded work locations, and recovery actions on Project Overview.

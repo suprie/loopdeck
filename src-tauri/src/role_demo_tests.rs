@@ -13,17 +13,6 @@
 //! ```text
 //! cargo test role_demo -- --ignored --nocapture
 //! ```
-//!
-//! Deviations from a literal overnight run (recorded in the run record,
-//! `docs/epics/role-based-orchestration/role-demo-run.md`, mirroring the
-//! handoff-spike run's "operator deviation" convention):
-//!
-//! - The turn prompt is demo-authored rather than
-//!   `build_combined_phase_prompt` — the production prompt instructs the
-//!   verify→ship / draft-PR flow, which a remoteless scratch repo must not
-//!   attempt. The per-phase assignment machinery under test (batch split by
-//!   agent, roster resolution, charter-carrying spawn, plan/report
-//!   attribution) is exactly the executor's.
 
 use crate::agents::{ClaudeEvent, TokenBudget};
 use crate::commands::agent::start_fresh_and_record_streaming_in_root_with_config;
@@ -109,8 +98,6 @@ fn fixture_repo() -> PathBuf {
     repo
 }
 
-/// The demo's own per-phase prompt (see module docs for why not
-/// `build_combined_phase_prompt`).
 fn demo_prompt(loop_id: &str, title: &str, phase: &str) -> String {
     let scope = if phase == "Phase 1 — Dev build" {
         "This is a scratch fixture repo — do NOT create branches, commits, PRs, or run any \
@@ -134,7 +121,6 @@ fn demo_prompt(loop_id: &str, title: &str, phase: &str) -> String {
 async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
     let repo = fixture_repo();
 
-    // ── Roster: temp dev/QA entries in the real registry, removed after. ──
     let disk_registry = GlobalConfig::load().ok();
     let mut registry = disk_registry.clone().unwrap_or_default();
     let mut dev =
@@ -182,8 +168,8 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
 
     let mut executed = 0usize;
     loop {
-        crate::scheduler::mark_waiting(&mut plan);
-        crate::scheduler::reconcile_gates(&mut plan);
+        crate::scheduler::mark_waiting(&mut plan).unwrap();
+        crate::scheduler::reconcile_gates(&mut plan).unwrap();
         let in_flight = HashSet::new();
         let Some(&index) = crate::scheduler::select_ready(&plan, &in_flight, 1).first() else {
             break;

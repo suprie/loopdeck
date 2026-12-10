@@ -7,6 +7,7 @@ use crate::runplan::non_code::{
     apply_phase_pipelines, phase_artifact_dir, validate_phase_pipelines,
 };
 use crate::runplan::{InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::transition::transition_phase;
 use crate::{epic, handoff, limits, operational_store, scheduler};
 use crate::{execution, run_executor, runplan};
 use chrono::Utc;
@@ -92,10 +93,6 @@ fn apply_output_types(
     Ok(())
 }
 
-/// Build and persist a new `.loopdeck/run-plan.yaml` from a picker selection
-/// (Phase 5): the phases the user checked, in the order they were selected,
-/// under one queue-time `stall_policy` and draft-PR consent.
-///
 /// Every ID is validated against `docs/epics/` (`epic::find_loop_by_id`) so a
 /// stale or mistyped ID is rejected before it's written to disk, not
 /// discovered later at run time. Each phase's `assigned_agent` (when the
@@ -246,8 +243,6 @@ pub async fn create_run_plan(
     apply_phase_pipelines(&mut plan, phase_pipelines.unwrap_or_default())?;
     plan.budgets = budgets;
     plan.max_concurrency = max_concurrency;
-    // Reject a cycle before it is persisted: a plan with one would hold every
-    // member Waiting forever when the run starts.
     scheduler::validate_dependency_graph(&plan.phases)?;
 
     runplan::save(&root, &plan)?;
@@ -464,12 +459,22 @@ pub async fn answer_parked_question(
     let phase = plan
         .phases
         .iter_mut()
-        .find(|p| p.execution_id == execution_id && p.status == RunPhaseStatus::Parked)
-        .ok_or_else(|| {
-            AppError::RunPlan(format!(
-                "phase \"{execution_id}\" is not parked or does not exist"
-            ))
-        })?;
+        .find(|p| p.execution_id == execution_id)
+        .ok_or_else(|| AppError::RunPlan(format!("phase \"{execution_id}\" does not exist")))?;
+    if phase.status != RunPhaseStatus::Parked {
+        return Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{:?}", phase.status),
+            to: format!("{:?}", RunPhaseStatus::Queued),
+            reason: format!("phase \"{execution_id}\" is not parked on a question"),
+        });
+    }
+    let status = transition_phase(phase.status, RunPhaseStatus::Queued)?;
+    let interview_status = if phase.interview_status == InterviewStatus::Pending {
+        interview::resolve_interview(phase.interview_status, InterviewStatus::Answered)?
+    } else {
+        phase.interview_status
+    };
 
     for (question, answer) in &answers {
         let text = if !answer.other_text.as_deref().unwrap_or("").trim().is_empty() {
@@ -484,8 +489,8 @@ pub async fn answer_parked_question(
             });
         }
     }
-    phase.interview_status = InterviewStatus::Answered;
-    phase.status = RunPhaseStatus::Queued;
+    phase.interview_status = interview_status;
+    phase.status = status;
     phase.recovery_requested = phase.attempt > 0 || phase.worktree_path.is_some();
     phase.park_payload = None;
 
