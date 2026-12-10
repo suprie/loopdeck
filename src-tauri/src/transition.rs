@@ -1,5 +1,3 @@
-//! Pure lifecycle validation for execution and run-queue mutations.
-
 use crate::error::AppError;
 use crate::runplan::RunPhaseStatus;
 
@@ -100,7 +98,6 @@ pub fn transition_phase(
     to: RunPhaseStatus,
 ) -> Result<RunPhaseStatus, AppError> {
     match (from, to) {
-        // Preflight, cancellation, and dependency policy can end a phase before dispatch.
         (
             RunPhaseStatus::Queued,
             RunPhaseStatus::Parked | RunPhaseStatus::Failed | RunPhaseStatus::Killed,
@@ -110,7 +107,6 @@ pub fn transition_phase(
     }
 }
 
-/// Start a new attempt for a phase that did not complete successfully.
 pub fn retry_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, AppError> {
     match from {
         RunPhaseStatus::Parked
@@ -126,7 +122,6 @@ pub fn retry_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, AppError> {
     }
 }
 
-/// Reconcile a phase against delivery evidence that the caller has verified.
 pub fn recover_verified_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, AppError> {
     match from {
         RunPhaseStatus::Queued
@@ -365,7 +360,6 @@ mod tests {
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Running).unwrap(),
             RunPhaseStatus::Running
         );
-        // An upstream failure can end the phase before it starts.
         assert_eq!(
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Failed).unwrap(),
             RunPhaseStatus::Failed

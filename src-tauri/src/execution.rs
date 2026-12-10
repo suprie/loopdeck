@@ -478,8 +478,6 @@ impl ExecutionState {
             active.delivery = Some(links);
             return next.complete_current(now, git, false);
         }
-        // Delivery can be verified after the original attempt has ended.
-        // Record the new attempt and its completion together.
         let attempt = next.next_running_attempt(id)?;
         transition_run(RunStatus::Running, RunStatus::Completed)?;
         next.queue.retain(|queued| queued.id != id);
