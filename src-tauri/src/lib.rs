@@ -100,6 +100,10 @@ pub fn run() {
         }
     };
 
+    if let Err(error) = operational_store::initialize() {
+        tracing::warn!("operational store initialization failed: {error}");
+    }
+
     // One-time migration: move any plaintext auth token out of config.yaml into
     // the local secrets file. Best-effort — if the secrets file write fails we
     // keep the token in memory and carry on; `save()` still applies the 0600
@@ -174,6 +178,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
+        .manage(&operational_store::STORE)
         .manage(task_run::TaskRuntime::default())
         .manage(AppState {
             config: Mutex::new(config),
@@ -182,7 +187,7 @@ pub fn run() {
             pending_permissions: Mutex::new(HashMap::new()),
             pending_plans: Mutex::new(HashMap::new()),
             interrupt_slots: Mutex::new(HashMap::new()),
-            run_handles: Mutex::new(HashMap::new()),
+            run_handles: tokio::sync::Mutex::new(HashMap::new()),
             multi_agent_active_runs: Mutex::new(HashSet::new()),
             multi_agent_manifest_locks: Mutex::new(HashMap::new()),
         })

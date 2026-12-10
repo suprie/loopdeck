@@ -168,8 +168,9 @@ fn directory(root: &Path, id: &str) -> Result<PathBuf, AppError> {
         .ok_or_else(|| task_error("The app data directory is unavailable."))
 }
 
-fn read(root: &Path) -> Result<Vec<LocalTask>, AppError> {
-    decode(operational_store::load_current_document(root, DOCUMENT)?.as_deref())
+async fn read(root: &Path) -> Result<Vec<LocalTask>, AppError> {
+    let contents = operational_store::load_current_document_async(root, DOCUMENT).await?;
+    decode(contents.as_deref())
 }
 
 fn decode(value: Option<&str>) -> Result<Vec<LocalTask>, AppError> {
@@ -181,25 +182,27 @@ fn decode(value: Option<&str>) -> Result<Vec<LocalTask>, AppError> {
     Ok(tasks)
 }
 
-fn update(
+async fn update(
     root: &Path,
     edit: impl FnOnce(&mut Vec<LocalTask>) -> Result<(), AppError> + Send + 'static,
 ) -> Result<(), AppError> {
-    operational_store::update_current_document(root, DOCUMENT, move |prior| {
+    operational_store::update_current_document_async(root, DOCUMENT, move |prior| {
         let mut tasks = decode(prior)?;
         edit(&mut tasks)?;
         serde_json::to_string(&tasks).map_err(|error| AppError::OperationalStore(error.to_string()))
     })
+    .await
 }
 
-fn get(root: &Path, id: &str) -> Result<LocalTask, AppError> {
-    read(root)?
+async fn get(root: &Path, id: &str) -> Result<LocalTask, AppError> {
+    read(root)
+        .await?
         .into_iter()
         .find(|task| task.id == id)
         .ok_or_else(|| task_error("This task is no longer available."))
 }
 
-fn save(root: &Path, task: &LocalTask) -> Result<(), AppError> {
+async fn save(root: &Path, task: &LocalTask) -> Result<(), AppError> {
     let task = task.clone();
     update(root, move |tasks| {
         let previous = tasks
@@ -209,6 +212,7 @@ fn save(root: &Path, task: &LocalTask) -> Result<(), AppError> {
         *previous = task;
         Ok(())
     })
+    .await
 }
 
 fn lease(path: &Path) -> Result<Option<File>, AppError> {
@@ -226,14 +230,14 @@ fn lease(path: &Path) -> Result<Option<File>, AppError> {
     }
 }
 
-fn reconcile(root: &Path, task: &mut LocalTask) -> Result<(), AppError> {
+async fn reconcile(root: &Path, task: &mut LocalTask) -> Result<(), AppError> {
     if task.last().status != Status::Running {
         return Ok(());
     }
     let Some(_lease) = lease(task.directory())? else {
         return Ok(());
     };
-    *task = get(root, &task.id)?;
+    *task = get(root, &task.id).await?;
     if task.last().status == Status::Running {
         let activity = crate::persist::read_if_exists(&task.activity_path())
             .ok()
@@ -249,7 +253,7 @@ fn reconcile(root: &Path, task: &mut LocalTask) -> Result<(), AppError> {
         attempt.status = Status::Stopped;
         attempt.reason =
             Some("LoopDeck closed before this attempt finished. The worktree was kept.".into());
-        save(root, task)?;
+        save(root, task).await?;
     }
     Ok(())
 }
@@ -261,10 +265,10 @@ pub(crate) async fn list_local_tasks(
     state: State<'_, AppState>,
 ) -> Result<Vec<TaskView>, AppError> {
     let root = resolve_root(&state, &path)?;
-    let mut tasks = read(&root)?;
+    let mut tasks = read(&root).await?;
     let mut result = Vec::with_capacity(tasks.len());
     for mut task in tasks.drain(..).rev() {
-        reconcile(&root, &mut task)?;
+        reconcile(&root, &mut task).await?;
         let live = runtime
             .0
             .lock()
@@ -350,7 +354,8 @@ pub(crate) async fn launch_local_task(
     update(&root, move |tasks| {
         tasks.push(saved);
         Ok(())
-    })?;
+    })
+    .await?;
     spawn(app, &runtime, root, task, guard, false)
 }
 
@@ -364,11 +369,11 @@ pub(crate) async fn retry_local_task(
     resume: bool,
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
-    let mut task = get(&root, &id)?;
-    reconcile(&root, &mut task)?;
+    let mut task = get(&root, &id).await?;
+    reconcile(&root, &mut task).await?;
     let guard =
         lease(task.directory())?.ok_or_else(|| task_error("This task is still running."))?;
-    task = get(&root, &id)?;
+    task = get(&root, &id).await?;
     let checks_only = task.last().model_completed;
     if !matches!(
         task.last().status,
@@ -402,7 +407,7 @@ pub(crate) async fn retry_local_task(
     }));
     task.last_mut().model_completed = checks_only;
     task.last_mut().session_id = session_id;
-    save(&root, &task)?;
+    save(&root, &task).await?;
     spawn(app, &runtime, root, task, guard, checks_only)
 }
 
@@ -507,7 +512,7 @@ fn record(events: &Mutex<Vec<Activity>>, message: impl Into<String>) -> bool {
     true
 }
 
-fn checkpoint(
+async fn checkpoint(
     root: &Path,
     task: &mut LocalTask,
     live: &LiveAttempt,
@@ -522,7 +527,7 @@ fn checkpoint(
         .lock()
         .map_err(|_| AppError::LockError)?
         .clone();
-    save(root, task)
+    save(root, task).await
 }
 
 fn spawn(
@@ -554,7 +559,7 @@ fn spawn(
             }
         };
         finish(&mut task, &live, result);
-        if let Err(error) = save(&root, &task) {
+        if let Err(error) = save(&root, &task).await {
             tracing::error!(task_id = %task.id, "Could not save task outcome: {error}");
         }
         if let Ok(mut running) = app.state::<TaskRuntime>().0.lock() {
@@ -594,7 +599,7 @@ async fn drive(
         run_codex(root, task, live).await?;
     }
     task.last_mut().model_completed = true;
-    checkpoint(root, task, live, "Capturing changes", None)?;
+    checkpoint(root, task, live, "Capturing changes", None).await?;
     verify(root, task, live).await
 }
 
@@ -624,7 +629,7 @@ async fn run_codex_with_binary(
     live: &LiveAttempt,
     binary: &Path,
 ) -> Result<(), AppError> {
-    checkpoint(root, task, live, "Starting Codex", None)?;
+    checkpoint(root, task, live, "Starting Codex", None).await?;
     let config = AgentConfig {
         harness: AgentHarness::Codex,
         ..AgentConfig::default()
@@ -639,7 +644,7 @@ async fn run_codex_with_binary(
     )?;
     session.require_native_resume = task.last().session_id.is_some();
     let pid = session.process_id();
-    checkpoint(root, task, live, "Connecting to Codex", pid)?;
+    checkpoint(root, task, live, "Connecting to Codex", pid).await?;
     match session.prepare_thread().await {
         Ok(id) => task.last_mut().session_id = Some(id),
         Err(error) => {
@@ -649,7 +654,7 @@ async fn run_codex_with_binary(
             return close_session(&mut session, task, Err(error)).await;
         }
     }
-    checkpoint(root, task, live, "Waiting for Codex", pid)?;
+    checkpoint(root, task, live, "Waiting for Codex", pid).await?;
     let events = live.activity.clone();
     let activity_path = task.activity_path();
     let channel = Channel::new(move |body| {
@@ -820,7 +825,7 @@ async fn run_check(
     live: &LiveAttempt,
     check: &[String],
 ) -> Result<Option<String>, AppError> {
-    checkpoint(root, task, live, "Running configured check", None)?;
+    checkpoint(root, task, live, "Running configured check", None).await?;
     let program = Path::new(&check[0]);
     let executable = if program.components().count() == 1 && !program.is_absolute() {
         match crate::binary::resolve_command(&check[0]) {
@@ -847,7 +852,7 @@ async fn run_check(
             )))
         }
     };
-    checkpoint(root, task, live, "Running configured check", child.id())?;
+    checkpoint(root, task, live, "Running configured check", child.id()).await?;
     let stdout = child
         .stdout
         .take()
@@ -886,7 +891,7 @@ pub(crate) async fn local_task_diff(
     state: State<'_, AppState>,
 ) -> Result<TaskDiff, AppError> {
     let root = resolve_root(&state, &path)?;
-    let task = get(&root, &id)?;
+    let task = get(&root, &id).await?;
     let tree = task
         .last()
         .tree

@@ -31,7 +31,7 @@ pub async fn get_execution_state(
 ) -> Result<LoadedExecution, AppError> {
     debug!("get_execution_state called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    execution::load(&root)
+    execution::load_async(&root).await
 }
 
 /// Promote a PRD checklist loop (by stable ID) into `current`. The loop's title
@@ -48,12 +48,12 @@ pub async fn promote_loop_by_id(
     let root = resolve_root(&state, &path)?;
 
     let found = find_prd_loop(&root, &loop_id)?;
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let next =
         loaded
             .state
             .promote_loop_into_current(&loop_id, &found.title, found.origin, Utc::now())?;
-    execution::save(&root, &next, loaded.state.revision)?;
+    execution::save_async(&root, &next, loaded.state.revision).await?;
     Ok(next)
 }
 
@@ -70,7 +70,7 @@ pub async fn complete_current_loop(
 ) -> Result<ExecutionState, AppError> {
     debug!("complete_current_loop called for path: {path}, commit: {commit:?}");
     let root = resolve_root(&state, &path)?;
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let git = commit
         .map(|sha| {
             git::verified_commit(&root, &sha)
@@ -81,7 +81,7 @@ pub async fn complete_current_loop(
     let next = loaded
         .state
         .complete_current(Utc::now(), git, promote_next)?;
-    execution::save(&root, &next, loaded.state.revision)?;
+    execution::save_async(&root, &next, loaded.state.revision).await?;
     Ok(next)
 }
 
@@ -97,11 +97,11 @@ pub async fn abandon_current_loop(
 ) -> Result<ExecutionState, AppError> {
     debug!("abandon_current_loop called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let next = loaded
         .state
         .abandon_current(reason, Utc::now(), promote_next)?;
-    execution::save(&root, &next, loaded.state.revision)?;
+    execution::save_async(&root, &next, loaded.state.revision).await?;
     Ok(next)
 }
 
@@ -114,9 +114,9 @@ pub async fn promote_next_queued_loop(
 ) -> Result<ExecutionState, AppError> {
     debug!("promote_next_queued_loop called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let next = loaded.state.promote_next_from_queue(Utc::now())?;
-    execution::save(&root, &next, loaded.state.revision)?;
+    execution::save_async(&root, &next, loaded.state.revision).await?;
     Ok(next)
 }
 
@@ -128,7 +128,7 @@ pub async fn get_progress_snapshot(
 ) -> Result<ProgressSnapshot, AppError> {
     debug!("get_progress_snapshot called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    progress::snapshot(&root)
+    progress::snapshot_async(&root).await
 }
 
 /// Write an explicit non-authoritative Markdown snapshot. The generated file
@@ -140,7 +140,10 @@ pub async fn export_execution_summary(
 ) -> Result<String, AppError> {
     debug!("export_execution_summary called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    Ok(progress::export_markdown(&root)?.display().to_string())
+    Ok(progress::export_markdown(&root)
+        .await?
+        .display()
+        .to_string())
 }
 
 /// Compute a read-only migration preview for a project still on legacy
@@ -155,7 +158,11 @@ pub async fn get_migration_preview(
 ) -> Result<MigrationPreview, AppError> {
     debug!("get_migration_preview called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    migration::preview(&root, Utc::now())
+    tokio::task::spawn_blocking(move || migration::preview(&root, Utc::now()))
+        .await
+        .map_err(|error| {
+            AppError::ExecutionState(format!("migration preview task failed: {error}"))
+        })?
 }
 
 /// Perform the confirmed legacy→structured migration (Phase 4). Recomputes the
@@ -169,7 +176,9 @@ pub async fn apply_migration(
 ) -> Result<ExecutionState, AppError> {
     debug!("apply_migration called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    migration::apply(&root, Utc::now())
+    tokio::task::spawn_blocking(move || migration::apply(&root, Utc::now()))
+        .await
+        .map_err(|error| AppError::ExecutionState(format!("migration task failed: {error}")))?
 }
 
 /// A resolved PRD loop: its display title + spec origin.

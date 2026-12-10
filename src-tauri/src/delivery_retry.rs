@@ -350,6 +350,16 @@ pub fn load_all(repo_path: &Path) -> Result<Vec<DeliveryRetryRecord>, AppError> 
     parse_records(contents.as_deref())
 }
 
+pub async fn load_all_async(repo_path: &Path) -> Result<Vec<DeliveryRetryRecord>, AppError> {
+    let contents = crate::operational_store::load_document_async(
+        repo_path,
+        "delivery_retry",
+        &retry_record_path(repo_path),
+    )
+    .await?;
+    parse_records(contents.as_deref())
+}
+
 fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
     let Some(contents) = contents else {
         return Ok(Vec::new());

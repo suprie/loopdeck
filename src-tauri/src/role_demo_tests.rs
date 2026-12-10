@@ -165,7 +165,7 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
         pending_permissions: Mutex::new(HashMap::new()),
         pending_plans: Mutex::new(HashMap::new()),
         interrupt_slots: Mutex::new(HashMap::new()),
-        run_handles: Mutex::new(HashMap::new()),
+        run_handles: tokio::sync::Mutex::new(HashMap::new()),
         multi_agent_active_runs: Mutex::new(HashSet::new()),
         multi_agent_manifest_locks: Mutex::new(HashMap::new()),
     };

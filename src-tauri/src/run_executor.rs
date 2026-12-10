@@ -257,6 +257,23 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
     let Some(mut plan) = runplan::load(repo_path)? else {
         return Ok(false);
     };
+    let changed = reconcile_running_plan(repo_path, &mut plan)?;
+    if changed {
+        runplan::save(repo_path, &plan)?;
+    }
+    Ok(changed)
+}
+
+pub async fn reconcile_running_phases_async(repo_path: &Path) -> Result<(), AppError> {
+    if let Some(mut plan) = runplan::load_async(repo_path).await? {
+        if reconcile_running_plan(repo_path, &mut plan)? {
+            runplan::save_async(repo_path, &plan).await?;
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_running_plan(repo_path: &Path, plan: &mut RunPlan) -> Result<bool, AppError> {
     if !plan.phases.iter().any(|phase| {
         matches!(
             phase.status,
@@ -332,9 +349,6 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
                 changed = true;
             }
         }
-    }
-    if changed {
-        runplan::save(repo_path, &plan)?;
     }
     Ok(changed)
 }

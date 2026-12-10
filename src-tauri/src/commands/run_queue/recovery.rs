@@ -12,8 +12,8 @@ use chrono::Utc;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::MutexGuard;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::MutexGuard;
 
 #[derive(Serialize)]
 pub struct RunRecoveryReview {
@@ -26,13 +26,15 @@ pub struct RunRecoveryReview {
 pub async fn inspect_run_recovery(
     path: String,
     plan_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<RunRecoveryReview, AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
     let (plan, active) = {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-        let plan = runplan::load(&root)?
+        let handles = state.run_handles.lock().await;
+        let plan = runplan::load_async(&root)
+            .await?
             .filter(|plan| plan.id == plan_id)
             .ok_or_else(|| {
                 AppError::Conflict("The run has changed. Refresh to review it.".into())
@@ -45,26 +47,36 @@ pub async fn inspect_run_recovery(
     } else {
         run_recovery::find_verified_deliveries(&root, &plan).await
     };
-    let mut recovered = false;
-    let mut reconciliation_error = None;
-    if !drafts.is_empty() {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-        if !handles.contains_key(&key) && runplan::load(&root)?.as_ref() == Some(&plan) {
-            for (index, draft) in drafts {
-                match adopt_verified_delivery(&root, &plan, index, draft) {
-                    Ok(did_recover) => recovered |= did_recover,
-                    Err(error) => reconciliation_error = Some(error.to_string()),
+    let (recovered, reconciliation_error) = if drafts.is_empty() {
+        (false, None)
+    } else {
+        let root = root.clone();
+        let plan = plan.clone();
+        tokio::task::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            let handles = state.run_handles.blocking_lock();
+            let mut recovered = false;
+            let mut reconciliation_error = None;
+            if !handles.contains_key(&key) && runplan::load(&root)?.as_ref() == Some(&plan) {
+                for (index, draft) in drafts {
+                    match adopt_verified_delivery(&root, &plan, index, draft) {
+                        Ok(did_recover) => recovered |= did_recover,
+                        Err(error) => reconciliation_error = Some(error.to_string()),
+                    }
                 }
-            }
-            if recovered {
-                if let Some(latest) = runplan::load(&root)? {
-                    if let Err(error) = reconcile_inactive_execution(&root, &latest) {
-                        reconciliation_error = Some(error.to_string());
+                if recovered {
+                    if let Some(latest) = runplan::load(&root)? {
+                        if let Err(error) = reconcile_inactive_execution_blocking(&root, &latest) {
+                            reconciliation_error = Some(error.to_string());
+                        }
                     }
                 }
             }
-        }
-    }
+            Ok::<_, AppError>((recovered, reconciliation_error))
+        })
+        .await
+        .map_err(|error| AppError::RunPlan(format!("delivery recovery task failed: {error}")))??
+    };
     Ok(RunRecoveryReview {
         worktrees: run_recovery::inspect_worktrees(&root, &plan),
         recovered,
@@ -223,14 +235,27 @@ pub async fn get_run_worktree_diff(
     state: State<'_, AppState>,
 ) -> Result<git::WorktreeDiff, AppError> {
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::Conflict("The run has changed. Refresh to review it.".into()))?;
     run_recovery::review_diff(&root, &plan, &worktree)
 }
-pub(super) fn reconcile_inactive_execution(root: &Path, plan: &RunPlan) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
+pub(super) async fn reconcile_inactive_execution(
+    root: &Path,
+    plan: &RunPlan,
+) -> Result<(), AppError> {
+    let loaded = execution::load_async(root).await?;
     if let Some(next) = reconcile_inactive_execution_state(&loaded.state, plan, Utc::now())? {
+        execution::save_async(root, &next, loaded.state.revision).await?;
+    }
+    Ok(())
+}
+
+fn reconcile_inactive_execution_blocking(root: &Path, plan: &RunPlan) -> Result<(), AppError> {
+    let loaded = execution::load(root)?;
+    let next = reconcile_inactive_execution_state(&loaded.state, plan, Utc::now())?;
+    if let Some(next) = next {
         execution::save(root, &next, loaded.state.revision)?;
     }
     Ok(())
@@ -283,30 +308,31 @@ pub(super) fn reconcile_inactive_execution_state(
     Ok(Some(next))
 }
 
-pub(super) fn lock_inactive_run<'a>(
+pub(super) async fn lock_inactive_run<'a>(
     state: &'a AppState,
     root: &Path,
     active_error: &str,
 ) -> Result<MutexGuard<'a, HashMap<PathBuf, RunHandle>>, AppError> {
     let key = operational_store::project_root(root);
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state.run_handles.lock().await;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(active_error.into()));
     }
     Ok(handles)
 }
 
-pub(super) fn edit_inactive_run_plan(
+pub(super) async fn edit_inactive_run_plan(
     state: &AppState,
     root: &Path,
     active_error: &str,
     edit: impl FnOnce(&mut RunPlan) -> Result<(), AppError>,
 ) -> Result<RunPlan, AppError> {
-    let _handles = lock_inactive_run(state, root, active_error)?;
-    let mut plan = runplan::load(root)?
+    let _handles = lock_inactive_run(state, root, active_error).await?;
+    let mut plan = runplan::load_async(root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan exists for this project".into()))?;
     edit(&mut plan)?;
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
     Ok(plan)
 }
 
@@ -327,6 +353,7 @@ pub async fn update_run_budgets(
             Ok(())
         },
     )
+    .await
 }
 
 #[tauri::command]
@@ -367,6 +394,7 @@ pub async fn requeue_run_phase(
             }
         },
     )
+    .await
 }
 
 fn phase_index(plan: &RunPlan, execution_id: &str) -> Result<usize, AppError> {
@@ -448,7 +476,8 @@ pub async fn get_phase_recovery(
     state: State<'_, AppState>,
 ) -> Result<PhaseRecovery, AppError> {
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     saved_recovery(&root, &plan, phase_index(&plan, &execution_id)?)
@@ -464,7 +493,8 @@ pub async fn get_phase_activity(
     state: State<'_, AppState>,
 ) -> Result<crate::phase_activity::Page, AppError> {
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     let index = phase_index(&plan, &execution_id)?;
@@ -484,7 +514,8 @@ pub async fn relink_delivered_phase(
         &state,
         &root,
         "cannot relink a phase while the run is still active",
-    )?;
+    )
+    .await?;
     if execution_id == replacement_id {
         return Err(AppError::RunPlan(
             "choose a different PRD item to relink".into(),
@@ -496,7 +527,8 @@ pub async fn relink_delivered_phase(
         ))
     })?;
 
-    let mut plan = runplan::load(&root)?
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan exists for this project".into()))?;
     let phase_index = plan
         .phases
@@ -520,7 +552,7 @@ pub async fn relink_delivered_phase(
         )));
     }
 
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let revision = loaded.state.revision;
     let mut execution_state = loaded.state;
     if execution_state
@@ -597,9 +629,9 @@ pub async fn relink_delivered_phase(
         }
     }
     if relinked_execution {
-        execution::save(&root, &execution_state, revision)?;
+        execution::save_async(&root, &execution_state, revision).await?;
     }
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
     Ok(plan)
 }
 
@@ -623,6 +655,7 @@ pub async fn requeue_failed_run_phases(
             Ok(())
         },
     )
+    .await
 }
 
 pub(crate) fn requeue_terminal_phase(

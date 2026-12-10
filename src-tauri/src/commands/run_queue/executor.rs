@@ -488,12 +488,12 @@ pub(super) fn build_phase_prompt(
     prompt
 }
 
-fn begin_phase_execution(
+async fn begin_phase_execution(
     root: &Path,
     execution_id: &str,
     loc: &epic::LoopLocation,
 ) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
+    let loaded = execution::load_async(root).await?;
     if let Some(current) = loaded.state.current.as_ref() {
         if current.id != execution_id {
             return Ok(());
@@ -510,12 +510,16 @@ fn begin_phase_execution(
         },
         Utc::now(),
     )?;
-    execution::save(root, &promoted, loaded.state.revision)?;
+    execution::save_async(root, &promoted, loaded.state.revision).await?;
     Ok(())
 }
 
-fn end_phase_execution(root: &Path, execution_id: &str, reason: String) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
+async fn end_phase_execution(
+    root: &Path,
+    execution_id: &str,
+    reason: String,
+) -> Result<(), AppError> {
+    let loaded = execution::load_async(root).await?;
     let owns_current = loaded
         .state
         .current
@@ -526,12 +530,12 @@ fn end_phase_execution(root: &Path, execution_id: &str, reason: String) -> Resul
         return Ok(());
     }
     let abandoned = loaded.state.abandon_current(reason, Utc::now(), false)?;
-    execution::save(root, &abandoned, loaded.state.revision)?;
+    execution::save_async(root, &abandoned, loaded.state.revision).await?;
     Ok(())
 }
 
-fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
+async fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), AppError> {
+    let loaded = execution::load_async(root).await?;
     let owns_current = loaded
         .state
         .current
@@ -547,11 +551,11 @@ fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), Ap
         current.delivery = None;
     }
     let completed = state.complete_current(Utc::now(), None, false)?;
-    execution::save(root, &completed, revision)?;
+    execution::save_async(root, &completed, revision).await?;
     Ok(())
 }
 
-fn park_phase(
+async fn park_phase(
     root: &Path,
     plan: &mut RunPlan,
     index: usize,
@@ -562,8 +566,8 @@ fn park_phase(
     plan.phases[index].park_payload = Some(reason.clone());
     plan.environment.worktree_kept = true;
     scheduler::fail_dependents(plan, &execution_id, &reason);
-    runplan::save(root, plan)?;
-    end_phase_execution(root, &execution_id, reason)?;
+    runplan::save_async(root, plan).await?;
+    end_phase_execution(root, &execution_id, reason).await?;
     Ok(())
 }
 
@@ -632,7 +636,7 @@ pub(super) fn assess_artifact_phase(
     }))
 }
 
-fn apply_artifact_outcome(
+async fn apply_artifact_outcome(
     root: &Path,
     plan: &mut RunPlan,
     outcome: &PhaseTurnOutcome,
@@ -649,15 +653,15 @@ fn apply_artifact_outcome(
             });
             plan.phases[index].reviews.push(review);
             if let Some(reason) = parked {
-                return park_phase(root, plan, index, reason);
+                return park_phase(root, plan, index, reason).await;
             }
         }
         Ok(None) => {}
-        Err(error) => return park_phase(root, plan, index, error.to_string()),
+        Err(error) => return park_phase(root, plan, index, error.to_string()).await,
     }
     plan.phases[index].status = RunPhaseStatus::Completed;
-    runplan::save(root, plan)?;
-    complete_artifact_execution(root, &outcome.execution_id)
+    runplan::save_async(root, plan).await?;
+    complete_artifact_execution(root, &outcome.execution_id).await
 }
 
 async fn apply_phase_outcome(
@@ -682,9 +686,9 @@ async fn apply_phase_outcome(
         plan.phases[index].park_payload = Some(reason.clone());
         plan.environment.worktree_kept = true;
         scheduler::fail_dependents(plan, &execution_id, &reason);
-        runplan::save(root, plan)?;
+        runplan::save_async(root, plan).await?;
         let _ = terminate_session(state, &outcome.workdir);
-        end_phase_execution(root, &execution_id, reason)?;
+        end_phase_execution(root, &execution_id, reason).await?;
         events::notify_run_terminal(
             app,
             root,
@@ -729,7 +733,7 @@ async fn apply_phase_outcome(
             )];
             let Some(branch) = outcome.branch.as_deref() else {
                 record_handoff_citations(root, plan, &locs, &outcome.injections, report);
-                return apply_artifact_outcome(root, plan, &outcome, report);
+                return apply_artifact_outcome(root, plan, &outcome, report).await;
             };
             let verdict = if recovered_delivery.is_some() {
                 Some(RunVerdict::Pass)
@@ -744,7 +748,8 @@ async fn apply_phase_outcome(
                         plan,
                         index,
                         format!("handoff artifact emission failed: {error}"),
-                    );
+                    )
+                    .await;
                 }
                 record_handoff_citations(root, plan, &locs, &outcome.injections, report);
             }
@@ -767,7 +772,7 @@ async fn apply_phase_outcome(
                             "delivery gate blocked: {execution_id} was verified for {}/{} and now resolves to {file}",
                             prior.epic, prior.prd
                         ),
-                    );
+                    ).await;
                 }
                 let checked = epic::loop_checked(root, &execution_id);
                 let blocks = delivery::evaluate_delivery_gates(
@@ -784,7 +789,7 @@ async fn apply_phase_outcome(
                             ),
                             None => error.to_string(),
                         };
-                        return park_phase(root, plan, index, reason);
+                        return park_phase(root, plan, index, reason).await;
                     }
                     let reason = blocks
                         .iter()
@@ -796,7 +801,8 @@ async fn apply_phase_outcome(
                         plan,
                         index,
                         format!("delivery gate blocked: {reason}"),
-                    );
+                    )
+                    .await;
                 }
                 let mut record = delivery_retry::DeliveryRetryRecord {
                     execution_ids: vec![execution_id.clone()],
@@ -854,11 +860,12 @@ async fn apply_phase_outcome(
                                 plan,
                                 index,
                                 format!("draft PR: {url}\nBookkeeping pending: {error}"),
-                            );
+                            )
+                            .await;
                         }
                         return Ok(());
                     }
-                    Err(reason) => return park_phase(root, plan, index, reason),
+                    Err(reason) => return park_phase(root, plan, index, reason).await,
                 }
             }
 
@@ -868,7 +875,7 @@ async fn apply_phase_outcome(
                 Some(RunVerdict::Block) => "verify verdict: BLOCK".to_string(),
                 _ => "no verify verdict found in the turn's final response".to_string(),
             };
-            park_phase(root, plan, index, reason)
+            park_phase(root, plan, index, reason).await
         }
         Err(AppError::RunSessionUnavailable) => {
             plan.phases[index].session_id = None;
@@ -880,6 +887,7 @@ async fn apply_phase_outcome(
                 index,
                 AppError::RunSessionUnavailable.to_string(),
             )
+            .await
         }
         Err(AppError::TurnParked {
             detail,
@@ -889,7 +897,7 @@ async fn apply_phase_outcome(
                 Some(ref json) => format!("__QUESTIONS__{json}__END__ {detail}"),
                 None => detail.clone(),
             };
-            park_phase(root, plan, index, payload)
+            park_phase(root, plan, index, payload).await
         }
         Err(error) => {
             let message = error.to_string();
@@ -904,11 +912,11 @@ async fn apply_phase_outcome(
             plan.phases[index].park_payload = Some(message.clone());
             plan.environment.worktree_kept = true;
             scheduler::fail_dependents(plan, &execution_id, &message);
-            runplan::save(root, plan)?;
+            runplan::save_async(root, plan).await?;
             if message.contains("token budget exceeded") {
                 let _ = terminate_session(state, &outcome.workdir);
             }
-            end_phase_execution(root, &execution_id, message.clone())?;
+            end_phase_execution(root, &execution_id, message.clone()).await?;
             if killed_by_budget {
                 events::notify_run_terminal(
                     app,
@@ -937,7 +945,7 @@ pub(super) async fn execute_run(
     root: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), AppError> {
-    let Some(mut plan) = runplan::load(root)? else {
+    let Some(mut plan) = runplan::load_async(root).await? else {
         return Ok(());
     };
     let _keep_awake = KeepAwake::acquire();
@@ -948,7 +956,7 @@ pub(super) async fn execute_run(
     scheduler::validate_dependency_graph(&plan.phases)?;
     scheduler::mark_waiting(&mut plan);
     scheduler::reconcile_gates(&mut plan);
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
 
     let mut tasks: tokio::task::JoinSet<PhaseTurnOutcome> = tokio::task::JoinSet::new();
     let mut running: HashMap<tokio::task::Id, (usize, PathBuf)> = HashMap::new();
@@ -964,7 +972,7 @@ pub(super) async fn execute_run(
             }
             stop_unfinished_phases(&mut plan, "run cancelled");
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
             for (_, worktree) in running.values() {
@@ -980,7 +988,7 @@ pub(super) async fn execute_run(
             }
             stop_unfinished_phases(&mut plan, "total run wall-clock budget exceeded");
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
             for (_, worktree) in running.values() {
@@ -997,7 +1005,7 @@ pub(super) async fn execute_run(
 
         let (released, failed) = scheduler::reconcile_gates(&mut plan);
         if released + failed > 0 {
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
         }
 
         let max = if plan.environment.worktree_path.is_some() {
@@ -1024,7 +1032,9 @@ pub(super) async fn execute_run(
             let started = session_started.clone();
             match prepare_phase(app, state, root, &mut plan, index, &clock, move |id| {
                 let _ = started.send((index, id));
-            }) {
+            })
+            .await
+            {
                 Ok(task) => {
                     let workdir = task.workdir.clone();
                     let app_handle = app.clone();
@@ -1042,7 +1052,7 @@ pub(super) async fn execute_run(
                             .map(crate::provider_normalize::redact_text);
                     }
                     phase.park_payload = None;
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                     let task = tasks.spawn(async move {
                         let state = app_handle.state::<AppState>();
                         run_phase_turn(&state, &run_root, &cancel_flag, task).await
@@ -1062,7 +1072,7 @@ pub(super) async fn execute_run(
                     plan.phases[index].park_payload = Some(reason.clone());
                     plan.environment.worktree_kept = true;
                     scheduler::fail_dependents(&mut plan, &execution_id, &reason);
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                 }
             }
         }
@@ -1090,7 +1100,7 @@ pub(super) async fn execute_run(
                 }
             }
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             break;
         }
 
@@ -1100,7 +1110,7 @@ pub(super) async fn execute_run(
                 let phase = &mut plan.phases[index];
                 if phase.status == RunPhaseStatus::Running && phase.session_id.as_ref() != Some(&id) {
                     phase.session_id = Some(id);
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                 }
             }
             joined = tasks.join_next_with_id() => {
@@ -1130,8 +1140,8 @@ pub(super) async fn execute_run(
                             let execution_id = plan.phases[index].execution_id.clone();
                             scheduler::fail_dependents(&mut plan, &execution_id, &reason);
                             plan.environment.worktree_kept = true;
-                            runplan::save(root, &plan)?;
-                            end_phase_execution(root, &execution_id, reason)?;
+                            runplan::save_async(root, &plan).await?;
+                            end_phase_execution(root, &execution_id, reason).await?;
                         }
                     }
                     None => {}
@@ -1144,7 +1154,7 @@ pub(super) async fn execute_run(
     run_executor::park_waiting_at_run_end(&mut plan, "run ended with an unmet handoff dependency")?;
     plan.wall_clock_secs = clock.elapsed().as_secs();
     finalize_worktree(&mut plan);
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
 
     let all_completed = plan.phases.iter().all(|p| {
         matches!(
@@ -1225,7 +1235,7 @@ pub(super) fn append_approved_artifacts(
     Ok(())
 }
 
-fn prepare_phase(
+async fn prepare_phase(
     app: &AppHandle,
     state: &AppState,
     root: &Path,
@@ -1236,7 +1246,8 @@ fn prepare_phase(
 ) -> Result<PhaseTask, PhasePrepareError> {
     let execution_id = plan.phases[index].execution_id.clone();
     if plan.phases[index].recovery_requested {
-        let pending = delivery_retry::load_all(root)
+        let pending = delivery_retry::load_all_async(root)
+            .await
             .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
         if pending.iter().any(|record| {
             record.execution_ids.contains(&execution_id)
@@ -1407,6 +1418,7 @@ fn prepare_phase(
         }
     });
     begin_phase_execution(root, &execution_id, &loc)
+        .await
         .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
 
     let channel = events::legacy_run_channel(

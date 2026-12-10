@@ -70,7 +70,7 @@ pub struct AppState {
     /// truth for *what happened*; this map only tracks *whether a live task
     /// is driving it right now*, so a restart (no entry, ever) is
     /// distinguishable from a still-running process.
-    pub run_handles: Mutex<HashMap<PathBuf, RunHandle>>,
+    pub run_handles: tokio::sync::Mutex<HashMap<PathBuf, RunHandle>>,
     /// Roots currently owned by a live multi-agent worker. This is an
     /// in-memory admission lock, deliberately separate from the durable
     /// manifest: a fresh app reconciles stale manifest state before accepting
@@ -554,7 +554,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             pending_plans: Mutex::new(HashMap::new()),
             interrupt_slots: Mutex::new(HashMap::new()),
-            run_handles: Mutex::new(HashMap::new()),
+            run_handles: tokio::sync::Mutex::new(HashMap::new()),
             multi_agent_active_runs: Mutex::new(HashSet::new()),
             multi_agent_manifest_locks: Mutex::new(HashMap::new()),
         }

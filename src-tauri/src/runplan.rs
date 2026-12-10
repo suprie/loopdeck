@@ -308,8 +308,21 @@ pub fn load(repo_path: &Path) -> Result<Option<RunPlan>, AppError> {
         .transpose()
 }
 
+pub async fn load_async(repo_path: &Path) -> Result<Option<RunPlan>, AppError> {
+    load_contents_async(repo_path)
+        .await?
+        .as_deref()
+        .map(parse_plan)
+        .transpose()
+}
+
 fn load_contents(repo_path: &Path) -> Result<Option<String>, AppError> {
     crate::operational_store::load_document(repo_path, "run_plan", &run_plan_path(repo_path))
+}
+
+async fn load_contents_async(repo_path: &Path) -> Result<Option<String>, AppError> {
+    crate::operational_store::load_document_async(repo_path, "run_plan", &run_plan_path(repo_path))
+        .await
 }
 
 fn parse_plan(contents: &str) -> Result<RunPlan, AppError> {
@@ -333,6 +346,11 @@ pub(crate) fn read_legacy_contents(path: &Path) -> Result<String, AppError> {
 pub fn save(repo_path: &Path, plan: &RunPlan) -> Result<(), AppError> {
     let yaml = serde_yaml::to_string(plan)?;
     crate::operational_store::save_document(repo_path, "run_plan", &yaml)
+}
+
+pub async fn save_async(repo_path: &Path, plan: &RunPlan) -> Result<(), AppError> {
+    let yaml = serde_yaml::to_string(plan)?;
+    crate::operational_store::save_document_async(repo_path, "run_plan", &yaml).await
 }
 
 #[cfg(test)]
@@ -405,8 +423,17 @@ pub struct RunReport {
 }
 
 impl RunReport {
+    #[cfg(test)]
     pub fn load(repo_path: &Path) -> Result<Option<Self>, AppError> {
-        let Some(contents) = load_contents(repo_path)? else {
+        Self::from_contents(load_contents(repo_path)?)
+    }
+
+    pub async fn load_async(repo_path: &Path) -> Result<Option<Self>, AppError> {
+        Self::from_contents(load_contents_async(repo_path).await?)
+    }
+
+    fn from_contents(contents: Option<String>) -> Result<Option<Self>, AppError> {
+        let Some(contents) = contents else {
             return Ok(None);
         };
         let plan = parse_plan(&contents)?;

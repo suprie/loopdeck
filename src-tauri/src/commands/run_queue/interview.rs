@@ -23,7 +23,8 @@ pub async fn run_phase_interview(
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
 
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let assigned_agent_id = plan
         .phases
@@ -67,8 +68,9 @@ pub async fn run_phase_interview(
     .await?;
     let answers = extract_interview_answers(&response.result);
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("run plan disappeared during interview".into()))?;
     let idx = plan
         .phases
@@ -85,12 +87,12 @@ pub async fn run_phase_interview(
         let phase = &mut plan.phases[idx];
         phase.status = RunPhaseStatus::Parked;
         phase.park_payload = Some(payload);
-        runplan::save(&root, &plan)?;
+        runplan::save_async(&root, &plan).await?;
         return Ok(plan);
     }
     plan.phases[idx].interview = answers;
     plan.phases[idx].interview_status = InterviewStatus::Answered;
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
 
     info!(
         "interview answered for phase \"{execution_id}\" in {}",
@@ -112,7 +114,8 @@ pub async fn run_batch_phase_interviews(
     }
 
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let mut ids = Vec::with_capacity(execution_ids.len());
     for execution_id in execution_ids {
@@ -175,8 +178,9 @@ pub async fn run_batch_phase_interviews(
     .await?;
     let answers_by_phase = extract_batch_interview_answers(&response.result);
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("run plan disappeared during interview".into()))?;
     for execution_id in ids {
         let phase = plan
@@ -201,7 +205,7 @@ pub async fn run_batch_phase_interviews(
             phase.park_payload = Some(preflight_question_payload(&unavailable_questions)?);
         }
     }
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
     Ok(plan)
 }
 
@@ -243,8 +247,9 @@ pub async fn skip_phase_interview(
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
 
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let idx = plan
         .phases
@@ -255,7 +260,7 @@ pub async fn skip_phase_interview(
         })?;
 
     plan.phases[idx].interview_status = InterviewStatus::Skipped;
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
 
     info!(
         "interview skipped for phase \"{execution_id}\" in {}",

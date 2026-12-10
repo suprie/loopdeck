@@ -192,7 +192,7 @@ pub async fn create_run_plan(
         ));
     }
 
-    let execution = execution::load(&root)?.state;
+    let execution = execution::load_async(&root).await?.state;
     for id in &execution_ids {
         epic::unique_loop_location(&root, id)?;
         if execution
@@ -242,8 +242,9 @@ pub async fn create_run_plan(
         &state,
         &root,
         "a run is already in progress for this project — cancel it before queuing a new plan",
-    )?;
-    if let Some(existing) = runplan::load(&root)? {
+    )
+    .await?;
+    if let Some(existing) = runplan::load_async(&root).await? {
         for phase in &existing.phases {
             let has_draft_pr = phase
                 .park_payload
@@ -289,7 +290,7 @@ pub async fn create_run_plan(
     // member Waiting forever when the run starts.
     scheduler::validate_dependency_graph(&plan.phases)?;
 
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
     info!(
         "run plan queued for {} with {} phase(s), max concurrency {}",
         root.display(),
@@ -314,7 +315,7 @@ pub async fn queue_run(
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let mut handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let mut handles = state.run_handles.lock().await;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(
             "a run is already in progress for this project".into(),
@@ -324,12 +325,13 @@ pub async fn queue_run(
     // A `Running` phase left over from a prior crash isn't actually running
     // on this fresh process — reconcile before deciding whether a run is
     // already active, so a stale status can't block queuing forever.
-    run_executor::reconcile_running_phases(&root)?;
+    run_executor::reconcile_running_phases_async(&root).await?;
 
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     validate_phase_pipelines(&plan)?;
-    reconcile_inactive_execution(&root, &plan)?;
+    reconcile_inactive_execution(&root, &plan).await?;
 
     if !plan
         .phases
@@ -351,7 +353,7 @@ pub async fn queue_run(
         )));
     }
 
-    if execution::load(&root)?.state.current.is_some() {
+    if execution::load_async(&root).await?.state.current.is_some() {
         return Err(AppError::RunPlan(
             "a loop is already active in execution.yaml — complete or abandon it before queuing a run".into(),
         ));
@@ -385,9 +387,7 @@ pub async fn queue_run(
             terminal_message,
             is_error,
         );
-        if let Ok(mut handles) = state.run_handles.lock() {
-            handles.remove(&key);
-        };
+        state.run_handles.lock().await.remove(&key);
     });
 
     info!("queued run started for {}", root.display());
@@ -399,7 +399,7 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
     let root = {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state.run_handles.lock().await;
         let handle = handles
             .get(&key)
             .ok_or_else(|| AppError::RunPlan("no run is in progress for this project".into()))?;
@@ -408,7 +408,7 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
     };
 
     let _ = fire_interrupt(&state, &root)?;
-    if let Some(plan) = runplan::load(&root)? {
+    if let Some(plan) = runplan::load_async(&root).await? {
         if let Some(worktree) = plan.environment.worktree_path.as_ref() {
             let _ = fire_interrupt(&state, worktree)?;
         }
@@ -438,15 +438,15 @@ pub async fn get_run_status(
 ) -> Result<RunQueueStatus, AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state.run_handles.lock().await;
     let active = handles.contains_key(&key);
     if !active {
-        run_executor::reconcile_running_phases(&root)?;
+        run_executor::reconcile_running_phases_async(&root).await?;
     }
-    let plan = runplan::load(&root)?;
+    let plan = runplan::load_async(&root).await?;
     if !active {
         if let Some(plan) = &plan {
-            reconcile_inactive_execution(&root, plan)?;
+            reconcile_inactive_execution(&root, plan).await?;
         }
     }
     Ok(RunQueueStatus { plan, active })
@@ -461,7 +461,8 @@ pub async fn get_run_report(
     state: State<'_, AppState>,
 ) -> Result<crate::runplan::RunReport, AppError> {
     let root = resolve_root(&state, &path)?;
-    let mut report = runplan::RunReport::load(&root)?
+    let mut report = runplan::RunReport::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is available for this project".into()))?;
     report.audit = build_audit_slice(&root, &report.plan).unwrap_or_default();
     let handoffs = handoff::handoffs_for_run(&root, &report.plan.id).unwrap_or_default();
@@ -480,8 +481,9 @@ pub async fn answer_parked_question(
     state: State<'_, AppState>,
 ) -> Result<crate::runplan::RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is available for this project".into()))?;
 
     let phase = plan
@@ -515,7 +517,7 @@ pub async fn answer_parked_question(
     phase.recovery_requested = phase.attempt > 0 || phase.worktree_path.is_some();
     phase.park_payload = None;
 
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
     Ok(plan)
 }
 

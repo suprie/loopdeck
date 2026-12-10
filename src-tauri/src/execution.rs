@@ -568,8 +568,22 @@ pub struct LoadedExecution {
 /// Load central execution state, importing the repository snapshot if needed.
 pub fn load(repo_path: &Path) -> Result<LoadedExecution, AppError> {
     let path = execution_path(repo_path);
-    let Some(contents) = crate::operational_store::load_document(repo_path, "execution", &path)?
-    else {
+    let contents = crate::operational_store::load_document(repo_path, "execution", &path)?;
+    decode_document(repo_path, contents)
+}
+
+pub async fn load_async(repo_path: &Path) -> Result<LoadedExecution, AppError> {
+    let path = execution_path(repo_path);
+    let contents =
+        crate::operational_store::load_document_async(repo_path, "execution", &path).await?;
+    decode_document(repo_path, contents)
+}
+
+fn decode_document(
+    repo_path: &Path,
+    contents: Option<String>,
+) -> Result<LoadedExecution, AppError> {
+    let Some(contents) = contents else {
         return Ok(LoadedExecution {
             state: ExecutionState::default(),
             source: LoadSource::Default,
@@ -725,14 +739,33 @@ pub fn save(
     new_state: &ExecutionState,
     expected_revision: u64,
 ) -> Result<(), AppError> {
-    new_state.validate()?;
-    let yaml = serde_yaml::to_string(new_state)?;
+    let yaml = encode_document(new_state)?;
     crate::operational_store::save_revisioned_document(
         repo_path,
         "execution",
         &yaml,
         expected_revision,
     )
+}
+
+pub async fn save_async(
+    repo_path: &Path,
+    new_state: &ExecutionState,
+    expected_revision: u64,
+) -> Result<(), AppError> {
+    let yaml = encode_document(new_state)?;
+    crate::operational_store::save_revisioned_document_async(
+        repo_path,
+        "execution",
+        &yaml,
+        expected_revision,
+    )
+    .await
+}
+
+fn encode_document(state: &ExecutionState) -> Result<String, AppError> {
+    state.validate()?;
+    Ok(serde_yaml::to_string(state)?)
 }
 
 /// Atomically write `new_state` after validating it and confirming the on-disk

@@ -11,22 +11,28 @@ use sqlx::{
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
+use tokio::sync::OnceCell;
 
 const SCHEMA_VERSION: i64 = 1;
-// Existing callers expose synchronous persistence. Serialize their short DB
-// operations on worker threads; providers never hold this lock while running.
-static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static RUNTIME: OnceLock<Result<Runtime, std::io::Error>> = OnceLock::new();
+pub(crate) static STORE: OperationalStore = OperationalStore {
+    pool: OnceCell::const_new(),
+};
+
+pub(crate) struct OperationalStore {
+    pool: OnceCell<SqlitePool>,
+}
 
 pub(crate) fn app_database_path(_project: &Path) -> Result<PathBuf, AppError> {
     #[cfg(test)]
     {
-        use std::sync::OnceLock;
         static TEST_DB: OnceLock<PathBuf> = OnceLock::new();
-        let _ = _project;
         return Ok(TEST_DB
             .get_or_init(|| {
                 std::env::temp_dir()
-                    .join(format!("loopdeck-tests-{}", std::process::id()))
+                    .join(format!("loopdeck-tests-{}", uuid::Uuid::new_v4()))
                     .join("operational.sqlite3")
             })
             .clone());
@@ -51,27 +57,74 @@ fn project_key(path: &Path) -> String {
     project_root(path).to_string_lossy().into_owned()
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, AppError> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+fn runtime() -> Result<&'static Runtime, AppError> {
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("loopdeck-operational-store")
+                .enable_all()
+                .build()
+        })
+        .as_ref()
         .map_err(|error| AppError::OperationalStore(error.to_string()))
 }
 
-fn sync<T, F, Fut>(make_future: F) -> Result<T, AppError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T, AppError>> + Send + 'static,
-{
-    let future: std::pin::Pin<Box<dyn Future<Output = Result<T, AppError>> + Send>> =
-        Box::pin(make_future());
-    std::thread::spawn(move || {
-        let _guard = STORE_LOCK.lock().map_err(|_| AppError::LockError)?;
-        runtime()?.block_on(future)
-    })
-    .join()
-    .map_err(|_| AppError::OperationalStore("database worker panicked".into()))?
+fn block_on<T: Send + 'static>(
+    future: impl Future<Output = Result<T, AppError>> + Send + 'static,
+) -> Result<T, AppError> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    runtime()?.spawn(async move {
+        let _ = sender.send(future.await);
+    });
+    let receive = || {
+        receiver
+            .recv()
+            .map_err(|_| AppError::OperationalStore("database worker panicked".into()))?
+    };
+    // Hand off the executor's worker when a synchronous caller runs on Tokio.
+    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(receive),
+        _ => receive(),
+    }
+}
+
+async fn run<T: Send + 'static>(
+    future: impl Future<Output = Result<T, AppError>> + Send + 'static,
+) -> Result<T, AppError> {
+    // SQLx returns pooled connections in background tasks on the same runtime.
+    let task = runtime()?.spawn(future);
+    let _abort_on_cancel = AbortOnDrop(task.abort_handle());
+    task.await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))?
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn initialize() -> Result<(), AppError> {
+    block_on(async { STORE.pool().await.map(|_| ()) })
+}
+
+impl OperationalStore {
+    async fn pool(&'static self) -> Result<&'static SqlitePool, AppError> {
+        if let Some(pool) = self.pool.get() {
+            return Ok(pool);
+        }
+        // Initialization outlives the request that first needs the pool.
+        runtime()?
+            .spawn(
+                self.pool
+                    .get_or_try_init(|| async { open(app_database_path(Path::new(""))?).await }),
+            )
+            .await
+            .map_err(|error| AppError::OperationalStore(error.to_string()))?
+    }
 }
 
 async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
@@ -82,6 +135,7 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
         .filename(&path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
         .busy_timeout(std::time::Duration::from_secs(3));
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -89,8 +143,7 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     sqlx::raw_sql(
-        "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS schema_meta (
+        "CREATE TABLE IF NOT EXISTS schema_meta (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  version INTEGER NOT NULL
              );
@@ -130,33 +183,38 @@ pub(crate) fn load_document(
     kind: &str,
     legacy_path: &Path,
 ) -> Result<Option<String>, AppError> {
-    let db_path = app_database_path(project)?;
     let project = project.to_path_buf();
-    let kind = kind.to_string();
+    let kind = kind.to_owned();
     let legacy_path = legacy_path.to_path_buf();
-    sync(move || load_document_at(db_path, project, kind, legacy_path))
+    block_on(load_document_on_store(project, kind, legacy_path))
 }
 
-async fn load_document_at(
-    db_path: PathBuf,
+pub(crate) async fn load_document_async(
+    project: &Path,
+    kind: &str,
+    legacy_path: &Path,
+) -> Result<Option<String>, AppError> {
+    run(load_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        legacy_path.to_path_buf(),
+    ))
+    .await
+}
+
+async fn load_document_on_store(
     project: PathBuf,
     kind: String,
     legacy_path: PathBuf,
 ) -> Result<Option<String>, AppError> {
-    let pool = open(db_path).await?;
+    let pool = STORE.pool().await?;
     let key = project_key(&project);
-    let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
-    let legacy_relative = legacy_path
-        .strip_prefix(&project)
-        .or_else(|_| legacy_path.strip_prefix(&canonical_project))
-        .unwrap_or(&legacy_path);
-    let legacy_path = PathBuf::from(&key).join(legacy_relative);
     let existing = sqlx::query(
         "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
     )
     .bind(&key)
     .bind(&kind)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?
     .map(|row| row.try_get::<String, _>(0))
@@ -165,17 +223,33 @@ async fn load_document_at(
     if existing.is_some() {
         return Ok(existing);
     }
-    if !legacy_path.exists() {
-        return Ok(None);
-    }
-    // Validate before import. A malformed file must not poison the central
-    // record; execution's existing loader also preserves backup recovery.
-    let payload = match kind.as_str() {
-        "execution" => {
-            serde_yaml::to_string(&crate::execution::load_from_path(&legacy_path)?.state)?
+    let project_root = PathBuf::from(&key);
+    let legacy_kind = kind.clone();
+    let Some((source_path, payload)) = tokio::task::spawn_blocking(move || {
+        let canonical_project = project.canonicalize().ok();
+        let legacy_relative = legacy_path
+            .strip_prefix(&project)
+            .ok()
+            .or_else(|| legacy_path.strip_prefix(canonical_project.as_ref()?).ok())
+            .unwrap_or(&legacy_path);
+        let legacy_path = project_root.join(legacy_relative);
+        if !legacy_path.exists() {
+            return Ok(None);
         }
-        "run_plan" => crate::runplan::read_legacy_contents(&legacy_path)?,
-        _ => crate::limits::read_bounded_to_string(&legacy_path, 2 * 1024 * 1024)?,
+        // Validate before import. Execution's loader also preserves backup recovery.
+        let payload = match legacy_kind.as_str() {
+            "execution" => {
+                serde_yaml::to_string(&crate::execution::load_from_path(&legacy_path)?.state)?
+            }
+            "run_plan" => crate::runplan::read_legacy_contents(&legacy_path)?,
+            _ => crate::limits::read_bounded_to_string(&legacy_path, 2 * 1024 * 1024)?,
+        };
+        Ok::<_, AppError>(Some((legacy_path.to_string_lossy().into_owned(), payload)))
+    })
+    .await
+    .map_err(|error| AppError::OperationalStore(error.to_string()))??
+    else {
+        return Ok(None);
     };
     let imported_at = chrono::Utc::now().to_rfc3339();
     sqlx::query(
@@ -186,17 +260,17 @@ async fn load_document_at(
     .bind(&key)
     .bind(&kind)
     .bind(payload)
-    .bind(legacy_path.to_string_lossy().to_string())
+    .bind(source_path)
     .bind(imported_at)
-    .execute(&pool)
+    .execute(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let row = sqlx::query(
         "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
     )
     .bind(&key)
-    .bind(&kind)
-    .fetch_one(&pool)
+    .bind(kind)
+    .fetch_one(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let imported: String = row
@@ -206,11 +280,11 @@ async fn load_document_at(
 }
 
 pub(crate) fn save_document(project: &Path, kind: &str, payload: &str) -> Result<(), AppError> {
-    let db_path = app_database_path(project)?;
-    let project = project.to_path_buf();
-    let kind = kind.to_string();
-    let payload = payload.to_string();
-    sync(move || save_document_at(db_path, project, kind, payload))
+    block_on(save_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        payload.to_owned(),
+    ))
 }
 
 pub(crate) fn update_document(
@@ -219,70 +293,84 @@ pub(crate) fn update_document(
     legacy_path: &Path,
     update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
 ) -> Result<(), AppError> {
-    load_document(project, kind, legacy_path)?;
-    update_current_document(project, kind, update)
-}
-
-pub(crate) fn load_current_document(
-    project: &Path,
-    kind: &str,
-) -> Result<Option<String>, AppError> {
-    let db_path = app_database_path(project)?;
-    let key = project_key(project);
+    let project = project.to_path_buf();
     let kind = kind.to_owned();
-    sync(move || async move {
-        let pool = open(db_path).await?;
-        sqlx::query_scalar(
-            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
-        )
-        .bind(key)
-        .bind(kind)
-        .fetch_optional(&pool)
-        .await
-        .map_err(|error| AppError::OperationalStore(error.to_string()))
+    let legacy_path = legacy_path.to_path_buf();
+    block_on(async move {
+        load_document_on_store(project.clone(), kind.clone(), legacy_path).await?;
+        update_current_document_on_store(project, kind, update).await
     })
 }
 
-pub(crate) fn update_current_document(
+pub(crate) async fn load_current_document_async(
+    project: &Path,
+    kind: &str,
+) -> Result<Option<String>, AppError> {
+    let project = project.to_path_buf();
+    let kind = kind.to_owned();
+    run(async move {
+        let pool = STORE.pool().await?;
+        sqlx::query_scalar(
+            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
+        )
+        .bind(project_key(&project))
+        .bind(kind)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))
+    })
+    .await
+}
+
+pub(crate) async fn update_current_document_async(
     project: &Path,
     kind: &str,
     update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send + 'static,
 ) -> Result<(), AppError> {
-    let db_path = app_database_path(project)?;
-    let key = project_key(project);
-    let kind = kind.to_owned();
-    sync(move || async move {
-        let pool = open(db_path).await?;
-        let mut tx = pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-        let prior: Option<String> = sqlx::query_scalar(
-            "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
-        )
-        .bind(&key)
-        .bind(&kind)
-        .fetch_optional(&mut *tx)
+    run(update_current_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        update,
+    ))
+    .await
+}
+
+async fn update_current_document_on_store(
+    project: PathBuf,
+    kind: String,
+    update: impl FnOnce(Option<&str>) -> Result<String, AppError> + Send,
+) -> Result<(), AppError> {
+    let pool = STORE.pool().await?;
+    let key = project_key(&project);
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-        let payload = update(prior.as_deref())?;
-        sqlx::query(
-            "INSERT INTO operational_documents (project_key, kind, payload, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(project_key, kind) DO UPDATE SET payload = excluded.payload,
-                updated_at = excluded.updated_at",
-        )
-        .bind(key)
-        .bind(kind)
-        .bind(payload)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .execute(&mut *tx)
+    let prior: Option<String> = sqlx::query_scalar(
+        "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
+    )
+    .bind(&key)
+    .bind(&kind)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+    let payload = update(prior.as_deref())?;
+    sqlx::query(
+        "INSERT INTO operational_documents (project_key, kind, payload, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(project_key, kind) DO UPDATE SET payload = excluded.payload,
+            updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(kind)
+    .bind(payload)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+    tx.commit()
         .await
-        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|error| AppError::OperationalStore(error.to_string()))
-    })
+        .map_err(|error| AppError::OperationalStore(error.to_string()))
 }
 
 pub(crate) fn save_revisioned_document(
@@ -291,21 +379,36 @@ pub(crate) fn save_revisioned_document(
     payload: &str,
     expected_revision: u64,
 ) -> Result<(), AppError> {
-    let db_path = app_database_path(project)?;
-    let project = project.to_path_buf();
-    let kind = kind.to_string();
-    let payload = payload.to_string();
-    sync(move || save_revisioned_document_at(db_path, project, kind, payload, expected_revision))
+    block_on(save_revisioned_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        payload.to_owned(),
+        expected_revision,
+    ))
 }
 
-async fn save_revisioned_document_at(
-    db_path: PathBuf,
+pub(crate) async fn save_revisioned_document_async(
+    project: &Path,
+    kind: &str,
+    payload: &str,
+    expected_revision: u64,
+) -> Result<(), AppError> {
+    run(save_revisioned_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        payload.to_owned(),
+        expected_revision,
+    ))
+    .await
+}
+
+async fn save_revisioned_document_on_store(
     project: PathBuf,
     kind: String,
     payload: String,
     expected_revision: u64,
 ) -> Result<(), AppError> {
-    let pool = open(db_path).await?;
+    let pool = STORE.pool().await?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -363,13 +466,25 @@ async fn save_revisioned_document_at(
         .map_err(|error| AppError::OperationalStore(error.to_string()))
 }
 
-async fn save_document_at(
-    db_path: PathBuf,
+pub(crate) async fn save_document_async(
+    project: &Path,
+    kind: &str,
+    payload: &str,
+) -> Result<(), AppError> {
+    run(save_document_on_store(
+        project.to_path_buf(),
+        kind.to_owned(),
+        payload.to_owned(),
+    ))
+    .await
+}
+
+async fn save_document_on_store(
     project: PathBuf,
     kind: String,
     payload: String,
 ) -> Result<(), AppError> {
-    let pool = open(db_path).await?;
+    let pool = STORE.pool().await?;
     let mut tx = pool
         .begin()
         .await
@@ -394,15 +509,14 @@ async fn save_document_at(
 }
 
 pub(crate) fn has_document(project: &Path, kind: &str) -> Result<bool, AppError> {
-    let db_path = app_database_path(project)?;
     let project = project.to_path_buf();
-    let kind = kind.to_string();
-    sync(move || async move {
-        let pool = open(db_path).await?;
+    let kind = kind.to_owned();
+    block_on(async move {
+        let pool = STORE.pool().await?;
         sqlx::query("SELECT 1 FROM operational_documents WHERE project_key = ?1 AND kind = ?2")
             .bind(project_key(&project))
             .bind(kind)
-            .fetch_optional(&pool)
+            .fetch_optional(pool)
             .await
             .map(|row| row.is_some())
             .map_err(|error| AppError::OperationalStore(error.to_string()))
@@ -424,32 +538,21 @@ mod tests {
     #[test]
     fn import_is_idempotent_and_does_not_modify_legacy_file() {
         let root = temp_dir("import");
-        let db = root.join("app-data.sqlite3");
         let project = root.join("repo");
         fs::create_dir_all(project.join(".loopdeck")).unwrap();
         let legacy = project.join(".loopdeck/run-plan.yaml");
         fs::write(&legacy, "original plan").unwrap();
         assert_eq!(
-            sync({
-                let db = db.clone();
-                let project = project.clone();
-                let legacy = legacy.clone();
-                move || load_document_at(db, project, "fixture".into(), legacy)
-            })
-            .unwrap()
-            .as_deref(),
+            load_document(&project, "fixture", &legacy)
+                .unwrap()
+                .as_deref(),
             Some("original plan")
         );
         fs::write(&legacy, "changed source must not overwrite import").unwrap();
         assert_eq!(
-            sync({
-                let db = db.clone();
-                let project = project.clone();
-                let legacy = legacy.clone();
-                move || load_document_at(db, project, "fixture".into(), legacy)
-            })
-            .unwrap()
-            .as_deref(),
+            load_document(&project, "fixture", &legacy)
+                .unwrap()
+                .as_deref(),
             Some("original plan")
         );
         assert_eq!(
@@ -457,6 +560,37 @@ mod tests {
             "changed source must not overwrite import"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn sync_callers_and_concurrent_async_updates_share_the_store() {
+        let project = temp_dir("concurrent");
+        let legacy = project.join("unused.yaml");
+        save_document(&project, "counter", "0").unwrap();
+
+        let mut updates = tokio::task::JoinSet::new();
+        for _ in 0..16 {
+            let project = project.clone();
+            updates.spawn(async move {
+                update_current_document_async(&project, "counter", |prior| {
+                    let value = prior.unwrap().parse::<u32>().unwrap();
+                    Ok((value + 1).to_string())
+                })
+                .await
+                .unwrap();
+            });
+        }
+        while let Some(result) = updates.join_next().await {
+            result.unwrap();
+        }
+
+        assert_eq!(
+            load_document(&project, "counter", &legacy)
+                .unwrap()
+                .as_deref(),
+            Some("16")
+        );
+        let _ = fs::remove_dir_all(project);
     }
 
     #[test]

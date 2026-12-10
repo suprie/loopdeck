@@ -627,24 +627,21 @@ fn requeue_and_budget_edits_preserve_both_updates() {
     let state = &state;
     std::thread::scope(|threads| {
         let requeue = threads.spawn(move || {
-            edit_inactive_run_plan(state, root, "active", |plan| {
+            tauri::async_runtime::block_on(edit_inactive_run_plan(state, root, "active", |plan| {
                 requeue_loaded.send(()).unwrap();
                 wait_for_budget.recv().unwrap();
-                assert!(matches!(
-                    state.run_handles.try_lock(),
-                    Err(std::sync::TryLockError::WouldBlock)
-                ));
+                assert!(state.run_handles.try_lock().is_err());
                 requeue_terminal_phase(plan, execution_id)
-            })
+            }))
             .unwrap();
         });
         wait_for_requeue.recv().unwrap();
         let budget = threads.spawn(move || {
             budget_started.send(()).unwrap();
-            edit_inactive_run_plan(state, root, "active", |plan| {
+            tauri::async_runtime::block_on(edit_inactive_run_plan(state, root, "active", |plan| {
                 plan.budgets.total_run_wall_clock_secs = Some(3600);
                 Ok(())
-            })
+            }))
             .unwrap();
         });
         requeue.join().unwrap();
@@ -742,7 +739,7 @@ fn empty_app_state() -> AppState {
         pending_permissions: std::sync::Mutex::new(std::collections::HashMap::new()),
         pending_plans: std::sync::Mutex::new(std::collections::HashMap::new()),
         interrupt_slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-        run_handles: std::sync::Mutex::new(std::collections::HashMap::new()),
+        run_handles: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         multi_agent_active_runs: std::sync::Mutex::new(std::collections::HashSet::new()),
         multi_agent_manifest_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
     }
