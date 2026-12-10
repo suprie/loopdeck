@@ -14,7 +14,6 @@ const skip = existsSync(snapshotModule)
 let rendering;
 let ipc;
 
-// The module loader uses these exports in place of React and the Tauri transport.
 export function useState(initial) {
   return rendering.state(initial);
 }
@@ -183,7 +182,6 @@ test("run change bursts during a read result in one follow-up read", { skip }, a
     async listen(eventName, listener) {
       assert.equal(eventName, topic);
       callback = listener;
-      // Events during setup are covered by the read after listener registration.
       callback({ event: topic, payload: { project_path: project, kind: "activity" } });
       return () => {};
     },

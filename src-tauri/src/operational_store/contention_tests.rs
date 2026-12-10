@@ -6,8 +6,6 @@ use std::{env, fs, path::Path, process::Command, sync::Barrier, thread};
 const TEST_ROOT_ENV: &str = "LOOPDECK_STORE_CONTENTION_TEST_ROOT";
 
 fn with_isolated_database(test_name: &str, exercise: impl FnOnce(&Path)) {
-    // The operational pool is process-wide. Give each test process its own
-    // database without changing the environment of other tests or workers.
     if let Some(root) = env::var_os(TEST_ROOT_ENV) {
         let root = Path::new(&root);
         let project = root.join("repo");
