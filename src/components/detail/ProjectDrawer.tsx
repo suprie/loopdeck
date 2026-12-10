@@ -608,9 +608,6 @@ function PlanTonightButton({
         open={open}
         onOpenChange={setOpen}
         onStarted={() => {
-          // "Close wizard, auto-switch" (run's pre-answered clarification):
-          // land on the Agent tab, which the runStatus poll now swaps for the
-          // night variant — the just-started plan is active.
           setOpen(false);
           onStarted();
         }}

@@ -182,6 +182,11 @@ export interface RunQueueStatus {
   active: boolean;
 }
 
+export interface RunStatusChange {
+  project_path: string;
+  kind: "run_plan" | "delivery" | "report" | "activity";
+}
+
 export interface RunWorktreeChange {
   status: string;
   path: string;

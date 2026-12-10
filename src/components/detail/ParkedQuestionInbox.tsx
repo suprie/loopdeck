@@ -7,40 +7,18 @@ import { parkedInbox } from "../../lib/nightRun";
 import { useStreamingState } from "../../store/streamingState";
 import type { AppError, AskUserQuestionAnswers, RunPhase, RunPlan } from "../../types";
 
-/**
- * The inline parked-question inbox — one card per currently-parked phase
- * (prd-night-run-surfaces Phase 1, item 2). Extracted from NightRunTab so the
- * morning-report drawer (Phase 3, item 1) reuses the exact same card + requeue
- * wiring rather than restyling it.
- *
- * Both requeue paths, identical everywhere this inbox renders:
- * - structured `__QUESTIONS__` payloads answer via the shared
- *   `AskUserQuestionCard` (submit = "Answer & requeue" → `answerParkedQuestion`)
- * - raw payloads get a plain "Answer & requeue" button → `requeueRunPhase` +
- *   `queueRun` (RunQueuePanel's Retry flow)
- *
- * Cards hide optimistically once answered/requeued (the `resolved` set) until
- * the caller's `useRunStatus` poll delivers the updated plan. Renders null
- * when nothing is parked.
- */
 export function ParkedQuestionInbox({
   projectPath,
   plan,
   idToTitle,
-  onResolved,
 }: {
   projectPath: string;
   plan: RunPlan;
   /** Stable execution ID -> loop title, for card headers. */
   idToTitle: Record<string, string>;
-  /** Fired after a successful answer/requeue, so the surface that owns the
-   *  plan/report can refetch its own copy. */
-  onResolved?: (executionId: string) => void;
 }) {
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [requeueingId, setRequeueingId] = useState<string | null>(null);
-  // Phases answered/requeued from this inbox, hidden optimistically until the
-  // drawer's 5s `useRunStatus` poll delivers the updated plan.
   const [resolved, setResolved] = useState<Set<string>>(new Set());
 
   const resolve = (executionId: string) => {
@@ -49,7 +27,6 @@ export function ParkedQuestionInbox({
       next.add(executionId);
       return next;
     });
-    onResolved?.(executionId);
   };
 
   // Same flow as RunQueuePanel's handleAnswerParked: pin the answers into the

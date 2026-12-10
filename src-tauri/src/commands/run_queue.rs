@@ -3,6 +3,7 @@ use crate::error::AppError;
 use crate::run_executor::budget::validate_budgets;
 use crate::run_executor::recovery::{lock_inactive_run, reconcile_inactive_execution};
 use crate::run_executor::{events, validate_output_topic, RunHandle};
+use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::non_code::{
     apply_phase_pipelines, phase_artifact_dir, validate_phase_pipelines,
 };
@@ -321,6 +322,7 @@ pub async fn queue_run(
     let cancel = Arc::clone(&handle.cancel);
     handles.insert(key.clone(), handle);
     drop(handles);
+    run_status_events::notify(&key, ChangeKind::Activity);
 
     let run_id = plan.id;
     let app_handle = app.clone();
@@ -347,6 +349,8 @@ pub async fn queue_run(
         );
         if let Ok(mut handles) = state.runs.run_handles.lock() {
             handles.remove(&key);
+            drop(handles);
+            run_status_events::notify(&key, ChangeKind::Activity);
         };
     });
 
@@ -389,6 +393,17 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
     }
     info!("cancel_run fired for {}", root.display());
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_run_project_path(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let root = resolve_root(&state, &path)?;
+    Ok(operational_store::project_root(&root)
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// Read the current run plan (and thus its live per-phase status) for a

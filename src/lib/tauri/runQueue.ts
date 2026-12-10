@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AskUserQuestionAnswers } from "../../types/agents";
 import type {
   ExecutionState,
@@ -12,6 +13,7 @@ import type {
   RunPlan,
   RunReport,
   RunQueueStatus,
+  RunStatusChange,
   RunRecoveryReview,
   RunWorktreeDiff,
   StallPolicy,
@@ -92,6 +94,16 @@ export async function cancelRun(path: string): Promise<void> {
 
 export async function getRunStatus(path: string): Promise<RunQueueStatus> {
   return invoke<RunQueueStatus>("get_run_status", { path });
+}
+
+export function getRunProjectPath(path: string): Promise<string> {
+  return invoke<string>("get_run_project_path", { path });
+}
+
+export function listenRunStatusChanges(
+  onChange: (change: RunStatusChange) => void,
+): Promise<UnlistenFn> {
+  return listen<RunStatusChange>("run-status-changed", ({ payload }) => onChange(payload));
 }
 
 export function inspectRunRecovery(path: string, planId: string): Promise<RunRecoveryReview> {

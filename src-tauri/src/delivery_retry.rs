@@ -1,5 +1,6 @@
 use crate::delivery::{DeliveryLinks, RubricResult};
 use crate::error::AppError;
+use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::RunPhaseStatus;
 use crate::transition::{
     recover_verified_phase, retry_phase, transition_delivery, transition_phase, DeliveryStatus,
@@ -413,7 +414,9 @@ fn update_records(
             update(&mut records);
             Ok(serde_yaml::to_string(&records)?)
         },
-    )
+    )?;
+    run_status_events::notify(repo_path, ChangeKind::Delivery);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -817,6 +820,7 @@ fn apply_completion(
     }
     if next.revision != loaded.state.revision {
         execution::save(root, &next, loaded.state.revision)?;
+        run_status_events::notify(root, ChangeKind::Delivery);
     }
     if let (Some(plan), Some(updated)) = (plan, updated_plan) {
         runplan::save(root, &updated)?;

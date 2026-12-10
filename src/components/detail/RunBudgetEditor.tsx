@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import type { RunBudgets, RunPlan } from "../../types";
+import type { RunBudgets } from "../../types";
 import { updateRunBudgets } from "../../lib/tauri";
 
 const fields = [
@@ -9,10 +9,9 @@ const fields = [
   ["total_run_wall_clock_secs", "Seconds/run"],
 ] as const;
 
-export function RunBudgetEditor({ projectPath, budgets, onSaved }: {
+export function RunBudgetEditor({ projectPath, budgets }: {
   projectPath: string;
   budgets: RunBudgets;
-  onSaved: (plan: RunPlan) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -24,7 +23,7 @@ export function RunBudgetEditor({ projectPath, budgets, onSaved }: {
     }
     setSaving(true);
     try {
-      onSaved(await updateRunBudgets(projectPath, values));
+      await updateRunBudgets(projectPath, values);
       setEditing(false);
       toast.success("Budgets saved", { description: "Select Continue unfinished to resume the run." });
     } catch (error) {

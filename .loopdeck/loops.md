@@ -9,6 +9,8 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #142 against the split run executor and IPC modules. See [run status notifications](../docs/epics/ai-workflow-streamlining/run-status-invalidation.md).
+
 - [x] Resolve PR #143 against the new executor module layout and preserve transition validation through dispatch and recovery.
 
 - [x] Resolve PR #127 against main and preserve verified code delivery alongside artifact phase recovery.
