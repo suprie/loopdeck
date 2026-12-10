@@ -214,7 +214,10 @@ pub(crate) fn save_document(project: &Path, kind: &str, payload: &str) -> Result
     let project = project.to_path_buf();
     let kind = kind.to_string();
     let payload = payload.to_string();
-    sync(move || save_document_at(db_path, project, kind, payload))
+    sync(move || async move {
+        let pool = store_pool(db_path).await?;
+        save_document_at(pool, project, kind, payload).await
+    })
 }
 
 pub(crate) fn update_document(
@@ -368,12 +371,11 @@ async fn save_revisioned_document_at(
 }
 
 async fn save_document_at(
-    db_path: PathBuf,
+    pool: &SqlitePool,
     project: PathBuf,
     kind: String,
     payload: String,
 ) -> Result<(), AppError> {
-    let pool = store_pool(db_path).await?;
     let mut tx = pool
         .begin()
         .await

@@ -87,8 +87,13 @@ impl Fixture {
         let root = self.root.clone();
         let kind = kind.to_owned();
         let payload = payload.to_owned();
-        super::super::sync(move || super::super::save_document_at(db, root, kind, payload))
-            .unwrap();
+        super::super::sync(move || async move {
+            let pool = super::super::open(db).await?;
+            let result = super::super::save_document_at(&pool, root, kind, payload).await;
+            pool.close().await;
+            result
+        })
+        .unwrap();
     }
 }
 
