@@ -82,7 +82,6 @@ fn block_on<T: Send + 'static>(
             .recv()
             .map_err(|_| AppError::OperationalStore("database worker panicked".into()))?
     };
-    // Hand off the executor's worker when a synchronous caller runs on Tokio.
     match Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(receive),
         _ => receive(),
@@ -92,7 +91,6 @@ fn block_on<T: Send + 'static>(
 async fn run<T: Send + 'static>(
     future: impl Future<Output = Result<T, AppError>> + Send + 'static,
 ) -> Result<T, AppError> {
-    // SQLx returns pooled connections in background tasks on the same runtime.
     let task = runtime()?.spawn(future);
     let _abort_on_cancel = AbortOnDrop(task.abort_handle());
     task.await
@@ -116,7 +114,6 @@ impl OperationalStore {
         if let Some(pool) = self.pool.get() {
             return Ok(pool);
         }
-        // Initialization outlives the request that first needs the pool.
         runtime()?
             .spawn(
                 self.pool
@@ -236,7 +233,6 @@ async fn load_document_on_store(
         if !legacy_path.exists() {
             return Ok(None);
         }
-        // Validate before import. Execution's loader also preserves backup recovery.
         let payload = match legacy_kind.as_str() {
             "execution" => {
                 serde_yaml::to_string(&crate::execution::load_from_path(&legacy_path)?.state)?
