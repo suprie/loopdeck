@@ -11,11 +11,14 @@ use sqlx::{
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tokio::{runtime::Runtime, sync::OnceCell};
 
 const SCHEMA_VERSION: i64 = 1;
-// Existing callers expose synchronous persistence. Serialize their short DB
-// operations on worker threads; providers never hold this lock while running.
-static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// SQLx returns connections to the pool in spawned tasks. Keep the runtime
+// alive between synchronous calls so those tasks can finish.
+static STORE_RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+static STORE_POOL: OnceCell<SqlitePool> = OnceCell::const_new();
 
 pub(crate) fn app_database_path(_project: &Path) -> Result<PathBuf, AppError> {
     #[cfg(test)]
@@ -51,7 +54,7 @@ fn project_key(path: &Path) -> String {
     project_root(path).to_string_lossy().into_owned()
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, AppError> {
+fn runtime() -> Result<Runtime, AppError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -62,16 +65,22 @@ fn sync<T, F, Fut>(make_future: F) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<T, AppError>> + Send + 'static,
+    Fut: Future<Output = Result<T, AppError>>,
 {
-    let future: std::pin::Pin<Box<dyn Future<Output = Result<T, AppError>> + Send>> =
-        Box::pin(make_future());
     std::thread::spawn(move || {
-        let _guard = STORE_LOCK.lock().map_err(|_| AppError::LockError)?;
-        runtime()?.block_on(future)
+        let mut slot = STORE_RUNTIME.lock().map_err(|_| AppError::LockError)?;
+        let runtime = match *slot {
+            Some(ref runtime) => runtime,
+            None => slot.insert(runtime()?),
+        };
+        runtime.block_on(make_future())
     })
     .join()
     .map_err(|_| AppError::OperationalStore("database worker panicked".into()))?
+}
+
+async fn store_pool(path: PathBuf) -> Result<&'static SqlitePool, AppError> {
+    STORE_POOL.get_or_try_init(|| open(path)).await
 }
 
 async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
@@ -81,16 +90,22 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
     let options = SqliteConnectOptions::new()
         .filename(&path)
         .create_if_missing(true)
+        .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(std::time::Duration::from_secs(3));
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
         .connect_with(options)
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     sqlx::raw_sql(
-        "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS schema_meta (
+        "CREATE TABLE IF NOT EXISTS schema_meta (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  version INTEGER NOT NULL
              );
@@ -105,11 +120,11 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
                  PRIMARY KEY(project_key, kind)
              );",
     )
-    .execute(&pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let row = sqlx::query("SELECT version FROM schema_meta WHERE id = 1")
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let version: i64 = row
@@ -120,6 +135,9 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
             "unsupported schema version {version} (expected {SCHEMA_VERSION})"
         )));
     }
+    tx.commit()
+        .await
+        .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     Ok(pool)
 }
 
@@ -134,16 +152,18 @@ pub(crate) fn load_document(
     let project = project.to_path_buf();
     let kind = kind.to_string();
     let legacy_path = legacy_path.to_path_buf();
-    sync(move || load_document_at(db_path, project, kind, legacy_path))
+    sync(move || async move {
+        let pool = store_pool(db_path).await?;
+        load_document_at(pool, project, kind, legacy_path).await
+    })
 }
 
 async fn load_document_at(
-    db_path: PathBuf,
+    pool: &SqlitePool,
     project: PathBuf,
     kind: String,
     legacy_path: PathBuf,
 ) -> Result<Option<String>, AppError> {
-    let pool = open(db_path).await?;
     let key = project_key(&project);
     let canonical_project = project.canonicalize().unwrap_or_else(|_| project.clone());
     let legacy_relative = legacy_path
@@ -156,7 +176,7 @@ async fn load_document_at(
     )
     .bind(&key)
     .bind(&kind)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?
     .map(|row| row.try_get::<String, _>(0))
@@ -188,7 +208,7 @@ async fn load_document_at(
     .bind(payload)
     .bind(legacy_path.to_string_lossy().to_string())
     .bind(imported_at)
-    .execute(&pool)
+    .execute(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let row = sqlx::query(
@@ -196,7 +216,7 @@ async fn load_document_at(
     )
     .bind(&key)
     .bind(&kind)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .map_err(|error| AppError::OperationalStore(error.to_string()))?;
     let imported: String = row
@@ -231,13 +251,13 @@ pub(crate) fn load_current_document(
     let key = project_key(project);
     let kind = kind.to_owned();
     sync(move || async move {
-        let pool = open(db_path).await?;
+        let pool = store_pool(db_path).await?;
         sqlx::query_scalar(
             "SELECT payload FROM operational_documents WHERE project_key = ?1 AND kind = ?2",
         )
         .bind(key)
         .bind(kind)
-        .fetch_optional(&pool)
+        .fetch_optional(pool)
         .await
         .map_err(|error| AppError::OperationalStore(error.to_string()))
     })
@@ -252,7 +272,7 @@ pub(crate) fn update_current_document(
     let key = project_key(project);
     let kind = kind.to_owned();
     sync(move || async move {
-        let pool = open(db_path).await?;
+        let pool = store_pool(db_path).await?;
         let mut tx = pool
             .begin_with("BEGIN IMMEDIATE")
             .await
@@ -305,7 +325,7 @@ async fn save_revisioned_document_at(
     payload: String,
     expected_revision: u64,
 ) -> Result<(), AppError> {
-    let pool = open(db_path).await?;
+    let pool = store_pool(db_path).await?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -369,7 +389,7 @@ async fn save_document_at(
     kind: String,
     payload: String,
 ) -> Result<(), AppError> {
-    let pool = open(db_path).await?;
+    let pool = store_pool(db_path).await?;
     let mut tx = pool
         .begin()
         .await
@@ -398,11 +418,11 @@ pub(crate) fn has_document(project: &Path, kind: &str) -> Result<bool, AppError>
     let project = project.to_path_buf();
     let kind = kind.to_string();
     sync(move || async move {
-        let pool = open(db_path).await?;
+        let pool = store_pool(db_path).await?;
         sqlx::query("SELECT 1 FROM operational_documents WHERE project_key = ?1 AND kind = ?2")
             .bind(project_key(&project))
             .bind(kind)
-            .fetch_optional(&pool)
+            .fetch_optional(pool)
             .await
             .map(|row| row.is_some())
             .map_err(|error| AppError::OperationalStore(error.to_string()))
@@ -422,19 +442,80 @@ mod tests {
     }
 
     #[test]
+    fn document_calls_reuse_the_initialized_sqlite_connection() {
+        let root = temp_dir("reuse");
+        let path = app_database_path(&root).unwrap();
+        sync({
+            let path = path.clone();
+            move || async move {
+                sqlx::raw_sql(
+                    "CREATE TEMP TABLE operational_store_probe (kind TEXT NOT NULL);
+                     CREATE TEMP TRIGGER operational_store_probe_insert
+                     AFTER INSERT ON main.operational_documents BEGIN
+                         INSERT INTO operational_store_probe VALUES (new.kind);
+                     END;
+                     CREATE TEMP TRIGGER operational_store_probe_schema
+                     BEFORE INSERT ON main.schema_meta BEGIN
+                         SELECT RAISE(ABORT, 'schema initialized twice');
+                     END;",
+                )
+                .execute(store_pool(path).await?)
+                .await
+                .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+                Ok(())
+            }
+        })
+        .unwrap();
+
+        let kind = uuid::Uuid::new_v4().to_string();
+        save_document(&root, &kind, "payload").unwrap();
+        assert_eq!(
+            load_current_document(&root, &kind).unwrap().as_deref(),
+            Some("payload")
+        );
+
+        let captured = sync({
+            let kind = kind.clone();
+            move || async move {
+                let pool = store_pool(path).await?;
+                let captured: Option<String> = sqlx::query_scalar(
+                    "SELECT kind FROM temp.operational_store_probe WHERE kind = ?1",
+                )
+                .bind(kind)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+                sqlx::raw_sql(
+                    "DROP TRIGGER temp.operational_store_probe_schema;
+                     DROP TRIGGER temp.operational_store_probe_insert;
+                     DROP TABLE temp.operational_store_probe;",
+                )
+                .execute(pool)
+                .await
+                .map_err(|error| AppError::OperationalStore(error.to_string()))?;
+                Ok(captured)
+            }
+        })
+        .unwrap();
+        assert_eq!(captured.as_deref(), Some(kind.as_str()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn import_is_idempotent_and_does_not_modify_legacy_file() {
         let root = temp_dir("import");
         let db = root.join("app-data.sqlite3");
+        let pool = sync(move || open(db)).unwrap();
         let project = root.join("repo");
         fs::create_dir_all(project.join(".loopdeck")).unwrap();
         let legacy = project.join(".loopdeck/run-plan.yaml");
         fs::write(&legacy, "original plan").unwrap();
         assert_eq!(
             sync({
-                let db = db.clone();
+                let pool = pool.clone();
                 let project = project.clone();
                 let legacy = legacy.clone();
-                move || load_document_at(db, project, "fixture".into(), legacy)
+                move || async move { load_document_at(&pool, project, "fixture".into(), legacy).await }
             })
             .unwrap()
             .as_deref(),
@@ -443,10 +524,9 @@ mod tests {
         fs::write(&legacy, "changed source must not overwrite import").unwrap();
         assert_eq!(
             sync({
-                let db = db.clone();
-                let project = project.clone();
+                let pool = pool.clone();
                 let legacy = legacy.clone();
-                move || load_document_at(db, project, "fixture".into(), legacy)
+                move || async move { load_document_at(&pool, project, "fixture".into(), legacy).await }
             })
             .unwrap()
             .as_deref(),
@@ -456,6 +536,11 @@ mod tests {
             fs::read_to_string(legacy).unwrap(),
             "changed source must not overwrite import"
         );
+        sync(move || async move {
+            pool.close().await;
+            Ok(())
+        })
+        .unwrap();
         let _ = fs::remove_dir_all(root);
     }
 
