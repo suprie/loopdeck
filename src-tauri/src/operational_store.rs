@@ -86,7 +86,6 @@ async fn open(path: PathBuf) -> Result<SqlitePool, AppError> {
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(BUSY_TIMEOUT);
-    // Changing a new database to WAL mode can return SQLITE_BUSY without waiting.
     let deadline = tokio::time::Instant::now() + BUSY_TIMEOUT;
     let pool = loop {
         let connection = SqlitePoolOptions::new()

@@ -17,7 +17,6 @@ pub(super) async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {
         return Ok(());
     }
 
-    // Serialize the version read and the DDL across application processes.
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -25,7 +24,6 @@ pub(super) async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {
     let version = schema_version(&mut transaction).await?;
 
     if version == 1 {
-        // The old initializer could record version 1 before creating its document table.
         sqlx::raw_sql(LEGACY_SCHEMA)
             .execute(&mut *transaction)
             .await

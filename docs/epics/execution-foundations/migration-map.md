@@ -99,6 +99,22 @@ that a rollback restored the exact pre-import inputs. Managed worktrees are
 not copied into the artifact; their recorded path/branch is retained and Git
 is responsible for recovery from the surviving branch.
 
+## SQLite schema upgrades
+
+SQLite can return `SQLITE_BUSY` immediately while switching a new database to
+write-ahead logging. Store open retries busy connections within the same
+three-second deadline.
+
+The migration runner uses `BEGIN IMMEDIATE` and reads the schema version again
+inside the transaction. Taking the write lock before that read prevents
+concurrent application processes from using the same old version to decide
+which schema changes to apply.
+
+The original initializer could record version 1 before it created
+`operational_documents`. The version 2 upgrade reruns the idempotent version 1
+migration to create the table if it is missing and preserve any existing
+snapshots.
+
 ## Migration stages
 
 | Stage | New store | Existing files |
