@@ -324,14 +324,6 @@ export async function createRunPlan(
   });
 }
 
-/**
- * Start executing a project's queued .loopdeck/run-plan.yaml in the
- * background (prd-run-queue Phase 2). Returns immediately — a run is
- * typically hours long. Follow changes with `listenRunStatusChanges`.
- * Rejects if no plan is queued, a run is already active, no phase is
- * `queued`, or a loop is already `current` in execution.yaml.
- * Rust: queue_run(path) -> Result<(), AppError>
- */
 export async function queueRun(path: string): Promise<void> {
   return invoke<void>("queue_run", { path });
 }

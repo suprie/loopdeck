@@ -7,20 +7,6 @@ import { parkedInbox } from "../../lib/nightRun";
 import { useStreamingState } from "../../store/streamingState";
 import type { AppError, AskUserQuestionAnswers, RunPhase, RunPlan } from "../../types";
 
-/**
- * The inline parked-question inbox — one card per currently-parked phase
- * (prd-night-run-surfaces Phase 1, item 2). Extracted from NightRunTab so the
- * morning-report drawer (Phase 3, item 1) reuses the exact same card + requeue
- * wiring rather than restyling it.
- *
- * Both requeue paths, identical everywhere this inbox renders:
- * - structured `__QUESTIONS__` payloads answer via the shared
- *   `AskUserQuestionCard` (submit = "Answer & requeue" → `answerParkedQuestion`)
- * - raw payloads get a plain "Answer & requeue" button → `requeueRunPhase` +
- *   `queueRun` (RunQueuePanel's Retry flow)
- *
- * Cards hide after an answer or requeue while the caller refreshes its plan.
- */
 export function ParkedQuestionInbox({
   projectPath,
   plan,

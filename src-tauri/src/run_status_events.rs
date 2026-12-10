@@ -26,7 +26,6 @@ pub(crate) fn install(app: AppHandle) {
 }
 
 pub(crate) fn notify(root: &Path, kind: ChangeKind) {
-    // Persistence is also used by the standalone state CLI.
     let Some(app) = DESKTOP_APP.get() else {
         return;
     };

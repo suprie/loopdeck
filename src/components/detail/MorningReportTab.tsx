@@ -224,9 +224,6 @@ export function MorningReportTab({
         </div>
       )}
 
-      {/* Parked-questions section (Phase 3, item 3): Phase 1's exact inline
-          card + requeue wiring — both paths (answerParkedQuestion for
-          structured payloads, requeueRunPhase + queueRun for raw). */}
       <div className="mt-4">
         <ParkedQuestionInbox
           projectPath={projectPath}

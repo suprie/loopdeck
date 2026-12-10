@@ -58,7 +58,6 @@ export function useRunSnapshot<T>(
       } catch (error) {
         if (!disposed) console.warn("Could not subscribe to run changes", error);
       }
-      // Read after registration to cover writes during subscription setup.
       if (!disposed) void refresh();
     };
 
