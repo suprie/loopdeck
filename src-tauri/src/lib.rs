@@ -34,6 +34,7 @@ mod recovery_tests;
 pub mod retry;
 mod run_executor;
 mod run_recovery;
+mod run_status_events;
 mod runplan;
 mod scanner;
 mod scheduler;
@@ -174,6 +175,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            run_status_events::install(app.handle().clone());
+            Ok(())
+        })
         .manage(task_run::TaskRuntime::default())
         .manage(AppState {
             config: Mutex::new(config),
@@ -240,6 +245,7 @@ pub fn run() {
             commands::run_queue::create_run_plan,
             commands::run_queue::queue_run,
             commands::run_queue::cancel_run,
+            commands::run_queue::get_run_project_path,
             commands::run_queue::get_run_status,
             commands::run_queue::recovery::inspect_run_recovery,
             commands::run_queue::recovery::get_run_worktree_diff,

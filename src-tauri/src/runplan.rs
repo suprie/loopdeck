@@ -16,6 +16,7 @@ use crate::handoff::{HandoffLedgerEntry, OutputType};
 use crate::limits;
 #[cfg(test)]
 use crate::persist;
+use crate::run_status_events::{self, ChangeKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -332,7 +333,9 @@ pub(crate) fn read_legacy_contents(path: &Path) -> Result<String, AppError> {
 /// files are intentionally left untouched after import.
 pub fn save(repo_path: &Path, plan: &RunPlan) -> Result<(), AppError> {
     let yaml = serde_yaml::to_string(plan)?;
-    crate::operational_store::save_document(repo_path, "run_plan", &yaml)
+    crate::operational_store::save_document(repo_path, "run_plan", &yaml)?;
+    run_status_events::notify(repo_path, ChangeKind::RunPlan);
+    Ok(())
 }
 
 #[cfg(test)]

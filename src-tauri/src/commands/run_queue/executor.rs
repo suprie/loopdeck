@@ -19,6 +19,7 @@ use crate::provider_normalize::RunEventChannel;
 use crate::run_executor::{
     build_combined_phase_prompt, extract_verdict, ResolvedBudgets, RunVerdict,
 };
+use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::non_code::{
     checked_approved_artifact_path, checked_artifact_path, create_phase_artifact_dir, parse_review,
     publish_approved_artifact, read_artifact,
@@ -543,11 +544,16 @@ fn complete_artifact_execution(root: &Path, execution_id: &str) -> Result<(), Ap
     }
     let revision = loaded.state.revision;
     let mut state = loaded.state;
-    if let Some(current) = state.current.as_mut() {
-        current.delivery = None;
-    }
+    let removed_delivery = state
+        .current
+        .as_mut()
+        .and_then(|current| current.delivery.take())
+        .is_some();
     let completed = state.complete_current(Utc::now(), None, false)?;
     execution::save(root, &completed, revision)?;
+    if removed_delivery {
+        run_status_events::notify(root, ChangeKind::Delivery);
+    }
     Ok(())
 }
 

@@ -11,6 +11,7 @@
 //! the user is never switched off whatever they have checked out.
 
 use crate::error::AppError;
+use crate::run_status_events::{self, ChangeKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -227,6 +228,7 @@ pub fn save_ledger(repo_path: &Path, ledger: &HandoffLedger) -> Result<(), AppEr
         AppError::RunPlan(format!("could not serialize the handoff ledger: {error}"))
     })?;
     crate::persist::atomic_write(&path, &contents)?;
+    run_status_events::notify(repo_path, ChangeKind::Report);
     Ok(())
 }
 
@@ -898,7 +900,9 @@ pub fn save(repo_path: &Path, record: &HandoffRecord) -> Result<(), AppError> {
         repo_path,
         "delivery_handoff",
         &serde_yaml::to_string(record)?,
-    )
+    )?;
+    run_status_events::notify(repo_path, ChangeKind::Delivery);
+    Ok(())
 }
 
 pub(crate) fn record_delivery(

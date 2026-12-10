@@ -1,4 +1,5 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { createAgentRosterClient } from "./agentRosterClient";
 import type {
   AgentConfig,
@@ -33,6 +34,7 @@ import type {
   RunPlan,
   RunReport,
   RunQueueStatus,
+  RunStatusChange,
   RunRecoveryReview,
   RunWorktreeDiff,
   StallPolicy,
@@ -325,7 +327,7 @@ export async function createRunPlan(
 /**
  * Start executing a project's queued .loopdeck/run-plan.yaml in the
  * background (prd-run-queue Phase 2). Returns immediately — a run is
- * typically hours long; poll `getRunStatus` rather than awaiting completion.
+ * typically hours long. Follow changes with `listenRunStatusChanges`.
  * Rejects if no plan is queued, a run is already active, no phase is
  * `queued`, or a loop is already `current` in execution.yaml.
  * Rust: queue_run(path) -> Result<(), AppError>
@@ -351,6 +353,16 @@ export async function cancelRun(path: string): Promise<void> {
  */
 export async function getRunStatus(path: string): Promise<RunQueueStatus> {
   return invoke<RunQueueStatus>("get_run_status", { path });
+}
+
+export function getRunProjectPath(path: string): Promise<string> {
+  return invoke<string>("get_run_project_path", { path });
+}
+
+export function listenRunStatusChanges(
+  onChange: (change: RunStatusChange) => void,
+): Promise<UnlistenFn> {
+  return listen<RunStatusChange>("run-status-changed", ({ payload }) => onChange(payload));
 }
 
 export function inspectRunRecovery(path: string, planId: string): Promise<RunRecoveryReview> {

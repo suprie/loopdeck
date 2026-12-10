@@ -1,16 +1,18 @@
 import { RunBudgetEditor } from "./RunBudgetEditor";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Loader2, Play, RotateCcw, Shield, Square as StopIcon, XCircle, Zap } from "lucide-react";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { AdjudicationRecords } from "./AdjudicationRecords";
 import { toast } from "sonner";
-import type { AppError, RunBudgets, RunPhase, RunPlan, RunReport, StallPolicy } from "../../types";
+import type { AppError, RunBudgets, RunPhase, RunReport, StallPolicy } from "../../types";
 import { PhaseExecutionFeed } from "./PhaseExecutionFeed";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "../ui/alert-dialog";
 import * as api from "../../lib/tauri";
+import { useRunSnapshot } from "../../hooks/useRunSnapshot";
+import { useRunStatus } from "../../hooks/useRunStatus";
 import {
   isRunnablePhase,
   parseParkedQuestions,
@@ -29,11 +31,6 @@ import {
   SelectValue,
 } from "../ui/select";
 
-// Poll interval for the live run-queue view. Cheap local IPC (reads
-// run-plan.yaml), so polling unconditionally — even before a plan exists —
-// is simpler than gating the interval on plan presence.
-const POLL_MS = 5000;
-
 interface RunQueuePanelProps {
   projectPath: string;
   /** Execution IDs currently checked in the phase picker, in selection order. */
@@ -51,7 +48,15 @@ export function RunQueuePanel({
   idToTitle,
   onQueued,
 }: RunQueuePanelProps) {
-  const [plan, setPlan] = useState<RunPlan | null>(null);
+  const status = useRunStatus(projectPath)?.status;
+  const plan = status?.plan;
+  const runActive = status?.active;
+  const reportSnapshot = useRunSnapshot(
+    plan && runActive === false ? projectPath : null,
+    api.getRunReport,
+    plan?.id,
+  );
+  const report = reportSnapshot?.value;
   const [stallPolicy, setStallPolicy] = useState<StallPolicy>("continue_independent");
   const [draftPrAuthorized, setDraftPrAuthorized] = useState(true);
   const [phaseTokenCap, setPhaseTokenCap] = useState("500000");
@@ -68,8 +73,6 @@ export function RunQueuePanel({
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
   const [replacementIds, setReplacementIds] = useState<Record<string, string>>({});
-  const [runActive, setRunActive] = useState(false);
-  const [report, setReport] = useState<RunReport | null>(null);
   const [feedSelection, setFeedSelection] = useState<{ runId: string; executionId: string } | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = useState<{
     runId: string;
@@ -79,38 +82,12 @@ export function RunQueuePanel({
     isArtifact: boolean;
   } | null>(null);
 
-  const loadPlan = useCallback(async () => {
-    try {
-      const loaded = await api.getRunStatus(projectPath);
-      setPlan(loaded.plan);
-      setRunActive(loaded.active);
-      if (!loaded.active && useStreamingState.getState().get(projectPath).busy) {
-        useStreamingState.getState().patch(projectPath, { busy: false, retrying: null });
-      }
-    } catch (err) {
-      console.warn("getRunStatus failed", err);
-    }
-  }, [projectPath]);
-
-  const loadReport = useCallback(async () => {
-    if (!plan || runActive) return;
-    try {
-      const r = await api.getRunReport(projectPath);
-      setReport(r);
-    } catch (err) {
-      console.warn("getRunReport failed", err);
-    }
-  }, [projectPath, plan, runActive]);
-
   useEffect(() => {
-    loadPlan();
-    const id = setInterval(loadPlan, POLL_MS);
-    return () => clearInterval(id);
-  }, [loadPlan]);
-
-  useEffect(() => {
-    loadReport();
-  }, [loadReport]);
+    const streaming = useStreamingState.getState();
+    if (status?.active === false && streaming.get(projectPath).busy) {
+      streaming.patch(projectPath, { busy: false, retrying: null });
+    }
+  }, [projectPath, status]);
 
   const handleQueue = async () => {
     setQueuing(true);
@@ -133,7 +110,6 @@ export function RunQueuePanel({
         // the agent picker (prd-role-foundations Phase 4).
         [],
       );
-      setPlan(created);
       onQueued();
       toast.success("Run plan queued", {
         description: `${created.phases.length} phase${created.phases.length !== 1 ? "s" : ""} — answer each phase's pre-flight interview to unlock Start run.`,
@@ -151,7 +127,6 @@ export function RunQueuePanel({
     try {
       await startQueuedRun(projectPath);
       toast.success("Overnight run started");
-      await loadPlan();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to start run", { description: appErr.message ?? String(err) });
@@ -163,12 +138,10 @@ export function RunQueuePanel({
   const queuePhaseRetry = async (runId: string, executionId: string, freshRecoveryAttempt?: number) => {
     setRetryingId(executionId);
     try {
-      const updated = await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
-      setPlan(updated);
+      await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
       useStreamingState.getState().beginTurn(projectPath);
       await api.queueRun(projectPath);
       toast.success("Phase retry queued");
-      await loadPlan();
     } catch (err) {
       useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
@@ -207,12 +180,10 @@ export function RunQueuePanel({
   const handleRetryFailed = async () => {
     setRetryingAll(true);
     try {
-      const updated = await api.requeueFailedRunPhases(projectPath);
-      setPlan(updated);
+      await api.requeueFailedRunPhases(projectPath);
       useStreamingState.getState().beginTurn(projectPath);
       await api.queueRun(projectPath);
       toast.success("Unfinished phases queued");
-      await loadPlan();
     } catch (err) {
       useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
@@ -230,8 +201,7 @@ export function RunQueuePanel({
     }
     setRelinkingId(executionId);
     try {
-      const updated = await api.relinkDeliveredPhase(projectPath, executionId, replacementId);
-      setPlan(updated);
+      await api.relinkDeliveredPhase(projectPath, executionId, replacementId);
       setReplacementIds((previous) => {
         const next = { ...previous };
         delete next[executionId];
@@ -240,7 +210,6 @@ export function RunQueuePanel({
       toast.success("Delivered work linked to the PRD", {
         description: "The agent will not be run again.",
       });
-      await loadReport();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to relink delivered work", {
@@ -257,10 +226,8 @@ export function RunQueuePanel({
   ) => {
     setAnsweringId(executionId);
     try {
-      const updated = await api.answerParkedQuestion(projectPath, executionId, answers);
-      setPlan(updated);
+      await api.answerParkedQuestion(projectPath, executionId, answers);
       toast.success("Answers pinned — phase requeued");
-      await loadReport();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to answer parked question", {
@@ -276,7 +243,6 @@ export function RunQueuePanel({
     try {
       await api.cancelRun(projectPath);
       toast.success("Cancel requested");
-      await loadPlan();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to cancel run", { description: appErr.message ?? String(err) });
@@ -288,8 +254,7 @@ export function RunQueuePanel({
   const handleAnswer = async (executionId: string) => {
     setInterviewingId(executionId);
     try {
-      const updated = await api.runPhaseInterview(projectPath, executionId);
-      setPlan(updated);
+      await api.runPhaseInterview(projectPath, executionId);
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Interview turn failed", { description: appErr.message ?? String(err) });
@@ -309,8 +274,7 @@ export function RunQueuePanel({
       description: "Answer every question together in the shared card.",
     });
     try {
-      const updated = await api.runBatchPhaseInterviews(projectPath, pendingIds);
-      setPlan(updated);
+      await api.runBatchPhaseInterviews(projectPath, pendingIds);
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Combined interview failed", { description: appErr.message ?? String(err) });
@@ -322,8 +286,7 @@ export function RunQueuePanel({
   const handleSkip = async (executionId: string) => {
     setSkippingId(executionId);
     try {
-      const updated = await api.skipPhaseInterview(projectPath, executionId);
-      setPlan(updated);
+      await api.skipPhaseInterview(projectPath, executionId);
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to skip interview", { description: appErr.message ?? String(err) });
@@ -332,7 +295,7 @@ export function RunQueuePanel({
     }
   };
 
-  const isRunning = runActive;
+  const isRunning = runActive ?? false;
   const feedPhase = plan?.phases.find((phase) => (
     feedSelection?.runId === plan.id && feedSelection.executionId === phase.execution_id
   )) ?? plan?.phases.find((phase) => phase.status === "running")
@@ -496,7 +459,7 @@ export function RunQueuePanel({
           </div>
 
           {!isRunning && (
-            <RunBudgetEditor key={projectPath} projectPath={projectPath} budgets={plan.budgets} onSaved={setPlan} />
+            <RunBudgetEditor key={projectPath} projectPath={projectPath} budgets={plan.budgets} />
           )}
           {!isRunning && retryableCount > 0 && (
             <p className="mb-2 text-[11px] text-muted-foreground">
@@ -542,7 +505,7 @@ export function RunQueuePanel({
       )}
 
       {/* Morning report — rendered when the run is finished and report data is loaded */}
-      {report && !runActive && (
+      {report && report.plan.id === plan?.id && !runActive && (
         <MorningReport
           report={report}
           idToTitle={idToTitle}

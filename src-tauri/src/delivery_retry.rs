@@ -1,5 +1,6 @@
 use crate::delivery::{DeliveryLinks, RubricResult};
 use crate::error::AppError;
+use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::RunPhaseStatus;
 use crate::{execution, git, runplan};
 use chrono::{DateTime, Utc};
@@ -388,7 +389,9 @@ fn update_records(
             update(&mut records);
             Ok(serde_yaml::to_string(&records)?)
         },
-    )
+    )?;
+    run_status_events::notify(repo_path, ChangeKind::Delivery);
+    Ok(())
 }
 
 /// What one retry invocation did — the UI's toast and the report's outcome.
@@ -765,6 +768,7 @@ fn apply_completion(
     }
     if next.revision != loaded.state.revision {
         execution::save(root, &next, loaded.state.revision)?;
+        run_status_events::notify(root, ChangeKind::Delivery);
     }
     if let Some(plan) = plan.filter(|plan| {
         record

@@ -1,19 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Shield, Skull, Sun, XCircle } from "lucide-react";
 import * as api from "../../lib/tauri";
+import { useRunSnapshot } from "../../hooks/useRunSnapshot";
 import { VERDICT_COLOR, VERDICT_LABEL } from "../../lib/nightRun";
 import { useAppStore } from "../../store/appStore";
 import { buildIdToTitle } from "./EpicsPanel";
 import { ParkedQuestionInbox } from "./ParkedQuestionInbox";
 import { AdjudicationRecords } from "./AdjudicationRecords";
-import type { Epic, RunPlan, RunReport } from "../../types";
-
-// Same cadence the drawer's `useRunStatus` poll uses — cheap local IPC that
-// reads run-plan.yaml. Keeps the open report honest after a requeue restarts
-// the run ("stay on report, refetch it", per the run's pre-answered
-// clarification): verdicts flip to RUNNING without the drawer yanking the
-// user back to the night variant mid-read.
-const POLL_MS = 5000;
+import type { Epic, RunPlan } from "../../types";
 
 /**
  * The drawer's morning-report surface (prd-night-run-surfaces Phase 3, item
@@ -43,7 +37,7 @@ export function MorningReportTab({
    *  run (same plan id) until the drawer closes or a new plan appears. */
   plan: RunPlan;
 }) {
-  const [report, setReport] = useState<RunReport | null>(null);
+  const report = useRunSnapshot(projectPath, api.getRunReport, plan.id)?.value;
   const [idToTitle, setIdToTitle] = useState<Record<string, string>>({});
   const [idToAgentName, setIdToAgentName] = useState<Record<string, string>>({});
   const markMorningReportSeen = useAppStore((s) => s.markMorningReportSeen);
@@ -54,20 +48,6 @@ export function MorningReportTab({
   useEffect(() => {
     markMorningReportSeen(projectPath, plan.id);
   }, [markMorningReportSeen, projectPath, plan.id]);
-
-  const load = useCallback(async () => {
-    try {
-      setReport(await api.getRunReport(projectPath));
-    } catch (err) {
-      console.warn("getRunReport failed", err);
-    }
-  }, [projectPath]);
-
-  useEffect(() => {
-    load();
-    const id = setInterval(load, POLL_MS);
-    return () => clearInterval(id);
-  }, [load]);
 
   useEffect(() => {
     let disposed = false;
@@ -92,7 +72,7 @@ export function MorningReportTab({
     };
   }, [projectPath]);
 
-  if (!report) {
+  if (!report || report.plan.id !== plan.id) {
     return (
       <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
         Loading morning report…
@@ -246,15 +226,12 @@ export function MorningReportTab({
 
       {/* Parked-questions section (Phase 3, item 3): Phase 1's exact inline
           card + requeue wiring — both paths (answerParkedQuestion for
-          structured payloads, requeueRunPhase + queueRun for raw). The poll
-          above refetches the report after a requeue ("stay on report, refetch
-          it"), so freshly-requeued phases show their new verdicts inline. */}
+          structured payloads, requeueRunPhase + queueRun for raw). */}
       <div className="mt-4">
         <ParkedQuestionInbox
           projectPath={projectPath}
           plan={report.plan}
           idToTitle={idToTitle}
-          onResolved={load}
         />
       </div>
 
