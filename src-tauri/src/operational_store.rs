@@ -15,8 +15,6 @@ use std::sync::Mutex;
 use tokio::{runtime::Runtime, sync::OnceCell};
 
 const SCHEMA_VERSION: i64 = 1;
-// SQLx returns connections to the pool in spawned tasks. Keep the runtime
-// alive between synchronous calls so those tasks can finish.
 static STORE_RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 static STORE_POOL: OnceCell<SqlitePool> = OnceCell::const_new();
 
