@@ -14,7 +14,7 @@ description: >
 
 ## Overview
 
-Keep Markdown as LoopDeck's human-readable specification and decision format,
+Keep Markdown as Selasar's human-readable specification and decision format,
 but stop using Markdown as the database for mutable loop execution state.
 
 This refinement introduces:
@@ -36,7 +36,7 @@ The product boundary becomes:
 | Architectural rationale | `.loopdeck/decisions.md` |
 | Conversation transcript | `.loopdeck/sessions/*.jsonl` |
 | Commit, review, and release evidence | Git, optional remote-provider metadata |
-| Status shown in the UI | Derived by LoopDeck from the sources above |
+| Status shown in the UI | Derived by Selasar from the sources above |
 
 Markdown remains a first-class product feature. It is no longer responsible
 for fields that require stable identity, atomic transitions, or cross-file
@@ -44,7 +44,7 @@ joins.
 
 ## Problem Statement
 
-LoopDeck currently represents the same work in several mutable forms:
+Selasar currently represents the same work in several mutable forms:
 
 - A PRD checklist item represents planned work.
 - `.loopdeck/loops.md ## Current` represents active work.
@@ -64,7 +64,7 @@ weak for a state machine. Section names, bullet syntax, heading placement, and
 title text currently participate in application behavior. Adding more derived
 progress on top of those conventions would deepen the ambiguity.
 
-LoopDeck needs a structured execution contract before adding automatic
+Selasar needs a structured execution contract before adding automatic
 progress, more automation, or additional agent backends.
 
 ## Product Principles
@@ -219,7 +219,7 @@ version may introduce an append-only archive with an explicit checkpoint.
 
 - Unknown fields are preserved when possible for forward compatibility.
 - Unknown `schema_version` values fail read-only with a clear upgrade message;
-  LoopDeck must never rewrite a newer schema.
+  Selasar must never rewrite a newer schema.
 - Duplicate IDs across `current`, `queue`, and successful `history` records are
   rejected, except for explicit retries with separate attempt numbers.
 - `revision` is checked before write to prevent stale UI actions from silently
@@ -273,7 +273,7 @@ Longer term, frontmatter should use:
 lifecycle: draft | active | cancelled
 ```
 
-LoopDeck derives `not_started`, `in_progress`, `implemented`, and `shipped`.
+Selasar derives `not_started`, `in_progress`, `implemented`, and `shipped`.
 This PRD may read legacy `status`, but migration must not silently rewrite spec
 frontmatter.
 
@@ -283,7 +283,7 @@ frontmatter.
 need to complete loops. The supported write paths are:
 
 1. Tauri commands invoked by the UI.
-2. A small LoopDeck-owned state command used by bundled hooks/skills.
+2. A small Selasar-owned state command used by bundled hooks/skills.
 
 Bundled skills must not perform free-form text edits against
 `execution.yaml`. The state command validates the schema, expected revision,
@@ -299,7 +299,7 @@ loopdeck-state complete <loop-id> [--commit <sha>]
 loopdeck-state abandon <loop-id> --reason <text>
 ```
 
-The implementation may expose this through the LoopDeck binary, a Tauri sidecar
+The implementation may expose this through the Selasar binary, a Tauri sidecar
 entry point, or another narrow local interface. It must not duplicate parsing
 and transition rules in shell scripts.
 
@@ -335,7 +335,7 @@ mode with no writes.
 
 ### Legacy `loops.md`
 
-LoopDeck supports legacy reads throughout 0.2.x. New structured-state projects
+Selasar supports legacy reads throughout 0.2.x. New structured-state projects
 do not continuously generate `loops.md`, because a generated mutable-looking
 file would recreate the duplicate-authority problem.
 
@@ -371,7 +371,7 @@ Use precise terms:
 - **In review**: optional remote PR is open.
 - **Shipped**: merge or release evidence exists.
 
-Do not label an epic "done" when LoopDeck can only prove implementation.
+Do not label an epic "done" when Selasar can only prove implementation.
 
 ## Phases
 
@@ -381,7 +381,7 @@ Do not label an epic "done" when LoopDeck can only prove implementation.
 - [x] `structured-state/validate-loop-ids` Detect duplicate and malformed IDs with file-and-line diagnostics
 - [x] `structured-state/author-loop-ids` Update `loopdeck-epic-author` to generate stable IDs
 - [x] `structured-state/render-legacy-items` Render legacy ID-less items but disable Promote with a remediation
-- [x] `structured-state/update-dogfood-prds` Add IDs to LoopDeck's existing active PRD checklist items
+- [x] `structured-state/update-dogfood-prds` Add IDs to Selasar's existing active PRD checklist items
 
 ### Phase 2 — Execution schema and persistence
 
@@ -396,7 +396,7 @@ Do not label an epic "done" when LoopDeck can only prove implementation.
 - [x] `structured-state/promote-by-id` Replace title-based promotion with a validated stable-ID transition
 - [x] `structured-state/complete-loop` Implement atomic current-to-history completion
 - [x] `structured-state/abandon-loop` Implement abandonment with a required reason
-- [x] `structured-state/state-command` Provide the narrow LoopDeck-owned state command for hooks and skills
+- [x] `structured-state/state-command` Provide the narrow Selasar-owned state command for hooks and skills
 - [x] `structured-state/update-memory-skill` Update `loopdeck-memory` and loop-running skills to use validated transitions
 - [x] `structured-state/remove-freeform-runtime-edits` Remove bundled instructions that directly edit runtime Markdown
 
@@ -440,10 +440,10 @@ Do not label an epic "done" when LoopDeck can only prove implementation.
 7. Cancelling migration produces no filesystem changes.
 8. Confirmed migration preserves the original file as
    `.loopdeck/loops.legacy.md`.
-9. A newer unsupported schema is never rewritten by an older LoopDeck.
+9. A newer unsupported schema is never rewritten by an older Selasar.
 10. Bundled skills and hooks do not directly rewrite execution state as
     unvalidated Markdown or YAML text.
-11. LoopDeck remains fully usable offline; remote shipping data is optional.
+11. Selasar remains fully usable offline; remote shipping data is optional.
 12. Epics, PRDs, and decisions remain readable and authorable as Markdown.
 
 ## Success Metrics
@@ -464,7 +464,7 @@ During dogfood across at least three repositories:
 
 | Risk | Mitigation |
 |---|---|
-| YAML becomes another hand-edited database | Route bundled automation through a validated LoopDeck-owned command; keep the file inspectable but app-managed |
+| YAML becomes another hand-edited database | Route bundled automation through a validated Selasar-owned command; keep the file inspectable but app-managed |
 | Stable IDs add authoring ceremony | Generate them in `loopdeck-epic-author`; suggest IDs for legacy items and require confirmation |
 | Migration loses prose or unusual checklist layouts | Preserve the original file, preview all mappings, and carry unmatched text into the report |
 | One YAML file grows with long history | Measure real history size; introduce a checkpointed archive only in a later schema version |

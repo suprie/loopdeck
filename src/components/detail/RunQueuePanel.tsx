@@ -504,7 +504,6 @@ export function RunQueuePanel({
         </div>
       )}
 
-      {/* Morning report — rendered when the run is finished and report data is loaded */}
       {report && report.plan.id === plan?.id && !runActive && (
         <MorningReport
           report={report}

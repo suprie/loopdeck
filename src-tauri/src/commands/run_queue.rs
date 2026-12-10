@@ -1,15 +1,17 @@
 use super::state::{fire_interrupt, resolve_root, AppState};
 use crate::error::AppError;
-use crate::run_executor::RunHandle;
+use crate::run_executor::budget::validate_budgets;
+use crate::run_executor::recovery::{lock_inactive_run, reconcile_inactive_execution};
+use crate::run_executor::{events, validate_output_topic, RunHandle};
 use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::non_code::{
     apply_phase_pipelines, phase_artifact_dir, validate_phase_pipelines,
 };
-use crate::runplan::{InterviewStatus, RunBudgets, RunPhase, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::runplan::{InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::transition::transition_phase;
 use crate::{epic, handoff, limits, operational_store, scheduler};
 use crate::{execution, run_executor, runplan};
 use chrono::Utc;
-use recovery::{lock_inactive_run, reconcile_inactive_execution};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -19,41 +21,17 @@ use tauri::{AppHandle, Manager, State};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-mod events;
-mod executor;
 pub(crate) mod interview;
 pub(crate) mod recovery;
-mod worktree;
 
-pub(crate) use recovery::requeue_terminal_phase;
+pub(crate) use crate::run_executor::recovery::requeue_terminal_phase;
 #[cfg(test)]
-pub(crate) use worktree::ensure_phase_worktree;
+pub(crate) use crate::run_executor::worktree::ensure_phase_worktree;
 
 #[derive(Serialize)]
 pub struct RunQueueStatus {
     plan: Option<RunPlan>,
     active: bool,
-}
-
-fn validate_budgets(budgets: &RunBudgets) -> Result<(), AppError> {
-    for (name, value) in [
-        ("per-phase token cap", budgets.per_phase_token_cap),
-        (
-            "per-phase wall-clock cap",
-            budgets.per_phase_wall_clock_secs,
-        ),
-        (
-            "total-run wall-clock cap",
-            budgets.total_run_wall_clock_secs,
-        ),
-    ] {
-        if value == Some(0) {
-            return Err(AppError::RunPlan(format!(
-                "{name} must be greater than zero"
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Apply queue-time handoff topics to a freshly built plan
@@ -96,20 +74,6 @@ fn apply_handoff_topics(
     Ok(())
 }
 
-fn validate_output_topic(
-    phase: &RunPhase,
-    output_type: handoff::OutputType,
-) -> Result<(), AppError> {
-    if !output_type.is_code_branch() && phase.handoff_topic.is_none() {
-        return Err(AppError::RunPlan(format!(
-            "phase \"{}\" requires a handoff topic for {} output",
-            phase.execution_id,
-            output_type.as_str()
-        )));
-    }
-    Ok(())
-}
-
 fn apply_output_types(
     plan: &mut RunPlan,
     output_types: HashMap<String, handoff::OutputType>,
@@ -130,10 +94,6 @@ fn apply_output_types(
     Ok(())
 }
 
-/// Build and persist a new `.loopdeck/run-plan.yaml` from a picker selection
-/// (Phase 5): the phases the user checked, in the order they were selected,
-/// under one queue-time `stall_policy` and draft-PR consent.
-///
 /// Every ID is validated against `docs/epics/` (`epic::find_loop_by_id`) so a
 /// stale or mistyped ID is rejected before it's written to disk, not
 /// discovered later at run time. Each phase's `assigned_agent` (when the
@@ -159,8 +119,6 @@ pub async fn create_run_plan(
     stall_policy: StallPolicy,
     draft_pr_authorized: bool,
     budgets: RunBudgets,
-    // Per-phase agent staffing (`prd-role-foundations` Phase 4). Optional
-    // and sparse — phases without an entry stay on the default agent.
     assignments: Option<Vec<runplan::PhaseAgentAssignment>>,
     handoff_topics: Option<Vec<runplan::PhaseHandoffTopic>>,
     phase_pipelines: Option<Vec<runplan::PhasePipeline>>,
@@ -286,8 +244,6 @@ pub async fn create_run_plan(
     apply_phase_pipelines(&mut plan, phase_pipelines.unwrap_or_default())?;
     plan.budgets = budgets;
     plan.max_concurrency = max_concurrency;
-    // Reject a cycle before it is persisted: a plan with one would hold every
-    // member Waiting forever when the run starts.
     scheduler::validate_dependency_graph(&plan.phases)?;
 
     runplan::save(&root, &plan)?;
@@ -315,7 +271,11 @@ pub async fn queue_run(
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let mut handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let mut handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(
             "a run is already in progress for this project".into(),
@@ -369,7 +329,7 @@ pub async fn queue_run(
     let run_root = root.clone();
     tokio::spawn(async move {
         let state = app_handle.state::<AppState>();
-        let outcome = executor::execute_run(&app_handle, &state, &run_root, &cancel).await;
+        let outcome = run_executor::execute_run(&app_handle, &state, &run_root, &cancel).await;
         let (terminal_message, is_error) = match outcome {
             Ok(()) => ("Run queue finished".into(), false),
             Err(error) => {
@@ -387,7 +347,7 @@ pub async fn queue_run(
             terminal_message,
             is_error,
         );
-        if let Ok(mut handles) = state.run_handles.lock() {
+        if let Ok(mut handles) = state.runs.run_handles.lock() {
             handles.remove(&key);
             drop(handles);
             run_status_events::notify(&key, ChangeKind::Activity);
@@ -403,7 +363,11 @@ pub async fn cancel_run(path: String, state: State<'_, AppState>) -> Result<(), 
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
     let root = {
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state
+            .runs
+            .run_handles
+            .lock()
+            .map_err(|_| AppError::LockError)?;
         let handle = handles
             .get(&key)
             .ok_or_else(|| AppError::RunPlan("no run is in progress for this project".into()))?;
@@ -453,7 +417,11 @@ pub async fn get_run_status(
 ) -> Result<RunQueueStatus, AppError> {
     let root = resolve_root(&state, &path)?;
     let key = operational_store::project_root(&root);
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let active = handles.contains_key(&key);
     if !active {
         run_executor::reconcile_running_phases(&root)?;
@@ -495,23 +463,34 @@ pub async fn answer_parked_question(
     state: State<'_, AppState>,
 ) -> Result<crate::runplan::RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
-    let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let _handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is available for this project".into()))?;
 
     let phase = plan
         .phases
         .iter_mut()
-        .find(|p| p.execution_id == execution_id && p.status == RunPhaseStatus::Parked)
-        .ok_or_else(|| {
-            AppError::RunPlan(format!(
-                "phase \"{execution_id}\" is not parked or does not exist"
-            ))
-        })?;
+        .find(|p| p.execution_id == execution_id)
+        .ok_or_else(|| AppError::RunPlan(format!("phase \"{execution_id}\" does not exist")))?;
+    if phase.status != RunPhaseStatus::Parked {
+        return Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{:?}", phase.status),
+            to: format!("{:?}", RunPhaseStatus::Queued),
+            reason: format!("phase \"{execution_id}\" is not parked on a question"),
+        });
+    }
+    let status = transition_phase(phase.status, RunPhaseStatus::Queued)?;
+    let interview_status = if phase.interview_status == InterviewStatus::Pending {
+        interview::resolve_interview(phase.interview_status, InterviewStatus::Answered)?
+    } else {
+        phase.interview_status
+    };
 
-    // Pin each answer as a PinnedAnswer. Labels are joined with ", "; free-text
-    // "Other" answers use the raw text. Matches the answer format the existing
-    // `agent_answer_question` uses for live turns.
     for (question, answer) in &answers {
         let text = if !answer.other_text.as_deref().unwrap_or("").trim().is_empty() {
             answer.other_text.clone().unwrap_or_default()
@@ -525,8 +504,8 @@ pub async fn answer_parked_question(
             });
         }
     }
-    phase.interview_status = InterviewStatus::Answered;
-    phase.status = RunPhaseStatus::Queued;
+    phase.interview_status = interview_status;
+    phase.status = status;
     phase.recovery_requested = phase.attempt > 0 || phase.worktree_path.is_some();
     phase.park_payload = None;
 

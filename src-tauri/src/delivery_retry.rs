@@ -2,6 +2,9 @@ use crate::delivery::{DeliveryLinks, RubricResult};
 use crate::error::AppError;
 use crate::run_status_events::{self, ChangeKind};
 use crate::runplan::RunPhaseStatus;
+use crate::transition::{
+    recover_verified_phase, retry_phase, transition_delivery, transition_phase, DeliveryStatus,
+};
 use crate::{execution, git, runplan};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -72,20 +75,16 @@ pub struct DeliveryRetryRecord {
     /// The loops whose delivery stopped (execution IDs, re-resolved fresh at
     /// retry time — never trust a stale PRD location).
     pub execution_ids: Vec<String>,
-    /// The run's branch (pushed or about to be).
     pub branch: String,
-    /// The retained managed worktree the delivery ran in.
     pub worktree: PathBuf,
     /// Stage detected when the failure was recorded; re-detected live on
     /// every retry.
     pub stage: DeliveryStage,
-    /// Why the delivery stopped, as reported to the user.
     pub reason: String,
     /// The rubric result the passing turn produced, retained so the retry's
     /// PR body carries the same evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rubric: Option<RubricResult>,
-    /// Human title for the PR (the delivered loop's title).
     pub pr_title: String,
     pub recorded_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +103,19 @@ pub struct DeliveryCheckpoint {
     pub base: String,
     pub commit: Option<String>,
     pub pr_url: Option<String>,
+}
+
+impl DeliveryCheckpoint {
+    fn record_verified_pr(&mut self, url: String) -> Result<(), AppError> {
+        let status = if self.pr_url.is_some() {
+            DeliveryStatus::Verified
+        } else {
+            DeliveryStatus::Pending
+        };
+        transition_delivery(status, DeliveryStatus::Verified)?;
+        self.pr_url = Some(url);
+        Ok(())
+    }
 }
 
 pub(crate) fn checkpoint(
@@ -210,23 +222,41 @@ fn deliver_checkpoint(
     root: &Path,
     record: &mut DeliveryRetryRecord,
     should_stop: impl Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let mut checkpoint = record
         .checkpoint
         .clone()
-        .ok_or("missing verification checkpoint")?;
-    if let Some(url) = checkpoint.pr_url {
+        .ok_or_else(|| AppError::RunPlan("missing verification checkpoint".into()))?;
+    if let Some(url) = &checkpoint.pr_url {
         let commit = checkpoint
             .commit
             .as_deref()
-            .ok_or("the verified delivery commit is missing")?;
+            .ok_or_else(|| AppError::RunPlan("the verified delivery commit is missing".into()))?;
         let current_url =
-            git::verified_pull_request(&record.worktree, &record.branch, commit, None)?;
-        if current_url != url {
-            return Err("the pull request URL changed since delivery was verified".into());
+            git::verified_pull_request(&record.worktree, &record.branch, commit, None)
+                .map_err(AppError::RunPlan)?;
+        if &current_url != url {
+            return Err(AppError::Conflict(
+                "the pull request URL changed since delivery was verified".into(),
+            ));
         }
-        return Ok(url);
+        return Ok(current_url);
     }
+    let url = publish_pending_delivery(root, record, &mut checkpoint, should_stop)
+        .map_err(AppError::RunPlan)?;
+    checkpoint.record_verified_pr(url.clone())?;
+    record.checkpoint = Some(checkpoint);
+    record.stage = DeliveryStage::Finalizing;
+    save(root, record)?;
+    Ok(url)
+}
+
+fn publish_pending_delivery(
+    root: &Path,
+    record: &mut DeliveryRetryRecord,
+    checkpoint: &mut DeliveryCheckpoint,
+    should_stop: impl Fn() -> bool,
+) -> Result<String, String> {
     for id in &record.execution_ids {
         delivery_location(root, record, id).map_err(|error| error.to_string())?;
         if crate::epic::loop_checked(root, id) == Some(true) {
@@ -252,7 +282,7 @@ fn deliver_checkpoint(
         .filter(|rubric| rubric.all_pass() && !rubric.criteria.is_empty())
         .ok_or("a full passing rubric is required before delivery")?;
     let worktree = &record.worktree;
-    let head = checked_tree(record, &checkpoint)?;
+    let head = checked_tree(record, checkpoint)?;
     let diff = git::checked(
         worktree,
         &[
@@ -292,11 +322,11 @@ fn deliver_checkpoint(
                     &summary,
                 ],
             )?;
-            checked_tree(record, &checkpoint)?
+            checked_tree(record, checkpoint)?
         } else {
             head
         };
-        if !commit_matches_checkpoint(record, &checkpoint, &commit)? {
+        if !commit_matches_checkpoint(record, checkpoint, &commit)? {
             return Err("the commit does not match the verified changes. Continue the phase to verify the current work.".into());
         }
         checkpoint.commit = Some(commit);
@@ -309,26 +339,21 @@ fn deliver_checkpoint(
         .as_deref()
         .ok_or("missing verified commit")?;
     let draft = git::find_delivery_draft(worktree, &record.branch, commit)?;
-    let url = if let Some(draft) = draft {
+    if let Some(draft) = draft {
         for id in &record.execution_ids {
             if crate::delivery::rubric_from_phase_draft(&draft.body, id, Utc::now()).is_none() {
                 return Err("the existing draft is missing the verified phase evidence".into());
             }
         }
-        draft.url
+        Ok(draft.url)
     } else {
         check_budget()?;
         git::push_verified_commit(worktree, &record.branch, commit)?;
         record.stage = DeliveryStage::Pushed;
         check_budget()?;
         let url = create_draft_pr(record)?;
-        git::verified_pull_request(worktree, &record.branch, commit, Some(&url))?
-    };
-    checkpoint.pr_url = Some(url.clone());
-    record.checkpoint = Some(checkpoint);
-    record.stage = DeliveryStage::Finalizing;
-    save(root, record).map_err(|error| error.to_string())?;
-    Ok(url)
+        git::verified_pull_request(worktree, &record.branch, commit, Some(&url))
+    }
 }
 
 pub fn retry_record_path(repo_path: &Path) -> PathBuf {
@@ -351,7 +376,7 @@ pub fn load_all(repo_path: &Path) -> Result<Vec<DeliveryRetryRecord>, AppError> 
     parse_records(contents.as_deref())
 }
 
-fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
+pub(crate) fn parse_records(contents: Option<&str>) -> Result<Vec<DeliveryRetryRecord>, AppError> {
     let Some(contents) = contents else {
         return Ok(Vec::new());
     };
@@ -394,7 +419,6 @@ fn update_records(
     Ok(())
 }
 
-/// What one retry invocation did — the UI's toast and the report's outcome.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum RetryOutcome {
@@ -495,14 +519,22 @@ pub(crate) fn publish(
     root: &Path,
     record: &mut DeliveryRetryRecord,
     should_stop: impl Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     match deliver_checkpoint(root, record, should_stop) {
         Ok(url) => Ok(url),
-        Err(reason) => {
-            record.reason.clone_from(&reason);
-            save(root, record)
-                .map_err(|error| format!("{reason}; could not save delivery progress: {error}"))?;
-            Err(reason)
+        Err(error @ AppError::InvalidTransition { .. }) => Err(error),
+        Err(error) => {
+            record.reason = match &error {
+                AppError::RunPlan(reason) => reason.clone(),
+                _ => error.to_string(),
+            };
+            save(root, record).map_err(|error| {
+                AppError::RunPlan(format!(
+                    "{}; could not save delivery progress: {error}",
+                    record.reason
+                ))
+            })?;
+            Err(error)
         }
     }
 }
@@ -523,10 +555,14 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
         let resumed_from = record.stage;
         let url = match publish(root, &mut record, || false) {
             Ok(url) => url,
-            Err(reason) => {
+            Err(error @ AppError::InvalidTransition { .. }) => return Err(error),
+            Err(error) => {
                 return Ok(RetryOutcome::StillBlocked {
                     stage: record.stage,
-                    reason,
+                    reason: match error {
+                        AppError::RunPlan(reason) => reason,
+                        _ => error.to_string(),
+                    },
                 })
             }
         };
@@ -546,22 +582,27 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
     let live_stage = detect_stage(&record.worktree);
     record.stage = live_stage;
 
-    // Stage `nothing_mutated`: nothing in Git to deliver. The safe resume is
-    // a fresh agent turn — requeue the recorded phases, same as the morning
-    // report's phase retry.
     if live_stage == DeliveryStage::NothingMutated {
         let mut requeued = Vec::new();
+        let mut invalid_transition = None;
         if let Some(mut plan) = runplan::load(root)? {
             for execution_id in &record.execution_ids {
-                if crate::commands::run_queue::requeue_terminal_phase(&mut plan, execution_id)
-                    .is_ok()
-                {
-                    requeued.push(execution_id.clone());
+                match crate::commands::run_queue::requeue_terminal_phase(&mut plan, execution_id) {
+                    Ok(()) => requeued.push(execution_id.clone()),
+                    Err(error @ AppError::InvalidTransition { .. }) => {
+                        invalid_transition.get_or_insert(error);
+                    }
+                    Err(_) => {}
                 }
             }
-            runplan::save(root, &plan)?;
+            if !requeued.is_empty() {
+                runplan::save(root, &plan)?;
+            }
         }
         if requeued.is_empty() {
+            if let Some(error) = invalid_transition {
+                return Err(error);
+            }
             return Ok(RetryOutcome::StillBlocked {
                 stage: live_stage,
                 reason:
@@ -750,6 +791,17 @@ fn apply_completion(
     url: &str,
     plan: Option<&mut runplan::RunPlan>,
 ) -> Result<(), AppError> {
+    let updated_plan = plan
+        .as_deref()
+        .filter(|plan| {
+            record
+                .checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| plan.id == checkpoint.run_id)
+        })
+        .map(|plan| completed_run_plan(plan, record, url))
+        .transpose()?
+        .flatten();
     let links = DeliveryLinks {
         branch: Some(record.branch.clone()),
         commit: record
@@ -770,49 +822,53 @@ fn apply_completion(
         execution::save(root, &next, loaded.state.revision)?;
         run_status_events::notify(root, ChangeKind::Delivery);
     }
-    if let Some(plan) = plan.filter(|plan| {
-        record
-            .checkpoint
-            .as_ref()
-            .is_none_or(|checkpoint| plan.id == checkpoint.run_id)
-    }) {
-        for id in &record.execution_ids {
-            if plan.phases.iter().any(|phase| {
-                &phase.execution_id == id
-                    && phase
-                        .worktree_branch
-                        .as_ref()
-                        .is_none_or(|branch| branch == &record.branch)
-            }) {
-                let _ = crate::commands::run_queue::requeue_terminal_phase(plan, id);
-            }
-        }
-        let mut changed = false;
-        let payload = format!("draft PR: {url}");
-        for phase in &mut plan.phases {
-            if record.execution_ids.contains(&phase.execution_id)
-                && phase
-                    .worktree_branch
-                    .as_ref()
-                    .is_none_or(|branch| branch == &record.branch)
-                && (phase.status != RunPhaseStatus::Completed
-                    || phase.resume_session_id.is_some()
-                    || phase.recovery_requested
-                    || phase.park_payload.as_ref() != Some(&payload))
-            {
-                phase.status = RunPhaseStatus::Completed;
-                phase.resume_session_id = None;
-                phase.recovery_requested = false;
-                phase.park_payload = Some(payload.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            runplan::save(root, plan)?;
-        }
+    if let (Some(plan), Some(updated)) = (plan, updated_plan) {
+        runplan::save(root, &updated)?;
+        *plan = updated;
     }
     crate::handoff::record_delivery(root, &record.branch, &record.worktree, url)?;
     Ok(())
+}
+
+fn completed_run_plan(
+    plan: &runplan::RunPlan,
+    record: &DeliveryRetryRecord,
+    url: &str,
+) -> Result<Option<runplan::RunPlan>, AppError> {
+    let mut next = plan.clone();
+    let payload = format!("draft PR: {url}");
+    let mut unblocked_by_delivery = Vec::new();
+    for phase in &mut next.phases {
+        if !record.execution_ids.contains(&phase.execution_id)
+            || phase
+                .worktree_branch
+                .as_ref()
+                .is_some_and(|branch| branch != &record.branch)
+        {
+            continue;
+        }
+        if retry_phase(phase.status).is_ok() {
+            unblocked_by_delivery.push(phase.execution_id.clone());
+            phase.allow_fresh_recovery = false;
+        }
+        phase.status = match phase.status {
+            RunPhaseStatus::Completed => RunPhaseStatus::Completed,
+            RunPhaseStatus::Running | RunPhaseStatus::Delivered => {
+                transition_phase(phase.status, RunPhaseStatus::Completed)?
+            }
+            status => {
+                let delivered = recover_verified_phase(status)?;
+                transition_phase(delivered, RunPhaseStatus::Completed)?
+            }
+        };
+        phase.resume_session_id = None;
+        phase.recovery_requested = false;
+        phase.park_payload = Some(payload.clone());
+    }
+    for id in unblocked_by_delivery {
+        crate::run_executor::recovery::requeue_blocked_dependents(&mut next, &id)?;
+    }
+    Ok((next != *plan).then_some(next))
 }
 
 fn delivery_location(

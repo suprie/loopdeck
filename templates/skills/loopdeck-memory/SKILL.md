@@ -1,13 +1,13 @@
 ---
 name: loopdeck:memory
-description: The .loopdeck/ project-memory write conventions. Use when you (or the user) need to record an architectural decision, update the current loop, move a loop to history, or write any project memory — so decisions.md / loops.md / current-loop.md stay consistently formatted and LoopDeck's UI can parse them. Mechanics only — formats and rules, never planning.
+description: The .loopdeck/ project-memory write conventions. Use when you (or the user) need to record an architectural decision, update the current loop, move a loop to history, or write any project memory — so decisions.md / loops.md / current-loop.md stay consistently formatted and Selasar's UI can parse them. Mechanics only — formats and rules, never planning.
 allowed-tools: [Read, Edit, Write, Glob, Grep]
 ---
 
-# LoopDeck Memory — `.loopdeck/` Write Conventions
+# Selasar Memory — `.loopdeck/` Write Conventions
 
 This project uses `.loopdeck/` for persistent project memory. These are the
-formats and rules for writing to those files so LoopDeck's UI displays them
+formats and rules for writing to those files so Selasar's UI displays them
 correctly and future sessions can read them. **Mechanics only** — how to
 format and place memory; this skill never decides *what* to build. Both the
 orchestrator (`loopdeck:orchestrator`) and the single-loop runner
@@ -99,7 +99,7 @@ before you write it into `decisions.md`.** Instead:
 ## current-loop.md Format
 
 A single line of plain text — the high-level summary of the active loop.
-Displayed on the LoopDeck dashboard project card.
+Displayed on the Selasar dashboard project card.
 
 ```markdown
 UI restyling — Tailwind CSS v4, OKLCH dark palette, sidebar layout
@@ -173,7 +173,7 @@ entries for historical loops:
 
 ### Epic / PRD back-references (when a loop was promoted from the spec layer)
 
-When a loop was promoted from an epic/PRD (via the LoopDeck UI), the `## Current`
+When a loop was promoted from an epic/PRD (via the Selasar UI), the `## Current`
 block carries back-reference bullets that trace it back to the spec layer:
 
 ```markdown
@@ -232,7 +232,7 @@ removed), skip silently — the human can check it manually in the UI.
   2,400-token trigger (or the ~15/~5 count windows)** → archive the overflow
   in the same write
 
-These files are read by humans, AI agents, and LoopDeck's parser on every
+These files are read by humans, AI agents, and Selasar's parser on every
 session start — every line is a token cost paid repeatedly, not once. Treat
 them as an index you'd want to skim in ten seconds, not a log of everything
 that happened. If you find yourself writing more than 3-4 lines for one

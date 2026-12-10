@@ -182,7 +182,11 @@ pub async fn retry_delivery(
     let root = resolve_root(&state, &path)?;
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state
+            .runs
+            .run_handles
+            .lock()
+            .map_err(|_| AppError::LockError)?;
         if handles.contains_key(&root) {
             return Err(AppError::Conflict(
                 "wait for the run to finish before retrying delivery".into(),
@@ -424,8 +428,13 @@ pub fn relocate_legacy_run_worktree(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    let handles = state
+        .runs
+        .run_handles
+        .lock()
+        .map_err(|_| AppError::LockError)?;
     let sessions = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?;
