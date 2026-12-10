@@ -3,7 +3,7 @@ prd: prd-trust-boundary-hardening
 status: proposed
 priority: P0
 description: >
-  Harden LoopDeck's agent execution, persistence, project filesystem boundary,
+  Harden Selasar's agent execution, persistence, project filesystem boundary,
   and session recovery without introducing a database, container runtime, or
   generalized workflow engine.
 ---
@@ -12,7 +12,7 @@ description: >
 
 ## Overview
 
-LoopDeck has grown from a local project registry into an agent execution
+Selasar has grown from a local project registry into an agent execution
 environment. It now launches a persistent Claude process, grants tools access
 to user-selected repositories, writes project and global state, streams agent
 events, and parks running turns for questions or permissions.
@@ -28,7 +28,7 @@ core contract:
 4. Interrupted agent sessions must recover into a clear, truthful state.
 
 This PRD addresses those concerns with small, centralized mechanisms. It does
-not attempt to make LoopDeck a sandbox, distributed system, or workflow engine.
+not attempt to make Selasar a sandbox, distributed system, or workflow engine.
 
 ## Problem Statement
 
@@ -39,10 +39,10 @@ The current runtime combines:
 - Claude Code's `--permission-mode acceptEdits`;
 - generated `.claude/settings.json` allow rules, including `Edit(*)`,
   `Write(*)`, and broad build-runner patterns;
-- LoopDeck's manual-approval tool list; and
+- Selasar's manual-approval tool list; and
 - an allow-by-default fallback with a destructive-command floor.
 
-Calls approved by Claude Code settings never reach LoopDeck's permission
+Calls approved by Claude Code settings never reach Selasar's permission
 handler. This means the UI can imply that a mutation requires approval while an
 allow rule or `acceptEdits` permits it without presenting an approval card.
 Broad `npm`, `cargo`, and similar rules are also not inherently safe because a
@@ -76,7 +76,7 @@ happened. Parked turns can also hold a project lock indefinitely.
 | Priority | Goal |
 |---|---|
 | P0 | Make the effective agent permission policy explicit, testable, and consistent with the UI |
-| P0 | Ensure mutating or executing capabilities cannot bypass LoopDeck approval through generated broad allow rules |
+| P0 | Ensure mutating or executing capabilities cannot bypass Selasar approval through generated broad allow rules |
 | P0 | Make critical YAML, Markdown, JSON, and transcript state crash-safe and recoverable |
 | P1 | Centralize registered-project path validation and containment checks |
 | P1 | Bound recursive scans, event accumulation, transcript lines, and parked turns |
@@ -99,7 +99,7 @@ happened. Parked turns can also hold a project lock indefinitely.
 
 ### Trust boundaries
 
-- The LoopDeck application and its bundled code are trusted.
+- The Selasar application and its bundled code are trusted.
 - Imported repositories and everything inside them are untrusted input.
 - Agent/model output is untrusted input.
 - User-selected project roots are authorized for project-scoped work; paths
@@ -109,7 +109,7 @@ happened. Parked turns can also hold a project lock indefinitely.
 
 ### Permission modes
 
-LoopDeck exposes two understandable modes:
+Selasar exposes two understandable modes:
 
 1. **Confirm changes** — default. Read-only local inspection is automatic.
    File mutation, command execution, network fetches, and MCP tools require an
@@ -128,8 +128,8 @@ action, not an import side effect.
 - A remembered rule is narrow: tool plus a stable command/capability pattern.
 - Destructive-floor denials are enforced before manual or remembered approval.
 - A tool call must have one auditable decision path. The Claude Code mode,
-  settings sources, LoopDeck policy, and UI must not contradict each other.
-- LoopDeck does not claim that an allow/deny list is an OS sandbox.
+  settings sources, Selasar policy, and UI must not contradict each other.
+- Selasar does not claim that an allow/deny list is an OS sandbox.
 
 ## Functional Requirements
 
@@ -137,7 +137,7 @@ action, not an import side effect.
 
 - Define one backend representation of the effective permission mode.
 - Spawn Claude Code using a mode that routes policy-relevant requests through
-  LoopDeck rather than silently approving mutations.
+  Selasar rather than silently approving mutations.
 - Remove unsafe generated defaults while preserving user-authored settings.
 - Show tool name, relevant target/command, scope, and decision on approval
   cards and in the transcript.
@@ -157,7 +157,7 @@ action, not an import side effect.
 - On malformed registry data, do not overwrite the malformed file. Load the
   backup when valid or return a recoverable startup error with the affected
   paths.
-- Append-only transcript writes must be line-atomic from LoopDeck's point of
+- Append-only transcript writes must be line-atomic from Selasar's point of
   view and tolerate a partial final line during recovery.
 
 ### FR3 — Registered project boundary
@@ -168,7 +168,7 @@ action, not an import side effect.
   rejects traversal and symlink escape.
 - Route all project-scoped IPC commands through these helpers.
 - Do not follow symlinked directories during recursive scanning/search.
-- Import must disclose files/settings LoopDeck will create or change; it must
+- Import must disclose files/settings Selasar will create or change; it must
   not execute repository-provided hooks merely because the project was
   imported.
 
@@ -206,7 +206,7 @@ action, not an import side effect.
 
 ### Phase 1 — Permission contract (P0)
 
-- [ ] Document the effective tool-decision flow from Claude settings to LoopDeck response
+- [ ] Document the effective tool-decision flow from Claude settings to Selasar response
 - [ ] Add backend `ConfirmChanges` and `AutonomousProject` permission modes with `ConfirmChanges` as default
 - [ ] Remove generated `Edit(*)`, `Write(*)`, and broad build-runner allow rules
 - [ ] Reconcile Claude's `--permission-mode` and settings sources with the backend policy
@@ -248,9 +248,9 @@ action, not an import side effect.
 
 - A fresh import cannot silently install broad edit/write/runner permissions.
 - In `ConfirmChanges`, representative mutating and executing tools always
-  produce a LoopDeck decision or match a user-created narrow rule.
+  produce a Selasar decision or match a user-created narrow rule.
 - The UI accurately displays the effective policy for the current project.
-- Killing LoopDeck during replacement of any critical file leaves either the
+- Killing Selasar during replacement of any critical file leaves either the
   old complete version or the new complete version, never a truncated primary.
 - A malformed primary registry is preserved and a valid backup is recoverable.
 - Project-relative path and symlink escape tests fail closed across all

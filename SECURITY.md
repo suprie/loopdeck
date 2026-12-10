@@ -1,10 +1,10 @@
 # Security Policy
 
-LoopDeck is a local-first desktop application that **spawns and supervises an AI
+Selasar is a local-first desktop application that **spawns and supervises an AI
 coding agent** (the `claude` CLI) with the ability to read, write, and run
 commands on your machine. That makes the agent/subprocess boundary the central
 security concern of the product. This document describes the threat model, what
-LoopDeck does and does *not* protect against today, and how to report a
+Selasar does and does *not* protect against today, and how to report a
 vulnerability.
 
 > **This is a 0.1.0 private alpha.** It is unsigned / un-notarized and intended
@@ -33,7 +33,7 @@ and is eligible for a CVE.
   a specific IPC command, secret handling).
 - Logs are optional and helpful — they live at
   `~/Library/Logs/LoopDeck/loopdeck.log.YYYY-MM-DD` on macOS. **Redact your
-  auth token** before sharing; it is never written to the logs by LoopDeck, but
+  auth token** before sharing; it is never written to the logs by Selasar, but
   please confirm.
 
 **Response expectations.** This is a solo, alpha-stage project. We aim to
@@ -41,7 +41,7 @@ acknowledge reports within **5 business days** and to coordinate a fix and
 disclosure timeline with you. We will not take legal action against good-faith
 reporters.
 
-**In scope.** Vulnerabilities in LoopDeck itself — the Rust backend
+**In scope.** Vulnerabilities in Selasar itself — the Rust backend
 (`src-tauri/src/`), the Tauri/React frontend, the IPC boundary, the subprocess
 and permission model, or secret/state handling.
 
@@ -50,7 +50,7 @@ and permission model, or secret/state handling.
 - The `claude` CLI itself or the Anthropic API — report to Anthropic.
 - Behavior that is the *inherent nature* of running an autonomous agent with
   your OS privileges (e.g. "an agent deleted a file after I approved the
-  command"). LoopDeck mitigates *actions* via confirmation; it cannot sandbox
+  command"). Selasar mitigates *actions* via confirmation; it cannot sandbox
   the model's reasoning. See *Prompt injection* below.
 - Vulnerabilities in dependencies — report upstream, then let us know so we can
   bump.
@@ -79,12 +79,12 @@ on for rollback. See [`docs/alpha-distribution.md`](docs/alpha-distribution.md).
 |--------|-------------|-------|
 | **The operator (you)** | Fully trusted | Owns the machine; approves agent actions. |
 | **Imported projects** | **Untrusted** | A project directory may contain hostile code, scripts, symlinks, or instructions for the agent. Treat it like untrusted code. |
-| **The `claude` CLI** | Trusted dependency, privileged | Spawns with your OS privileges. LoopDeck constrains its *tool use*, not its reasoning. |
-| **The model provider / gateway** | Semi-trusted | Reached only through the CLI using a key you provide. LoopDeck never calls the gateway directly. |
+| **The `claude` CLI** | Trusted dependency, privileged | Spawns with your OS privileges. Selasar constrains its *tool use*, not its reasoning. |
+| **The model provider / gateway** | Semi-trusted | Reached only through the CLI using a key you provide. Selasar never calls the gateway directly. |
 | **Other local processes** | Untrusted | Mitigations assume another same-user process may read your files. |
 
 The single most important boundary: **the agent runs with the operator's full OS
-privileges.** LoopDeck is a *confirm-first* supervisor, not a sandbox. Every
+privileges.** Selasar is a *confirm-first* supervisor, not a sandbox. Every
 mitigation below reduces the chance of an undesired action; none of them make it
 impossible for an agent you have empowered to damage your machine.
 
@@ -94,7 +94,7 @@ impossible for an agent you have empowered to damage your machine.
 
 ### T1 — Subprocess / PATH hijack from an imported project
 A malicious project could ship a `claude` or `git` executable/script and rely on
-`$PATH` resolution (including a `.` or empty entry) to make LoopDeck execute it
+`$PATH` resolution (including a `.` or empty entry) to make Selasar execute it
 under its own privileges.
 
 - **Mitigation.** The `binary` module (`src-tauri/src/binary.rs`) resolves
@@ -105,7 +105,7 @@ under its own privileges.
   redirect a subsequent spawn. `git` is invoked with `git -C <repo>` (an absolute,
   resolved binary) rather than `Command::new("git").current_dir(repo)`.
 - **Residual.** (a) A `$PATH` whose earlier, legitimate entry is itself hostile —
-  LoopDeck trusts the *first* vetted absolute match by design. (b) The
+  Selasar trusts the *first* vetted absolute match by design. (b) The
   **GUI-launch minimal-`PATH` blind spot**: when launched from Finder/Spotlight,
   Homebrew (`/opt/homebrew/bin`) and npm-global dirs are absent from `$PATH`, so
   `claude` may not be found at all. Launch from a terminal as a workaround. See
@@ -116,10 +116,10 @@ An agent that is buggy, or that has been **prompt-injected** via untrusted
 content (project files, fetched web pages, issue text), may attempt destructive
 commands (`rm -rf`, force-push, overwriting config) or unwanted file edits.
 
-- **Mitigation.** LoopDeck spawns the agent with
+- **Mitigation.** Selasar spawns the agent with
   `--permission-mode default` (`src-tauri/src/claude_session.rs`) so that *every*
   tool call not matched by an explicit allow rule emits a `control_request` that
-  LoopDeck decides. The decision flow is the four-arm `answer_control_request`:
+  Selasar decides. The decision flow is the four-arm `answer_control_request`:
   1. `AskUserQuestion` prompts are surfaced for the human;
   2. a **destructive floor** (`check_destructive_floor`) denies a curated list of
      destructive command prefixes without further prompt;
@@ -217,10 +217,10 @@ download is indistinguishable from a genuine one.
 
 ## Prompt injection is inherent
 
-LoopDeck reads untrusted content *through* the agent — project files, pages the
+Selasar reads untrusted content *through* the agent — project files, pages the
 agent fetches, issue-tracker text, build output. A capable model can be
 instructed by that content to take actions against the operator's interest.
-LoopDeck **cannot sandbox the model's reasoning**; it mitigates the model's
+Selasar **cannot sandbox the model's reasoning**; it mitigates the model's
 *actions* (confirm-first permission model + destructive floor). Operators must:
 
 - **Treat imported projects like running code.**

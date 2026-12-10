@@ -2,5 +2,6 @@
 
 [SQLite pool and reactive persistence PRD](prd-sqlite-pool-and-persistence.md)
 
-Initialize the schema and check its version when opening the shared pool. Apply connection settings to each physical connection.
-Keep the runtime alive between synchronous calls so SQLx can finish background tasks that return connections to the pool.
+Run the versioned migrations when opening the shared document pool. Apply SQLite connection settings to each physical connection.
+
+Synchronous persistence callers serialize database work on worker threads. Provider execution runs outside that lock. Keep the runtime alive between calls so SQLx can finish the background tasks that return connections to the pool.

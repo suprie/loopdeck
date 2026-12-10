@@ -13,7 +13,7 @@ order: 10
 
 ## Overview
 
-Break up LoopDeck's oversized backend and frontend modules without changing
+Break up Selasar's oversized backend and frontend modules without changing
 runtime behavior, while fixing the duplicate `get_phase_recovery` IPC handler
 and aligning `AGENTS.md` and brand copy with the current codebase.
 
@@ -68,7 +68,6 @@ lock-ordering rules to be filled in before Phase 2 execution._
 - [ ] `modularize/split-ipc-and-types` Split `src/lib/tauri.ts` and `src/types/index.ts` into domain modules (`projects`, `agents`, `runQueue`, `epics`, `delivery`) with barrel re-exports.
 - [ ] `modularize/verify-build-and-tests` Verify `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `tsc`, and `vite build` pass with zero regressions.
 
-## Open Questions
+## Branding Decision
 
-- Should the unified product name in UI copy and window titles standardize on
-  `LoopDeck` or `Selasar`? Resolve before `modularize/align-docs-and-brand`.
+Use Selasar in documentation, UI copy, and window titles.

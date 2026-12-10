@@ -177,7 +177,7 @@ the origin PRD as context.
 - [x] `spec-layer/bootstrap-path` Add `docs/epics/` to the bootstrap path in `project.rs` (create-on-absent, idempotent) — `project.rs::create_files_and_directories`
 - [x] `spec-layer/register-commands` Register `get_epics(project_path)` + `get_epics_by_milestone(project_path)` Tauri commands in `commands.rs` + `lib.rs` — `commands/epics.rs`, registered in `lib.rs`
 - [x] `spec-layer/typed-wrappers` Typed `getEpics` / `getEpicsByMilestone` wrappers in `src/lib/tauri.ts` + `Epic`/`Prd`/`PrdPhase`/`PrdLoop` types in `src/types/index.ts`
-- [x] `spec-layer/dogfood-parse` Verify LoopDeck's own `docs/epics/support-project-management/` parses cleanly (dogfood) — `epic.rs::test_dogfood_parses_this_repos_epic`
+- [x] `spec-layer/dogfood-parse` Verify Selasar's own `docs/epics/support-project-management/` parses cleanly (dogfood) — `epic.rs::test_dogfood_parses_this_repos_epic`
 
 ## Open Questions
 
