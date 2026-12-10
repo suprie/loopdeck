@@ -193,8 +193,8 @@ async fn role_demo_two_phase_plan_dev_builds_qa_verifies() {
 
     let mut executed = 0usize;
     loop {
-        crate::scheduler::mark_waiting(&mut plan);
-        crate::scheduler::reconcile_gates(&mut plan);
+        crate::scheduler::mark_waiting(&mut plan).unwrap();
+        crate::scheduler::reconcile_gates(&mut plan).unwrap();
         let in_flight = HashSet::new();
         let Some(&index) = crate::scheduler::select_ready(&plan, &in_flight, 1).first() else {
             break;

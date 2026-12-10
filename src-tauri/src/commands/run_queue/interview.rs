@@ -9,11 +9,39 @@ use crate::run_executor::{
     build_batch_interview_prompt, build_codex_batch_interview_prompt, build_codex_interview_prompt,
     build_interview_prompt, extract_batch_interview_answers, extract_interview_answers,
 };
-use crate::runplan::{InterviewStatus, RunPhaseStatus, RunPlan};
+use crate::runplan::{InterviewStatus, RunPhase, RunPhaseStatus, RunPlan};
+use crate::transition::{transition_decision, transition_phase, DecisionStatus};
 use crate::{epic, runplan};
 use tauri::ipc::Channel;
 use tauri::State;
 use tracing::info;
+
+pub(super) fn resolve_interview(
+    from: InterviewStatus,
+    to: InterviewStatus,
+) -> Result<InterviewStatus, AppError> {
+    let decision_status = |status| match status {
+        InterviewStatus::Pending => DecisionStatus::Pending,
+        InterviewStatus::Answered => DecisionStatus::Answered,
+        InterviewStatus::Skipped => DecisionStatus::Cancelled,
+    };
+    transition_decision(decision_status(from), decision_status(to))?;
+    Ok(to)
+}
+
+fn resolve_queued_interview(
+    phase: &RunPhase,
+    to: InterviewStatus,
+) -> Result<InterviewStatus, AppError> {
+    let interview_status = resolve_interview(phase.interview_status, to)?;
+    if phase.status != RunPhaseStatus::Queued {
+        return Err(AppError::RunPlan(format!(
+            "phase \"{}\" no longer needs a pre-flight interview",
+            phase.execution_id
+        )));
+    }
+    Ok(interview_status)
+}
 
 #[tauri::command]
 pub async fn run_phase_interview(
@@ -25,15 +53,16 @@ pub async fn run_phase_interview(
 
     let plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
-    let assigned_agent_id = plan
+    let phase = plan
         .phases
         .iter()
         .find(|p| p.execution_id == execution_id)
         .ok_or_else(|| {
             AppError::RunPlan(format!("phase \"{execution_id}\" is not in the run plan"))
-        })?
-        .assigned_agent_id
-        .clone();
+        })?;
+    resolve_queued_interview(phase, InterviewStatus::Answered)?;
+    let assigned_agent_id = phase.assigned_agent_id.as_deref();
+    let plan_id = plan.id.clone();
 
     let loc = epic::find_loop_by_id(&root, &execution_id).ok_or_else(|| {
         AppError::RunPlan(format!(
@@ -46,7 +75,7 @@ pub async fn run_phase_interview(
         AgentHarness::Codex => build_codex_interview_prompt(&execution_id, &loc),
     };
     let channel: Channel<ClaudeEvent> = Channel::new(|_| Ok(()));
-    let agent_config = match assigned_agent_id.as_deref() {
+    let agent_config = match assigned_agent_id {
         Some(agent_id) => resolve_agent_config_by_id(&state, agent_id)?,
         None => resolve_agent_config(&state)?,
     };
@@ -69,27 +98,28 @@ pub async fn run_phase_interview(
 
     let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
-        .ok_or_else(|| AppError::RunPlan("run plan disappeared during interview".into()))?;
-    let idx = plan
+        .filter(|plan| plan.id == plan_id)
+        .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
+    let phase = plan
         .phases
-        .iter()
-        .position(|p| p.execution_id == execution_id)
+        .iter_mut()
+        .find(|phase| phase.execution_id == execution_id)
         .ok_or_else(|| {
             AppError::RunPlan(format!(
                 "phase \"{execution_id}\" was removed from the run plan during its interview"
             ))
         })?;
+    let interview_status = resolve_queued_interview(phase, InterviewStatus::Answered)?;
     let unavailable_questions = unavailable_codex_questions(&answers);
     if !unavailable_questions.is_empty() {
         let payload = preflight_question_payload(&unavailable_questions)?;
-        let phase = &mut plan.phases[idx];
-        phase.status = RunPhaseStatus::Parked;
+        phase.status = transition_phase(phase.status, RunPhaseStatus::Parked)?;
         phase.park_payload = Some(payload);
         runplan::save(&root, &plan)?;
         return Ok(plan);
     }
-    plan.phases[idx].interview = answers;
-    plan.phases[idx].interview_status = InterviewStatus::Answered;
+    phase.interview = answers;
+    phase.interview_status = interview_status;
     runplan::save(&root, &plan)?;
 
     info!(
@@ -114,6 +144,7 @@ pub async fn run_batch_phase_interviews(
     let root = resolve_root(&state, &path)?;
     let plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
+    let plan_id = plan.id.clone();
     let mut ids = Vec::with_capacity(execution_ids.len());
     for execution_id in execution_ids {
         if !ids.contains(&execution_id) {
@@ -129,13 +160,7 @@ pub async fn run_batch_phase_interviews(
             .ok_or_else(|| {
                 AppError::RunPlan(format!("phase \"{execution_id}\" is not in the run plan"))
             })?;
-        if phase.status != RunPhaseStatus::Queued
-            || phase.interview_status != InterviewStatus::Pending
-        {
-            return Err(AppError::RunPlan(format!(
-                "phase \"{execution_id}\" no longer needs a pre-flight interview"
-            )));
-        }
+        resolve_queued_interview(phase, InterviewStatus::Answered)?;
         let loc = epic::find_loop_by_id(&root, execution_id).ok_or_else(|| {
             AppError::RunPlan(format!(
                 "queued phase \"{execution_id}\" no longer exists in docs/epics/"
@@ -177,7 +202,8 @@ pub async fn run_batch_phase_interviews(
 
     let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
-        .ok_or_else(|| AppError::RunPlan("run plan disappeared during interview".into()))?;
+        .filter(|plan| plan.id == plan_id)
+        .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
     for execution_id in ids {
         let phase = plan
             .phases
@@ -188,6 +214,7 @@ pub async fn run_batch_phase_interviews(
                     "phase \"{execution_id}\" was removed from the run plan during its interview"
                 ))
             })?;
+        let interview_status = resolve_queued_interview(phase, InterviewStatus::Answered)?;
         let answers = answers_by_phase
             .get(&execution_id)
             .cloned()
@@ -195,9 +222,9 @@ pub async fn run_batch_phase_interviews(
         let unavailable_questions = unavailable_codex_questions(&answers);
         if unavailable_questions.is_empty() {
             phase.interview = answers;
-            phase.interview_status = InterviewStatus::Answered;
+            phase.interview_status = interview_status;
         } else {
-            phase.status = RunPhaseStatus::Parked;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Parked)?;
             phase.park_payload = Some(preflight_question_payload(&unavailable_questions)?);
         }
     }
@@ -246,15 +273,15 @@ pub async fn skip_phase_interview(
     let _handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
     let mut plan = runplan::load(&root)?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
-    let idx = plan
+    let phase = plan
         .phases
-        .iter()
-        .position(|p| p.execution_id == execution_id)
+        .iter_mut()
+        .find(|phase| phase.execution_id == execution_id)
         .ok_or_else(|| {
             AppError::RunPlan(format!("phase \"{execution_id}\" is not in the run plan"))
         })?;
 
-    plan.phases[idx].interview_status = InterviewStatus::Skipped;
+    phase.interview_status = resolve_queued_interview(phase, InterviewStatus::Skipped)?;
     runplan::save(&root, &plan)?;
 
     info!(
@@ -262,4 +289,23 @@ pub async fn skip_phase_interview(
         root.display()
     );
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_second_resolution_of_preflight_interview() {
+        for resolution in [InterviewStatus::Answered, InterviewStatus::Skipped] {
+            let resolved = resolve_interview(InterviewStatus::Pending, resolution).unwrap();
+            assert_eq!(resolved, resolution);
+            for second in [InterviewStatus::Answered, InterviewStatus::Skipped] {
+                assert!(matches!(
+                    resolve_interview(resolved, second),
+                    Err(AppError::InvalidTransition { entity, .. }) if entity == "decision"
+                ));
+            }
+        }
+    }
 }

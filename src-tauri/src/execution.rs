@@ -16,6 +16,7 @@ use crate::error::AppError;
 use crate::limits;
 #[cfg(test)]
 use crate::persist;
+use crate::transition::{transition_run, RunStatus};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -56,6 +57,15 @@ pub struct GitEvidence {
 pub enum Outcome {
     Completed,
     Abandoned,
+}
+
+impl Outcome {
+    fn run_status(self) -> RunStatus {
+        match self {
+            Self::Completed => RunStatus::Completed,
+            Self::Abandoned => RunStatus::Cancelled,
+        }
+    }
 }
 
 /// The loop currently in progress (`current:`). Membership here *is* the
@@ -295,6 +305,7 @@ impl ExecutionState {
         let active = self.current.as_ref().ok_or_else(|| {
             AppError::Conflict("cannot complete a loop: no loop is in progress".into())
         })?;
+        self.validate_completion(active, Outcome::Completed)?;
         let record = HistoryLoop {
             id: active.id.clone(),
             title: active.title.clone(),
@@ -315,7 +326,7 @@ impl ExecutionState {
         next.history.push(record);
         next.current = None;
         if promote_first_queued {
-            promote_first(&mut next, now);
+            next.promote_first(now)?;
         }
         bump_revision(&mut next)?;
         next.validate()?;
@@ -340,6 +351,7 @@ impl ExecutionState {
         let active = self.current.as_ref().ok_or_else(|| {
             AppError::Conflict("cannot abandon a loop: no loop is in progress".into())
         })?;
+        self.validate_completion(active, Outcome::Abandoned)?;
         let record = HistoryLoop {
             id: active.id.clone(),
             title: active.title.clone(),
@@ -360,7 +372,7 @@ impl ExecutionState {
         next.history.push(record);
         next.current = None;
         if promote_first_queued {
-            promote_first(&mut next, now);
+            next.promote_first(now)?;
         }
         bump_revision(&mut next)?;
         next.validate()?;
@@ -382,7 +394,7 @@ impl ExecutionState {
             ));
         }
         let mut next = self.clone();
-        promote_first(&mut next, now);
+        next.promote_first(now)?;
         bump_revision(&mut next)?;
         next.validate()?;
         Ok(next)
@@ -408,14 +420,7 @@ impl ExecutionState {
                     .into(),
             ));
         }
-        let attempt = self
-            .history
-            .iter()
-            .filter(|h| h.id == id)
-            .map(|h| h.attempt)
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let attempt = self.next_running_attempt(id)?;
         let mut next = self.clone();
         next.current = Some(ActiveLoop {
             id: id.into(),
@@ -473,15 +478,10 @@ impl ExecutionState {
             active.delivery = Some(links);
             return next.complete_current(now, git, false);
         }
-        let attempt = next
-            .history
-            .iter()
-            .filter(|record| record.id == id)
-            .map(|record| record.attempt)
-            .max()
-            .unwrap_or_default()
-            .checked_add(1)
-            .ok_or_else(|| AppError::ExecutionState("execution attempt overflowed".into()))?;
+        // Delivery can be verified after the original attempt has ended.
+        // Record the new attempt and its completion together.
+        let attempt = next.next_running_attempt(id)?;
+        transition_run(RunStatus::Running, RunStatus::Completed)?;
         next.queue.retain(|queued| queued.id != id);
         next.history.push(HistoryLoop {
             id: id.into(),
@@ -499,22 +499,42 @@ impl ExecutionState {
         next.validate()?;
         Ok(next)
     }
-}
 
-/// Move the first queued loop into `current` (attempt 1). No-op on an empty
-/// queue. Does not bump the revision — the caller does, once, for the whole
-/// transition.
-fn promote_first(state: &mut ExecutionState, now: DateTime<Utc>) {
-    if let Some(q) = state.queue.first().cloned() {
-        state.queue.remove(0);
-        state.current = Some(ActiveLoop {
-            id: q.id,
-            title: q.title,
-            origin: q.origin,
-            started_at: now,
-            attempt: 1,
-            delivery: None,
-        });
+    fn validate_completion(&self, active: &ActiveLoop, outcome: Outcome) -> Result<(), AppError> {
+        let from = self
+            .history
+            .iter()
+            .find(|record| record.id == active.id && record.attempt == active.attempt)
+            .map_or(RunStatus::Running, |record| record.outcome.run_status());
+        transition_run(from, outcome.run_status()).map(|_| ())
+    }
+
+    fn next_running_attempt(&self, id: &str) -> Result<u32, AppError> {
+        transition_run(RunStatus::Queued, RunStatus::Running)?;
+        self.history
+            .iter()
+            .filter(|record| record.id == id)
+            .map(|record| record.attempt)
+            .max()
+            .unwrap_or_default()
+            .checked_add(1)
+            .ok_or_else(|| AppError::ExecutionState("execution attempt overflowed".into()))
+    }
+
+    fn promote_first(&mut self, now: DateTime<Utc>) -> Result<(), AppError> {
+        if let Some(queued) = self.queue.first() {
+            let attempt = self.next_running_attempt(&queued.id)?;
+            let queued = self.queue.remove(0);
+            self.current = Some(ActiveLoop {
+                id: queued.id,
+                title: queued.title,
+                origin: queued.origin,
+                started_at: now,
+                attempt,
+                delivery: None,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1221,6 +1241,52 @@ mod tests {
 
         assert_eq!(retried.current.as_ref().unwrap().attempt, 2);
         assert!(retried.validate().is_ok());
+    }
+
+    #[test]
+    fn finished_attempt_cannot_resolve_again() {
+        let now = ts("2026-07-25T12:00:00+00:00");
+        let original = ExecutionState {
+            current: Some(active("prd/loop", 1)),
+            ..ExecutionState::default()
+        };
+        let mut finished = original
+            .abandon_current("agent stopped", now, false)
+            .unwrap();
+        finished.current = original.current;
+
+        for (error, destination) in [
+            (
+                finished.complete_current(now, None, false).unwrap_err(),
+                "Completed",
+            ),
+            (
+                finished.abandon_current("retry", now, false).unwrap_err(),
+                "Cancelled",
+            ),
+        ] {
+            assert!(matches!(
+                error,
+                AppError::InvalidTransition { from, to, .. }
+                    if from == "Cancelled" && to == destination
+            ));
+        }
+    }
+
+    #[test]
+    fn queue_promotion_starts_a_new_attempt_for_a_finished_loop() {
+        let now = ts("2026-07-25T12:00:00+00:00");
+        let state = ExecutionState {
+            current: Some(active("prd/loop", 1)),
+            ..ExecutionState::default()
+        };
+        let mut finished = state.complete_current(now, None, false).unwrap();
+        finished.queue.push(queued("prd/loop"));
+
+        let retried = finished.promote_next_from_queue(now).unwrap();
+        assert_eq!(retried.current.unwrap().attempt, 2);
+        assert_eq!(retried.history, finished.history);
+        assert!(retried.queue.is_empty());
     }
 
     #[test]

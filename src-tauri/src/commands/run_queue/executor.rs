@@ -24,6 +24,7 @@ use crate::runplan::non_code::{
     publish_approved_artifact, read_artifact,
 };
 use crate::runplan::{RunPhase, RunPhaseStatus, RunPlan};
+use crate::transition::transition_phase;
 use crate::{delivery, delivery_retry, epic, git, handoff, limits, runplan, scheduler};
 use crate::{execution, run_executor};
 use chrono::Utc;
@@ -558,10 +559,11 @@ fn park_phase(
     reason: String,
 ) -> Result<(), AppError> {
     let execution_id = plan.phases[index].execution_id.clone();
-    plan.phases[index].status = RunPhaseStatus::Parked;
-    plan.phases[index].park_payload = Some(reason.clone());
+    let phase = &mut plan.phases[index];
+    phase.status = transition_phase(phase.status, RunPhaseStatus::Parked)?;
+    phase.park_payload = Some(reason.clone());
     plan.environment.worktree_kept = true;
-    scheduler::fail_dependents(plan, &execution_id, &reason);
+    scheduler::fail_dependents(plan, &execution_id, &reason)?;
     runplan::save(root, plan)?;
     end_phase_execution(root, &execution_id, reason)?;
     Ok(())
@@ -639,6 +641,13 @@ fn apply_artifact_outcome(
     report: &str,
 ) -> Result<(), AppError> {
     let index = outcome.index;
+    let completed = transition_phase(plan.phases[index].status, RunPhaseStatus::Completed)?;
+    let locs = [(
+        outcome.execution_id.clone(),
+        outcome.loc.clone(),
+        plan.phases[index].interview.clone(),
+    )];
+    record_handoff_citations(root, plan, &locs, &outcome.injections, report);
     match assess_artifact_phase(root, plan, index, outcome.review_input.as_ref(), report) {
         Ok(Some(review)) => {
             let parked = (review.verdict.outcome != "approve").then(|| {
@@ -655,7 +664,7 @@ fn apply_artifact_outcome(
         Ok(None) => {}
         Err(error) => return park_phase(root, plan, index, error.to_string()),
     }
-    plan.phases[index].status = RunPhaseStatus::Completed;
+    plan.phases[index].status = completed;
     runplan::save(root, plan)?;
     complete_artifact_execution(root, &outcome.execution_id)
 }
@@ -678,10 +687,11 @@ async fn apply_phase_outcome(
 
     if outcome.exceeded {
         let reason = outcome.exceeded_message.clone();
-        plan.phases[index].status = RunPhaseStatus::Killed;
-        plan.phases[index].park_payload = Some(reason.clone());
+        let phase = &mut plan.phases[index];
+        phase.status = transition_phase(phase.status, RunPhaseStatus::Killed)?;
+        phase.park_payload = Some(reason.clone());
         plan.environment.worktree_kept = true;
-        scheduler::fail_dependents(plan, &execution_id, &reason);
+        scheduler::fail_dependents(plan, &execution_id, &reason)?;
         runplan::save(root, plan)?;
         let _ = terminate_session(state, &outcome.workdir);
         end_phase_execution(root, &execution_id, reason)?;
@@ -722,13 +732,7 @@ async fn apply_phase_outcome(
         Ok((report, recovered_delivery)) => {
             let notes = crate::secret_scan::redact_secrets(report);
             plan.phases[index].recovery_notes = Some(notes.chars().take(6000).collect());
-            let locs = [(
-                execution_id.clone(),
-                outcome.loc.clone(),
-                plan.phases[index].interview.clone(),
-            )];
             let Some(branch) = outcome.branch.as_deref() else {
-                record_handoff_citations(root, plan, &locs, &outcome.injections, report);
                 return apply_artifact_outcome(root, plan, &outcome, report);
             };
             let verdict = if recovered_delivery.is_some() {
@@ -737,6 +741,12 @@ async fn apply_phase_outcome(
                 extract_verdict(report)
             };
             if verdict == Some(RunVerdict::Pass) {
+                let destination = if plan.consent.draft_pr_authorized {
+                    RunPhaseStatus::Completed
+                } else {
+                    RunPhaseStatus::Parked
+                };
+                transition_phase(plan.phases[index].status, destination)?;
                 if let Err(error) = emit_phase_artifact(root, &outcome.workdir, &plan.phases[index])
                 {
                     return park_phase(
@@ -746,6 +756,11 @@ async fn apply_phase_outcome(
                         format!("handoff artifact emission failed: {error}"),
                     );
                 }
+                let locs = [(
+                    execution_id.clone(),
+                    outcome.loc.clone(),
+                    plan.phases[index].interview.clone(),
+                )];
                 record_handoff_citations(root, plan, &locs, &outcome.injections, report);
             }
             if verdict == Some(RunVerdict::Pass) && plan.consent.draft_pr_authorized {
@@ -832,16 +847,14 @@ async fn apply_phase_outcome(
                             commit: Some(commit),
                             pr_url: Some(url.clone()),
                         });
-                        delivery_retry::save(&delivery_root, &record)
-                            .map_err(|error| error.to_string())?;
+                        delivery_retry::save(&delivery_root, &record)?;
                         return Ok((record, url));
                     }
-                    delivery_retry::checkpoint(&delivery_root, &mut record, &run_id)
-                        .map_err(|error| error.to_string())?;
+                    delivery_retry::checkpoint(&delivery_root, &mut record, &run_id)?;
                     let url = delivery_retry::publish(&delivery_root, &mut record, || {
                         cancel.load(Ordering::SeqCst) || started.elapsed() >= time_left
                     })?;
-                    Ok::<_, String>((record, url))
+                    Ok::<_, AppError>((record, url))
                 })
                 .await
                 .map_err(|error| AppError::RunPlan(format!("delivery task failed: {error}")))?;
@@ -849,6 +862,9 @@ async fn apply_phase_outcome(
                     Ok((record, url)) => {
                         if let Err(error) = delivery_retry::finish(root, &record, &url, Some(plan))
                         {
+                            if matches!(error, AppError::InvalidTransition { .. }) {
+                                return Err(error);
+                            }
                             return park_phase(
                                 root,
                                 plan,
@@ -858,7 +874,8 @@ async fn apply_phase_outcome(
                         }
                         return Ok(());
                     }
-                    Err(reason) => return park_phase(root, plan, index, reason),
+                    Err(error @ AppError::InvalidTransition { .. }) => return Err(error),
+                    Err(error) => return park_phase(root, plan, index, error.to_string()),
                 }
             }
 
@@ -900,10 +917,11 @@ async fn apply_phase_outcome(
             } else {
                 RunPhaseStatus::Failed
             };
-            plan.phases[index].status = status;
-            plan.phases[index].park_payload = Some(message.clone());
+            let phase = &mut plan.phases[index];
+            phase.status = transition_phase(phase.status, status)?;
+            phase.park_payload = Some(message.clone());
             plan.environment.worktree_kept = true;
-            scheduler::fail_dependents(plan, &execution_id, &message);
+            scheduler::fail_dependents(plan, &execution_id, &message)?;
             runplan::save(root, plan)?;
             if message.contains("token budget exceeded") {
                 let _ = terminate_session(state, &outcome.workdir);
@@ -922,13 +940,14 @@ async fn apply_phase_outcome(
     }
 }
 
-fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) {
+fn stop_unfinished_phases(plan: &mut RunPlan, reason: &str) -> Result<(), AppError> {
     for phase in &mut plan.phases {
         if scheduler::is_active(phase.status) {
-            phase.status = RunPhaseStatus::Killed;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Killed)?;
             phase.park_payload = Some(reason.to_string());
         }
     }
+    Ok(())
 }
 
 pub(super) async fn execute_run(
@@ -946,8 +965,8 @@ pub(super) async fn execute_run(
         ignore_managed_runs_dir(root);
     }
     scheduler::validate_dependency_graph(&plan.phases)?;
-    scheduler::mark_waiting(&mut plan);
-    scheduler::reconcile_gates(&mut plan);
+    scheduler::mark_waiting(&mut plan)?;
+    scheduler::reconcile_gates(&mut plan)?;
     runplan::save(root, &plan)?;
 
     let mut tasks: tokio::task::JoinSet<PhaseTurnOutcome> = tokio::task::JoinSet::new();
@@ -958,11 +977,11 @@ pub(super) async fn execute_run(
         plan.wall_clock_secs = clock.elapsed().as_secs();
 
         if cancel.load(Ordering::SeqCst) {
+            stop_unfinished_phases(&mut plan, "run cancelled")?;
             for (_, worktree) in running.values() {
                 let _ = terminate_session(state, worktree);
                 let _ = fire_interrupt(state, worktree);
             }
-            stop_unfinished_phases(&mut plan, "run cancelled");
             plan.environment.worktree_kept = true;
             runplan::save(root, &plan)?;
             tasks.abort_all();
@@ -975,10 +994,10 @@ pub(super) async fn execute_run(
         }
 
         if clock.remaining(resolved_run_timeout(&plan)).is_zero() {
+            stop_unfinished_phases(&mut plan, "total run wall-clock budget exceeded")?;
             for (_, worktree) in running.values() {
                 let _ = terminate_session(state, worktree);
             }
-            stop_unfinished_phases(&mut plan, "total run wall-clock budget exceeded");
             plan.environment.worktree_kept = true;
             runplan::save(root, &plan)?;
             tasks.abort_all();
@@ -995,7 +1014,7 @@ pub(super) async fn execute_run(
             return Ok(());
         }
 
-        let (released, failed) = scheduler::reconcile_gates(&mut plan);
+        let (released, failed) = scheduler::reconcile_gates(&mut plan)?;
         if released + failed > 0 {
             runplan::save(root, &plan)?;
         }
@@ -1021,6 +1040,8 @@ pub(super) async fn execute_run(
             else {
                 break;
             };
+            let running_status =
+                transition_phase(plan.phases[index].status, RunPhaseStatus::Running)?;
             let started = session_started.clone();
             match prepare_phase(app, state, root, &mut plan, index, &clock, move |id| {
                 let _ = started.send((index, id));
@@ -1032,7 +1053,7 @@ pub(super) async fn execute_run(
                     let cancel_flag = Arc::clone(cancel);
                     let phase = &mut plan.phases[index];
                     phase.session_id.clone_from(&task.resume_session_id);
-                    phase.status = RunPhaseStatus::Running;
+                    phase.status = running_status;
                     phase.allow_fresh_recovery = false;
                     phase.attempt = phase.attempt.saturating_add(1);
                     if phase.recovery_requested && phase.recovery_notes.is_none() {
@@ -1058,10 +1079,11 @@ pub(super) async fn execute_run(
                         ),
                     };
                     let execution_id = plan.phases[index].execution_id.clone();
-                    plan.phases[index].status = status;
-                    plan.phases[index].park_payload = Some(reason.clone());
+                    let phase = &mut plan.phases[index];
+                    phase.status = transition_phase(phase.status, status)?;
+                    phase.park_payload = Some(reason.clone());
                     plan.environment.worktree_kept = true;
-                    scheduler::fail_dependents(&mut plan, &execution_id, &reason);
+                    scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
                     runplan::save(root, &plan)?;
                 }
             }
@@ -1082,7 +1104,7 @@ pub(super) async fn execute_run(
                 .collect();
             for phase in &mut plan.phases {
                 if scheduler::is_active(phase.status) {
-                    phase.status = RunPhaseStatus::Failed;
+                    phase.status = transition_phase(phase.status, RunPhaseStatus::Failed)?;
                     phase.park_payload = Some(format!(
                         "scheduler stalled: no runnable phase (dependency gate blocked: {})",
                         stalled.join(", ")
@@ -1123,12 +1145,13 @@ pub(super) async fn execute_run(
                     }
                     Some(Err(join_error)) => {
                         if let Some((index, worktree)) = running.remove(&join_error.id()) {
+                            let phase = &mut plan.phases[index];
+                            phase.status = transition_phase(phase.status, RunPhaseStatus::Failed)?;
                             let _ = terminate_session(state, &worktree);
                             let reason = format!("phase task failed unexpectedly: {join_error}");
-                            plan.phases[index].status = RunPhaseStatus::Failed;
-                            plan.phases[index].park_payload = Some(reason.clone());
-                            let execution_id = plan.phases[index].execution_id.clone();
-                            scheduler::fail_dependents(&mut plan, &execution_id, &reason);
+                            phase.park_payload = Some(reason.clone());
+                            let execution_id = phase.execution_id.clone();
+                            scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
                             plan.environment.worktree_kept = true;
                             runplan::save(root, &plan)?;
                             end_phase_execution(root, &execution_id, reason)?;

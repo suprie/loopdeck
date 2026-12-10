@@ -15,6 +15,7 @@
 
 use crate::error::AppError;
 use crate::runplan::{RunPhase, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::transition::transition_phase;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -149,7 +150,7 @@ pub fn topological_order(phases: &[RunPhase]) -> Result<Vec<String>, AppError> {
 /// Called once when the executor starts, so legacy plans (all phases
 /// `Queued`) keep their on-disk queue shape until the run actually begins.
 /// Returns how many phases were moved to Waiting.
-pub fn mark_waiting(plan: &mut RunPlan) -> usize {
+pub fn mark_waiting(plan: &mut RunPlan) -> Result<usize, AppError> {
     let successful: HashSet<String> = plan
         .phases
         .iter()
@@ -164,11 +165,11 @@ pub fn mark_waiting(plan: &mut RunPlan) -> usize {
                 .iter()
                 .any(|dependency| !successful.contains(dependency))
         {
-            phase.status = RunPhaseStatus::Waiting;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Waiting)?;
             moved += 1;
         }
     }
-    moved
+    Ok(moved)
 }
 
 /// Recompute the dependency gate after any phase reaches a terminal state:
@@ -182,7 +183,7 @@ pub fn mark_waiting(plan: &mut RunPlan) -> usize {
 /// Runs to a fixed point so a failed phase can fail its own dependents in the
 /// same pass. Never touches `Running` phases: an independent in-flight phase
 /// always finishes on its own. Returns `(released, failed)` counts.
-pub fn reconcile_gates(plan: &mut RunPlan) -> (usize, usize) {
+pub fn reconcile_gates(plan: &mut RunPlan) -> Result<(usize, usize), AppError> {
     let mut released = 0;
     let mut failed = 0;
     // At most one pass per phase; a wider bound cannot loop forever.
@@ -236,13 +237,17 @@ pub fn reconcile_gates(plan: &mut RunPlan) -> (usize, usize) {
             if let Some((upstream_id, detail)) = failure {
                 changes.push((
                     index,
-                    RunPhaseStatus::Failed,
+                    transition_phase(phase.status, RunPhaseStatus::Failed)?,
                     Some(format!(
                         "failed: upstream phase \"{upstream_id}\" did not complete green ({detail})"
                     )),
                 ));
             } else if all_green && phase.status == RunPhaseStatus::Waiting {
-                changes.push((index, RunPhaseStatus::Queued, None));
+                changes.push((
+                    index,
+                    transition_phase(phase.status, RunPhaseStatus::Queued)?,
+                    None,
+                ));
             }
         }
         if changes.is_empty() {
@@ -258,7 +263,7 @@ pub fn reconcile_gates(plan: &mut RunPlan) -> (usize, usize) {
             plan.phases[index].park_payload = payload;
         }
     }
-    (released, failed)
+    Ok((released, failed))
 }
 
 /// Mark every not-yet-started dependent of `failed_id` as `Failed`, with the
@@ -268,7 +273,11 @@ pub fn reconcile_gates(plan: &mut RunPlan) -> (usize, usize) {
 /// answer keeps independent in-flight work going.
 ///
 /// Returns the number of phases whose status changed.
-pub fn fail_dependents(plan: &mut RunPlan, failed_id: &str, reason: &str) -> usize {
+pub fn fail_dependents(
+    plan: &mut RunPlan,
+    failed_id: &str,
+    reason: &str,
+) -> Result<usize, AppError> {
     let affected: HashSet<String> = dependents_of(plan, failed_id).into_iter().collect();
 
     let halt = plan.stall_policy == StallPolicy::Halt;
@@ -281,20 +290,20 @@ pub fn fail_dependents(plan: &mut RunPlan, failed_id: &str, reason: &str) -> usi
             continue;
         }
         if affected.contains(&phase.execution_id) {
-            phase.status = RunPhaseStatus::Failed;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Failed)?;
             phase.park_payload = Some(format!(
                 "failed: upstream phase \"{failed_id}\" did not complete green ({reason})"
             ));
             changed += 1;
         } else if halt {
-            phase.status = RunPhaseStatus::Parked;
+            phase.status = transition_phase(phase.status, RunPhaseStatus::Parked)?;
             phase.park_payload = Some(format!(
                 "halted: run stopped after phase \"{failed_id}\": {reason}"
             ));
             changed += 1;
         }
     }
-    changed
+    Ok(changed)
 }
 
 /// The phases the executor may start right now, in authored order, capped at
@@ -492,7 +501,7 @@ mod tests {
         assert_eq!(select_ready(&plan, &HashSet::new(), 4), vec![0, 1]);
 
         plan.phases[0].status = RunPhaseStatus::Failed;
-        fail_dependents(&mut plan, "first", "could not prepare phase");
+        fail_dependents(&mut plan, "first", "could not prepare phase").unwrap();
         assert_eq!(select_ready(&plan, &HashSet::new(), 1), vec![1]);
     }
 
@@ -504,7 +513,7 @@ mod tests {
         assert_eq!(order, vec!["a", "b", "c", "d"]);
 
         // Only the root is ready before anything lands.
-        mark_waiting(&mut plan);
+        mark_waiting(&mut plan).unwrap();
         assert_eq!(plan.phases[0].status, RunPhaseStatus::Queued);
         assert!(plan.phases[1..]
             .iter()
@@ -516,22 +525,22 @@ mod tests {
     #[test]
     fn diamond_releases_a_leaf_only_when_both_parents_are_green() {
         let mut plan = diamond();
-        mark_waiting(&mut plan);
+        mark_waiting(&mut plan).unwrap();
         set_status(&mut plan, "a", RunPhaseStatus::Completed);
 
-        let (released, failed) = reconcile_gates(&mut plan);
+        let (released, failed) = reconcile_gates(&mut plan).unwrap();
         assert_eq!((released, failed), (2, 0));
         assert_eq!(plan.phases[1].status, RunPhaseStatus::Queued);
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Queued);
         assert_eq!(plan.phases[3].status, RunPhaseStatus::Waiting);
 
         set_status(&mut plan, "b", RunPhaseStatus::Completed);
-        let (released, _) = reconcile_gates(&mut plan);
+        let (released, _) = reconcile_gates(&mut plan).unwrap();
         assert_eq!(released, 0);
         assert_eq!(plan.phases[3].status, RunPhaseStatus::Waiting);
 
         set_status(&mut plan, "c", RunPhaseStatus::Delivered);
-        let (released, _) = reconcile_gates(&mut plan);
+        let (released, _) = reconcile_gates(&mut plan).unwrap();
         assert_eq!(released, 1);
         assert_eq!(plan.phases[3].status, RunPhaseStatus::Queued);
     }
@@ -539,13 +548,13 @@ mod tests {
     #[test]
     fn non_green_upstream_fails_every_waiting_dependent_transitively() {
         let mut plan = diamond();
-        mark_waiting(&mut plan);
+        mark_waiting(&mut plan).unwrap();
         set_status(&mut plan, "a", RunPhaseStatus::Completed);
-        reconcile_gates(&mut plan);
+        reconcile_gates(&mut plan).unwrap();
         set_status(&mut plan, "b", RunPhaseStatus::Parked);
         plan.phases[1].park_payload = Some("verify verdict: BLOCK".into());
 
-        let (_, failed) = reconcile_gates(&mut plan);
+        let (_, failed) = reconcile_gates(&mut plan).unwrap();
         assert_eq!(failed, 1);
         let d = &plan.phases[3];
         assert_eq!(d.status, RunPhaseStatus::Failed);
@@ -563,7 +572,7 @@ mod tests {
         set_status(&mut plan, "b", RunPhaseStatus::Waiting);
         set_status(&mut plan, "c", RunPhaseStatus::Running);
 
-        let changed = fail_dependents(&mut plan, "a", "phase token budget exceeded");
+        let changed = fail_dependents(&mut plan, "a", "phase token budget exceeded").unwrap();
         assert_eq!(changed, 1);
         assert_eq!(plan.phases[1].status, RunPhaseStatus::Failed);
         assert!(plan.phases[1]
@@ -583,7 +592,7 @@ mod tests {
         set_status(&mut plan, "b", RunPhaseStatus::Waiting);
         set_status(&mut plan, "c", RunPhaseStatus::Queued);
 
-        fail_dependents(&mut plan, "a", "turn error");
+        fail_dependents(&mut plan, "a", "turn error").unwrap();
         assert_eq!(plan.phases[1].status, RunPhaseStatus::Failed);
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Parked);
         assert!(plan.phases[2]
@@ -685,7 +694,7 @@ mod tests {
         let mut plan = diamond();
         plan.phases[0].status = RunPhaseStatus::Queued;
         plan.phases[2].status = RunPhaseStatus::Completed;
-        let moved = mark_waiting(&mut plan);
+        let moved = mark_waiting(&mut plan).unwrap();
         assert_eq!(moved, 2); // b and d; c is already completed
         assert_eq!(plan.phases[0].status, RunPhaseStatus::Queued);
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Completed);
@@ -748,7 +757,7 @@ mod tests {
             let mut plan = random_dag(seed, 8);
             validate_dependency_graph(&plan.phases)
                 .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-            mark_waiting(&mut plan);
+            mark_waiting(&mut plan).unwrap();
             let mut in_flight: HashSet<String> = HashSet::new();
             let mut executed = 0;
             // Simulate the executor with a concurrency of three.
@@ -779,7 +788,7 @@ mod tests {
                         .expect("in flight phase exists");
                     plan.phases[index].status = RunPhaseStatus::Completed;
                     executed += 1;
-                    reconcile_gates(&mut plan);
+                    reconcile_gates(&mut plan).unwrap();
                 } else if !has_active_phases(&plan) {
                     break;
                 }

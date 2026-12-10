@@ -6,6 +6,7 @@ use crate::execution::{ExecutionState, LoopOrigin};
 use crate::run_executor::RunHandle;
 use crate::runplan::non_code::artifact_dir_survives;
 use crate::runplan::{RunBudgets, RunPhaseStatus, RunPlan};
+use crate::transition::{recover_verified_phase, retry_phase, transition_phase};
 use crate::{delivery_retry, epic, git, handoff, operational_store, run_recovery};
 use crate::{execution, runplan};
 use chrono::Utc;
@@ -161,7 +162,7 @@ pub(super) fn adopt_verified_delivery(
                     })
             })
         } else {
-            phase.status == RunPhaseStatus::Delivered && expected_prd.is_none()
+            expected_prd.is_none()
         };
     if has_bookkeeping {
         if matching_retry.is_some() {
@@ -169,15 +170,26 @@ pub(super) fn adopt_verified_delivery(
         }
         return Ok(matching_retry.is_some());
     }
+    let mut latest = runplan::load(root)?
+        .filter(|latest| {
+            latest.id == plan.id
+                && latest
+                    .phases
+                    .get(index)
+                    .is_some_and(|latest_phase| latest_phase.execution_id == phase.execution_id)
+        })
+        .ok_or_else(|| AppError::Conflict("The run changed while recovering delivery.".into()))?;
+    let current_status = latest.phases[index].status;
+    let verified_status = match current_status {
+        RunPhaseStatus::Delivered | RunPhaseStatus::Completed => current_status,
+        _ => recover_verified_phase(current_status)?,
+    };
     if !terminal {
         emit_phase_artifact(root, worktree, phase)?;
     }
-    let mut latest = runplan::load(root)?
-        .filter(|latest| latest.id == plan.id)
-        .ok_or_else(|| AppError::Conflict("The run changed while recovering delivery.".into()))?;
     if !has_prd && expected_prd.is_none() {
         let phase = &mut latest.phases[index];
-        phase.status = RunPhaseStatus::Delivered;
+        phase.status = verified_status;
         phase.resume_session_id = None;
         phase.recovery_requested = false;
         phase.park_payload = Some(format!("draft PR: {}", draft.url));
@@ -505,10 +517,15 @@ pub async fn relink_delivered_phase(
         .ok_or_else(|| {
             AppError::RunPlan(format!("phase \"{execution_id}\" is not part of this run"))
         })?;
-    if plan.phases[phase_index].status != RunPhaseStatus::Delivered {
-        return Err(AppError::RunPlan(format!(
-            "phase \"{execution_id}\" is not awaiting PRD relinking"
-        )));
+    let current_status = plan.phases[phase_index].status;
+    let completed = transition_phase(current_status, RunPhaseStatus::Completed)?;
+    if current_status != RunPhaseStatus::Delivered {
+        return Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{current_status:?}"),
+            to: format!("{completed:?}"),
+            reason: format!("phase \"{execution_id}\" is not awaiting PRD relinking"),
+        });
     }
     if plan
         .phases
@@ -588,7 +605,7 @@ pub async fn relink_delivered_phase(
     }
 
     plan.phases[phase_index].execution_id = replacement_id.clone();
-    plan.phases[phase_index].status = RunPhaseStatus::Completed;
+    plan.phases[phase_index].status = completed;
     for phase in &mut plan.phases {
         for dependency in &mut phase.depends_on {
             if *dependency == execution_id {
@@ -614,7 +631,7 @@ pub async fn requeue_failed_run_phases(
         &root,
         "cannot retry phases while the run is still active",
         |plan| {
-            if requeue_all_terminal_phases(plan) == 0 {
+            if requeue_all_terminal_phases(plan)? == 0 {
                 return Err(AppError::RunPlan(
                     "no retryable phases — nothing is parked, failed, interrupted, or killed"
                         .into(),
@@ -638,21 +655,17 @@ pub(crate) fn requeue_terminal_phase(
             "phase \"{execution_id}\" is not part of this run"
         )));
     };
-    if !matches!(
-        phase.status,
-        RunPhaseStatus::Parked
-            | RunPhaseStatus::Failed
-            | RunPhaseStatus::Interrupted
-            | RunPhaseStatus::Killed
-    ) {
-        return Err(AppError::RunPlan(format!(
-            "phase \"{execution_id}\" is not retryable"
-        )));
-    }
-    phase.status = RunPhaseStatus::Queued;
+    phase.status = retry_phase(phase.status)?;
     phase.recovery_requested = true;
     phase.allow_fresh_recovery = false;
 
+    requeue_blocked_dependents(plan, execution_id)
+}
+
+pub(crate) fn requeue_blocked_dependents(
+    plan: &mut RunPlan,
+    execution_id: &str,
+) -> Result<(), AppError> {
     let mut requeued = HashSet::from([execution_id.to_string()]);
     loop {
         let mut changed = false;
@@ -666,7 +679,7 @@ pub(crate) fn requeue_terminal_phase(
                         || payload.starts_with("failed: upstream phase")
                 }) && phase.depends_on.iter().any(|id| requeued.contains(id));
             if blocked_by_requeued_phase {
-                phase.status = RunPhaseStatus::Queued;
+                phase.status = retry_phase(phase.status)?;
                 phase.park_payload = None;
                 phase.recovery_requested = phase.attempt > 0;
                 requeued.insert(phase.execution_id.clone());
@@ -680,7 +693,7 @@ pub(crate) fn requeue_terminal_phase(
     Ok(())
 }
 
-pub(super) fn requeue_all_terminal_phases(plan: &mut RunPlan) -> usize {
+pub(super) fn requeue_all_terminal_phases(plan: &mut RunPlan) -> Result<usize, AppError> {
     let mut requeued = 0;
     for phase in &mut plan.phases {
         if matches!(
@@ -690,11 +703,11 @@ pub(super) fn requeue_all_terminal_phases(plan: &mut RunPlan) -> usize {
                 | RunPhaseStatus::Interrupted
                 | RunPhaseStatus::Killed
         ) {
-            phase.status = RunPhaseStatus::Queued;
+            phase.status = retry_phase(phase.status)?;
             phase.recovery_requested = true;
             phase.allow_fresh_recovery = false;
             requeued += 1;
         }
     }
-    requeued
+    Ok(requeued)
 }

@@ -5,6 +5,7 @@ use crate::runplan::non_code::{
     apply_phase_pipelines, phase_artifact_dir, validate_phase_pipelines,
 };
 use crate::runplan::{InterviewStatus, RunBudgets, RunPhase, RunPhaseStatus, RunPlan, StallPolicy};
+use crate::transition::transition_phase;
 use crate::{epic, handoff, limits, operational_store, scheduler};
 use crate::{execution, run_executor, runplan};
 use chrono::Utc;
@@ -487,12 +488,22 @@ pub async fn answer_parked_question(
     let phase = plan
         .phases
         .iter_mut()
-        .find(|p| p.execution_id == execution_id && p.status == RunPhaseStatus::Parked)
-        .ok_or_else(|| {
-            AppError::RunPlan(format!(
-                "phase \"{execution_id}\" is not parked or does not exist"
-            ))
-        })?;
+        .find(|p| p.execution_id == execution_id)
+        .ok_or_else(|| AppError::RunPlan(format!("phase \"{execution_id}\" does not exist")))?;
+    if phase.status != RunPhaseStatus::Parked {
+        return Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{:?}", phase.status),
+            to: format!("{:?}", RunPhaseStatus::Queued),
+            reason: format!("phase \"{execution_id}\" is not parked on a question"),
+        });
+    }
+    let status = transition_phase(phase.status, RunPhaseStatus::Queued)?;
+    let interview_status = if phase.interview_status == InterviewStatus::Pending {
+        interview::resolve_interview(phase.interview_status, InterviewStatus::Answered)?
+    } else {
+        phase.interview_status
+    };
 
     // Pin each answer as a PinnedAnswer. Labels are joined with ", "; free-text
     // "Other" answers use the raw text. Matches the answer format the existing
@@ -510,8 +521,8 @@ pub async fn answer_parked_question(
             });
         }
     }
-    phase.interview_status = InterviewStatus::Answered;
-    phase.status = RunPhaseStatus::Queued;
+    phase.interview_status = interview_status;
+    phase.status = status;
     phase.recovery_requested = phase.attempt > 0 || phase.worktree_path.is_some();
     phase.park_payload = None;
 

@@ -1,9 +1,4 @@
-//! Pure lifecycle transitions for the execution-foundations domain contract.
-//!
-//! This module deliberately has no filesystem, Tauri, provider, or clock
-//! dependencies. Callers own persistence and pass the resulting status to the
-//! existing file-backed models. Keeping the edge table here makes invalid
-//! transitions explicit before the operational store is introduced.
+//! Pure lifecycle validation for execution and run-queue mutations.
 
 use crate::error::AppError;
 use crate::runplan::RunPhaseStatus;
@@ -104,9 +99,50 @@ pub fn transition_phase(
     from: RunPhaseStatus,
     to: RunPhaseStatus,
 ) -> Result<RunPhaseStatus, AppError> {
-    let from_run = run_status_for_phase(from);
-    let to_run = run_status_for_phase(to);
-    transition_run(from_run, to_run).map(|_| to)
+    match (from, to) {
+        // Preflight, cancellation, and dependency policy can end a phase before dispatch.
+        (
+            RunPhaseStatus::Queued,
+            RunPhaseStatus::Parked | RunPhaseStatus::Failed | RunPhaseStatus::Killed,
+        )
+        | (RunPhaseStatus::Waiting, RunPhaseStatus::Failed) => Ok(to),
+        _ => transition_run(run_status_for_phase(from), run_status_for_phase(to)).map(|_| to),
+    }
+}
+
+/// Start a new attempt for a phase that did not complete successfully.
+pub fn retry_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, AppError> {
+    match from {
+        RunPhaseStatus::Parked
+        | RunPhaseStatus::Failed
+        | RunPhaseStatus::Interrupted
+        | RunPhaseStatus::Killed => Ok(RunPhaseStatus::Queued),
+        _ => Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{from:?}"),
+            to: "Queued".into(),
+            reason: "a retry requires a parked, failed, interrupted, or killed phase".into(),
+        }),
+    }
+}
+
+/// Reconcile a phase against delivery evidence that the caller has verified.
+pub fn recover_verified_phase(from: RunPhaseStatus) -> Result<RunPhaseStatus, AppError> {
+    match from {
+        RunPhaseStatus::Queued
+        | RunPhaseStatus::Running
+        | RunPhaseStatus::Waiting
+        | RunPhaseStatus::Parked
+        | RunPhaseStatus::Failed
+        | RunPhaseStatus::Interrupted
+        | RunPhaseStatus::Killed => Ok(RunPhaseStatus::Delivered),
+        RunPhaseStatus::Delivered | RunPhaseStatus::Completed => Err(AppError::InvalidTransition {
+            entity: "run".into(),
+            from: format!("{from:?}"),
+            to: "Delivered".into(),
+            reason: "delivery has already been recorded".into(),
+        }),
+    }
 }
 
 /// Validate a decision/approval transition.
@@ -114,14 +150,13 @@ pub fn transition_decision(
     from: DecisionStatus,
     to: DecisionStatus,
 ) -> Result<DecisionStatus, AppError> {
-    let allowed = from == DecisionStatus::Pending
-        && matches!(
-            to,
-            DecisionStatus::Answered
-                | DecisionStatus::Rejected
-                | DecisionStatus::Cancelled
-                | DecisionStatus::Expired
-        );
+    let resolutions = [
+        DecisionStatus::Answered,
+        DecisionStatus::Rejected,
+        DecisionStatus::Cancelled,
+        DecisionStatus::Expired,
+    ];
+    let allowed = from == DecisionStatus::Pending && resolutions.contains(&to);
     if allowed {
         Ok(to)
     } else {
@@ -139,8 +174,8 @@ pub fn transition_delivery(
     from: DeliveryStatus,
     to: DeliveryStatus,
 ) -> Result<DeliveryStatus, AppError> {
-    let allowed = from == DeliveryStatus::Pending
-        && matches!(to, DeliveryStatus::Verified | DeliveryStatus::Failed);
+    let resolutions = [DeliveryStatus::Verified, DeliveryStatus::Failed];
+    let allowed = from == DeliveryStatus::Pending && resolutions.contains(&to);
     if allowed {
         Ok(to)
     } else {
@@ -330,18 +365,63 @@ mod tests {
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Running).unwrap(),
             RunPhaseStatus::Running
         );
-        // Waiting never masquerades as success or as an ordinary failure.
+        // An upstream failure can end the phase before it starts.
+        assert_eq!(
+            transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Failed).unwrap(),
+            RunPhaseStatus::Failed
+        );
         assert_invalid(
             transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Completed),
             "run",
             RunStatus::Waiting,
             RunStatus::Completed,
         );
+    }
+
+    #[test]
+    fn queued_phase_can_end_before_dispatch() {
+        for to in [
+            RunPhaseStatus::Parked,
+            RunPhaseStatus::Failed,
+            RunPhaseStatus::Killed,
+        ] {
+            assert_eq!(transition_phase(RunPhaseStatus::Queued, to).unwrap(), to);
+        }
+    }
+
+    #[test]
+    fn recovery_edges_are_separate_from_normal_transitions() {
+        assert_eq!(
+            retry_phase(RunPhaseStatus::Failed).unwrap(),
+            RunPhaseStatus::Queued
+        );
         assert_invalid(
-            transition_phase(RunPhaseStatus::Waiting, RunPhaseStatus::Failed),
+            transition_phase(RunPhaseStatus::Failed, RunPhaseStatus::Queued),
             "run",
-            RunStatus::Waiting,
-            RunStatus::Failed,
+            RunPhaseStatus::Failed,
+            RunPhaseStatus::Queued,
+        );
+        assert_invalid(
+            retry_phase(RunPhaseStatus::Running),
+            "run",
+            RunPhaseStatus::Running,
+            RunPhaseStatus::Queued,
+        );
+        assert_eq!(
+            recover_verified_phase(RunPhaseStatus::Failed).unwrap(),
+            RunPhaseStatus::Delivered
+        );
+        assert_invalid(
+            transition_phase(RunPhaseStatus::Failed, RunPhaseStatus::Delivered),
+            "run",
+            RunPhaseStatus::Failed,
+            RunPhaseStatus::Delivered,
+        );
+        assert_invalid(
+            recover_verified_phase(RunPhaseStatus::Completed),
+            "run",
+            RunPhaseStatus::Completed,
+            RunPhaseStatus::Delivered,
         );
     }
 
