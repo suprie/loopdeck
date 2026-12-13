@@ -37,6 +37,7 @@ import { LoopsPanel } from "./LoopsPanel";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 import { AgentPanel, describeError } from "./AgentPanel";
+import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
 import { NightRunTab } from "./NightRunTab";
 import { DeliveryReportTab } from "./DeliveryReportTab";
 import { PlanTonightWizard } from "./PlanTonightWizard";
@@ -262,7 +263,11 @@ export function ProjectDrawer() {
                     active={runStatus?.active ?? false}
                   />
                 )}
-                <AgentPanel key={project.path} projectPath={project.path} />
+                <AgentPanel
+                  key={project.path}
+                  projectPath={project.path}
+                  activityAction={<ExternalSessionsDialog projectPath={project.path} />}
+                />
               </div>
             ) : (
               <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">

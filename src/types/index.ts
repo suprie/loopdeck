@@ -54,6 +54,20 @@ export interface SkillEntry {
 /** Project status from Rust ProjectStatus enum. */
 export type ProjectStatus = "active" | "archived" | "nonactive" | "warning";
 
+export type ExternalSessionTool = "claude" | "codex";
+
+export interface ExternalSession {
+  id: string;
+  tool: ExternalSessionTool;
+  updated_at: string;
+  title: string;
+}
+
+export interface ExternalSessionMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
 /**
  * Live agent run state for a project, derived per `list_projects` call from
  * the in-flight session + any pending manual approval / AskUserQuestion.

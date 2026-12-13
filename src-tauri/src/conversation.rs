@@ -21,6 +21,7 @@ use crate::error::AppError;
 use crate::{limits, persist};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -359,6 +360,45 @@ fn sessions_dir(repo_path: &Path) -> std::path::PathBuf {
 /// `<repo>/.loopdeck/sessions/active.jsonl`
 fn active_file(repo_path: &Path) -> std::path::PathBuf {
     sessions_dir(repo_path).join("active.jsonl")
+}
+
+pub(crate) fn managed_session_ids(repo_path: &Path) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct RecordedSession {
+        role: String,
+        session_id: Option<String>,
+    }
+
+    let dir = sessions_dir(repo_path);
+    let mut ids = HashSet::new();
+    if !dir.canonicalize().is_ok_and(|canonical| canonical == dir) {
+        return ids;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return ids;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let transcript =
+            name == "active.jsonl" || (name.starts_with("archive-") && name.ends_with(".jsonl"));
+        if !transcript || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(content) =
+            limits::read_bounded_tail_to_string(entry.path(), limits::TRANSCRIPT_MAX_BYTES)
+        else {
+            continue;
+        };
+        ids.extend(
+            content
+                .lines()
+                .filter_map(|line| serde_json::from_str::<RecordedSession>(line).ok())
+                .filter(|turn| turn.role == "assistant")
+                .filter_map(|turn| turn.session_id.filter(|id| !id.is_empty())),
+        );
+    }
+    ids
 }
 
 /// Resolve a conversation id to its file path.

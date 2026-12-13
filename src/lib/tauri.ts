@@ -22,6 +22,9 @@ import type {
   DeliveryReportResponse,
   RubricResult,
   ExternalWorktree,
+  ExternalSession,
+  ExternalSessionMessage,
+  ExternalSessionTool,
   RetryOutcome,
   MigrationPreview,
   ProgressSnapshot,
@@ -92,6 +95,18 @@ export async function listProjects(): Promise<ProjectEntry[]> {
  */
 export async function getProject(path: string): Promise<ProjectEntry> {
   return invoke<ProjectEntry>("get_project", { path });
+}
+
+export function listExternalSessions(projectPath: string): Promise<ExternalSession[]> {
+  return invoke("list_external_sessions", { projectPath });
+}
+
+export function readExternalSession(
+  projectPath: string,
+  tool: ExternalSessionTool,
+  sessionId: string,
+): Promise<ExternalSessionMessage[]> {
+  return invoke("read_external_session", { projectPath, tool, sessionId });
 }
 
 /**
