@@ -14,11 +14,8 @@ import { useStreamingState } from "../../store/streamingState";
  * stays visible without scrolling — same "the important thing should float"
  * principle as the AskUserQuestion / approval cards.
  *
- * Source of truth is `streamingState.tasks[path]`, a latest-wins-by-id map fed
- * by the `task_update` channel events (see `AgentPanel.runStreamingTurn`).
- * Because it lives in the navigation-stable Zustand store, the panel survives
- * `AgentPanel` unmount — navigate away and back mid-turn and the task list is
- * still there.
+ * The project streaming store keeps the latest task record per ID.
+ * `useAgentSession` updates those records even after the session view unmounts.
  *
  * Visibility:
  * - Hidden entirely when there are no tasks (no in-flight turn, or a turn with
@@ -28,7 +25,7 @@ import { useStreamingState } from "../../store/streamingState";
  *   list never dominates the viewport. Click the header to expand.
  */
 export function TaskPanel({ projectPath }: { projectPath: string }) {
-  const tasksMap = useStreamingState((s) => s.byPath[projectPath]?.tasks ?? {});
+  const tasksMap = useStreamingState((s) => s.get(projectPath).tasks);
   const [open, setOpen] = useState(false);
 
   // De-dup is already done in the store (latest per id); we just sort for

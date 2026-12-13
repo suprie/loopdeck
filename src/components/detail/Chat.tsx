@@ -21,10 +21,6 @@ import type {
   ClaudeEvent,
   ContentBlock,
   ToolCall,
-  AskUserQuestionSpec,
-  AskUserQuestionAnswers,
-  ApprovalDecision,
-  PlanApprovalDecision,
 } from "../../types";
 import {
   attachmentSrc,
@@ -38,7 +34,7 @@ import { agentReadImageAttachment } from "../../lib/tauri";
 import { Markdown } from "../shared/Markdown";
 import { FileMentionMenu, useFileMention } from "./FileMentionMenu";
 import { SkillMenu, useSkillDiscovery } from "./SkillMenu";
-import { AskUserQuestionCard } from "./AskUserQuestionCard";
+import { SessionApprovals, type SessionApprovalState } from "../agent/SessionApprovals";
 import {
   coalesceContentBlocks,
   describeTool,
@@ -47,9 +43,7 @@ import {
   isOverloadError,
   sanitise,
 } from "./chatUtils";
-import { PermissionApprovalCard, PlanApprovalCard } from "./ApprovalCards";
 
-export { buildAllowRule } from "./chatUtils";
 export { PermissionApprovalCard, PlanApprovalCard } from "./ApprovalCards";
 
 
@@ -123,57 +117,9 @@ export interface ChatProps {
    * presses still fires.
    */
   focusNonce?: number;
-  /**
-   * A pending `AskUserQuestion` from the agent — when non-null, the question
-   * card is rendered above the composer and the composer is disabled (the
-   * agent is parked waiting for the answer, not for free-form input).
-   */
-  pendingQuestion?: AskUserQuestionSpec[] | null;
-  /**
-   * Called when the user submits the question card. The parent forwards the
-   * answers to the backend, which un-parks the agent turn.
-   */
-  onAnswerQuestion?: (answers: AskUserQuestionAnswers) => void;
-  /**
-   * Read-only mode for viewing archived conversations. Disables the composer
-   * and swaps the empty-state copy — the user can read history but not send.
-   * The parent sets this when a non-active conversation is selected.
-   */
+  approvals: SessionApprovalState;
+  /** Whether to hide the composer when viewing a past conversation. */
   readOnly?: boolean;
-  /**
-   * A pending manual-approval request from the agent — when non-null, the
-   * approval card is rendered above the streaming bubble and the composer is
-   * disabled. The agent turn is parked until the user picks Allow or Deny.
-   */
-  pendingPermission?: { toolName: string; input: string } | null;
-  /**
-   * Called when the user clicks Allow / Deny on the approval card. The parent
-   * forwards the verdict to the backend, which writes the control_response
-   * and resumes (or recovers from) the turn.
-   */
-  onAnswerPermission?: (decision: ApprovalDecision) => void;
-  /**
-   * "Always allow" callback — fires when the user clicks the Always-allow
-   * button. The parent resolves the current approval (same as a plain Allow)
-   * AND persists a permission rule (built from `toolName`/`input` via
-   * `buildAllowRule`) so future calls of the same tool/command don't prompt
-   * again. Optional — when omitted, the button is hidden.
-   */
-  onAlwaysAllow?: (toolName: string, input: string) => void;
-  /**
-   * A pending `ExitPlanMode` request from the agent — when non-null, the
-   * plan-approval card is rendered above the composer (same pinned strip as
-   * the question/permission cards) and the composer is disabled. The agent
-   * turn is parked until the user Approves or Rejects the plan.
-   */
-  pendingPlan?: { plan: string } | null;
-  /**
-   * Called when the user clicks Approve / Reject on the plan card. The parent
-   * forwards the verdict to the backend, which writes the control_response —
-   * approve lets the agent start executing, reject (with optional feedback)
-   * keeps it in plan mode to revise.
-   */
-  onAnswerPlan?: (decision: PlanApprovalDecision) => void;
   /**
    * Whether the NEXT message sent from the composer should run under the
    * CLI's `plan` permission mode (mirrors Claude Code's shift-tab toggle).
@@ -746,14 +692,8 @@ export function Chat({
   onClearError,
   disabled = false,
   focusNonce,
-  pendingQuestion,
-  onAnswerQuestion,
+  approvals,
   readOnly = false,
-  pendingPermission,
-  onAnswerPermission,
-  onAlwaysAllow,
-  pendingPlan,
-  onAnswerPlan,
   planMode,
   onTogglePlanMode,
 }: ChatProps) {
@@ -876,6 +816,8 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, attachments.length]);
 
+  const composerDisabled = disabled || busy || readOnly || approvals.hasPending;
+
   // ── `@`-mention autocomplete ──
   // The caret index mirrors the textarea's selectionStart so the mention hook
   // can re-parse the active `@…` token as the user types/moves. Kept in state
@@ -888,15 +830,7 @@ export function Chat({
     textareaRef: inputRef,
     setDraft,
     setCaret,
-    // Disable while parked on an approval/question, busy, read-only, etc. —
-    // mirrors the composer's own `composerDisabled` gate below.
-    disabled:
-      disabled ||
-      busy ||
-      readOnly ||
-      !!pendingQuestion ||
-      !!pendingPermission ||
-      !!pendingPlan,
+    disabled: composerDisabled,
   });
 
   // ── `/`-skill discovery ──
@@ -910,13 +844,7 @@ export function Chat({
     caret,
     setDraft,
     setCaret,
-    disabled:
-      disabled ||
-      busy ||
-      readOnly ||
-      !!pendingQuestion ||
-      !!pendingPermission ||
-      !!pendingPlan,
+    disabled: composerDisabled,
   });
 
   // Whether auto-scroll is armed — i.e. the user is parked at the bottom and
@@ -963,7 +891,7 @@ export function Chat({
     const text = draft.trim();
     // An image with no words ("look at this") is a valid message, so the
     // guard is "nothing at all to send" rather than "no text".
-    if ((!text && attachments.length === 0) || disabled || busy || readOnly) {
+    if ((!text && attachments.length === 0) || composerDisabled) {
       return;
     }
     const staged = attachments;
@@ -980,20 +908,6 @@ export function Chat({
     }
     onSend(text, staged);
   }
-
-  // Whether any parking affordance is active — the composer is disabled
-  // while the agent waits on the user (not free-form input).
-  const hasPendingQuestion =
-    pendingQuestion != null && pendingQuestion.length > 0;
-  const hasPendingPermission = pendingPermission != null;
-  const hasPendingPlan = pendingPlan != null;
-  const composerDisabled =
-    disabled ||
-    busy ||
-    readOnly ||
-    hasPendingQuestion ||
-    hasPendingPermission ||
-    hasPendingPlan;
 
   const isEmpty = turns.length === 0 && !isStreaming && !busy;
 
@@ -1157,58 +1071,8 @@ export function Chat({
         )}
       </div>
 
-      {/* ── Pending-interaction strip ──
-          Pinned OUT of the transcript scroll region, between the transcript
-          and the composer. Both cards below represent a turn that is PARKED —
-          the agent cannot proceed until the user answers — so they must be the
-          most visible thing on screen, never buried below the fold. Keeping
-          them in normal flow inside the scroller meant a long transcript
-          pushed them out of view, forcing the user to scroll up to find the
-          very thing blocking progress. This strip is non-scrolling
-          (shrink-0, max-h with internal overflow only when a card is huge) so
-          the card stays anchored at the bottom of the visible area, right
-          above the composer where the user's attention already is. */}
-      {(hasPendingQuestion || hasPendingPermission || hasPendingPlan) && (
-        <div className="shrink-0 pt-2">
-          {hasPendingQuestion && onAnswerQuestion && (
-            <div className="max-h-[45vh] overflow-y-auto">
-              <AskUserQuestionCard
-                questions={pendingQuestion}
-                disabled={disabled}
-                onSubmit={onAnswerQuestion}
-              />
-            </div>
-          )}
-          {hasPendingPermission && pendingPermission && onAnswerPermission && (
-            <PermissionApprovalCard
-              toolName={pendingPermission.toolName}
-              input={pendingPermission.input}
-              disabled={disabled}
-              onDecide={onAnswerPermission}
-              onAlwaysAllow={
-                onAlwaysAllow
-                  ? () =>
-                      onAlwaysAllow(
-                        pendingPermission.toolName,
-                        pendingPermission.input,
-                      )
-                  : undefined
-              }
-            />
-          )}
-          {hasPendingPlan && pendingPlan && onAnswerPlan && (
-            <PlanApprovalCard
-              plan={pendingPlan.plan}
-              disabled={disabled}
-              onDecide={onAnswerPlan}
-            />
-          )}
-        </div>
-      )}
+      <SessionApprovals approvals={approvals} disabled={disabled} />
 
-      {/* Disabled while a question or approval is pending (the agent is parked
-          waiting on the answer/verdict, not free-form input), or in read-only
-          mode (viewing an archived conversation). */}
       <div className="pt-3 mt-3 border-t border-border shrink-0">
         {readOnly ? (
           <div className="text-[11px] text-muted-foreground italic text-center py-2">
