@@ -45,8 +45,6 @@ export function NewProjectDialog({ open, onOpenChange }: NewProjectDialogProps) 
   const handleCreate = async () => {
     if (!parent || !name.trim() || creating) return;
     setCreating(true);
-    // `createProject` navigates away on success and surfaces failures via the
-    // global error banner (same contract as importRepo).
     const entry = await createProject(parent, name.trim());
     if (entry) {
       setParent(null);

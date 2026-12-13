@@ -82,7 +82,6 @@ export function selectSelectedProject(state: AppState): ProjectEntry | null {
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
-      // Initial state
       projects: [],
       selectedProjectPath: null,
       discoveredRepos: [],

@@ -53,6 +53,33 @@ zero added or changed comments.
 
 The unchanged per-file ratchet rejected 1,339 comment occurrences in 34 files. Of those, 1,283 matched comment text in files from the target revision. The cleanup removed 1,343 comment-only lines. A syntax-token comparison confirmed that the source edits only removed comments and whitespace. The [module boundaries ADR](decisions/agent-session-and-queue-boundaries.md) records the invariants that span the extracted modules.
 
+## Desktop and execution state audit — 2026-12-13
+
+The tracked inventory started with 7,522 comments and 9,128 unique
+comment-only lines across 137 files. After cleanup it contained 7,033 comments
+and 8,646 comment-only lines. The pass changed 63 source and test files.
+
+| Classification | Comment tokens removed | Comment-only lines removed |
+| --- | ---: | ---: |
+| Tautology | 294 | 224 |
+| Stale | 59 | 81 |
+| Decision Record | 136 | 177 |
+| Excuse | 0 | 0 |
+| **Total** | **489** | **482** |
+
+The counts exclude braces around JSX comments and whitespace. Removing
+trailing comments left their code lines in place. The ratchet initially
+flagged two PRD status comments and passed after the cleanup.
+
+- [Queue and PRD editing](decisions/agent-session-and-queue-boundaries.md) covers plan replacement, dependency defaults, and preserving the PRD body during a board move.
+- [Operational recovery](epics/execution-foundations/operational-recovery.md) covers SQLite ownership, progress fallback, and interrupted legacy migration.
+- [Rail and drawer status](decisions/rail-and-drawer-run-status.md) distinguishes the current readiness badge from the intended per-plan read state.
+
+Retained the compatibility notes in `src/hooks/useRunQueueEvents.ts` while
+both event topics are emitted. The historical timeout explanation in
+`src/components/detail/Chat.tsx` needs incident evidence before classifying
+it. No implementation workaround was removed and no issue was filed.
+
 ## Decision records and tracked follow-ups
 
 - CI coverage, release signing, the smoke test contract, and generated bindings.

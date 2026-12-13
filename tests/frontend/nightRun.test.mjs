@@ -232,12 +232,10 @@ test("hasQueueablePhases: mirrors EpicsPanel's picker gate (!done && !noId)", ()
   // Checked off or done in history → not queueable.
   assert.equal(hasQueueablePhases([epicWithLoops([loop("p/t", true)])]), false);
   assert.equal(hasQueueablePhases([epicWithLoops([loop("p/t", false, true)])]), false);
-  // Any open ID'd loop anywhere in the tree qualifies…
   assert.equal(
     hasQueueablePhases([epicWithLoops([loop(null, true), loop("p/t2")])]),
     true,
   );
-  // …and an empty tree doesn't.
   assert.equal(hasQueueablePhases([]), false);
   assert.equal(hasQueueablePhases([epicWithLoops([])]), false);
 });

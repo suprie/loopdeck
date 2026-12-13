@@ -117,7 +117,6 @@ pub struct AgentResponse {
     pub usage: Option<UsageInfo>,
     /// Whether the final result event indicated an error.
     pub is_error: bool,
-    /// Wall-clock duration in milliseconds.
     pub duration_ms: u64,
 
     pub session_id: String,
@@ -255,7 +254,6 @@ pub enum ClaudeEvent {
         usage: Option<UsageInfo>,
         /// Whether this turn errored (from the `result` event).
         is_error: bool,
-        /// Wall-clock duration of the turn in milliseconds.
         duration_ms: u64,
         /// The session id (drives `--resume`). Present on all assistant turns.
         session_id: String,
@@ -270,7 +268,6 @@ pub enum ClaudeEvent {
         /// 1-based index of the attempt that's about to run (e.g. `2` for the
         /// first retry after the initial attempt).
         attempt: u32,
-        /// The configured maximum number of attempts.
         max_attempts: u32,
         /// The backoff duration in milliseconds that was slept before this event
         /// was emitted.
@@ -288,7 +285,6 @@ pub enum ClaudeEvent {
 pub struct AskUserQuestionOption {
     /// Short pickable text, e.g. `"suprie/ngopi-yuk"`.
     pub label: String,
-    /// Longer explanation of what the option entails.
     pub description: String,
 }
 
@@ -305,7 +301,6 @@ pub struct AskUserQuestionSpec {
     pub question: String,
     /// Short tag rendered as a chip above the question (e.g. `"GitHub Repo"`).
     pub header: String,
-    /// The selectable options.
     pub options: Vec<AskUserQuestionOption>,
     /// Whether the user may select multiple options (checkbox vs radio UX).
     #[serde(rename = "multiSelect")]

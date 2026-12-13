@@ -93,7 +93,6 @@ pub const RUN_PLAN_MAX_BYTES: u64 = 1024 * 1024;
 /// postmortem while leaving room for a real implementation/verification turn.
 pub const DEFAULT_RUN_PHASE_TOKEN_CAP: u64 = 500_000;
 
-/// Default maximum duration of one unattended phase.
 pub const DEFAULT_RUN_PHASE_WALL_CLOCK_SECS: u64 = 90 * 60;
 
 /// Default maximum duration of a whole overnight run.

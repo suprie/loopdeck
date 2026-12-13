@@ -97,7 +97,6 @@ fn payload_anchors(provider: &str, payload: &str) -> &'static [&'static str] {
     }
 }
 
-/// Count terminal events in one provider fragment.
 fn terminal_count(relative: &str, provider: &str) -> usize {
     let text = read_fixture(relative);
     non_empty_lines(&text)

@@ -188,7 +188,6 @@ where
         }
         match data.iter().position(|&b| b == b'\n') {
             Some(nl) => {
-                // The line ends within this chunk.
                 let consume = nl + 1;
                 if oversized || buf.len() + consume > max_bytes {
                     // Whole line is oversized — discard it (consume through the
@@ -732,7 +731,7 @@ impl ClaudeSession {
                         false
                     }
                     Some(event) => acc.ingest_event(event),
-                    None => continue, // not a recognized event line — skip silently
+                    None => continue,
                 };
 
                 if is_result {
@@ -885,7 +884,7 @@ impl ClaudeSession {
                 }
                 let stream_event = match parse_stream_line(trimmed) {
                     Some(ev) => ev,
-                    None => continue, // unrecognized line — skip
+                    None => continue,
                 };
 
                 // Claude includes usage on each assistant message, before the
@@ -1214,7 +1213,7 @@ fn poll_reap(child: &mut Child, window: Duration) -> bool {
     let deadline = Instant::now() + window;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return true, // reaped
+            Ok(Some(_)) => return true,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }

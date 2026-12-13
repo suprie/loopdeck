@@ -161,9 +161,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
 
   const idToTitle = useMemo(() => buildIdToTitle(epics), [epics]);
 
-  // Derived progress is a best-effort enrichment: a project still in legacy
-  // mode (no execution.yaml) has no snapshot, and the panel falls back to
-  // checkbox-derived counts. A fetch failure here must not break the epics view.
   const loadProgress = useCallback(async () => {
     try {
       const snapshot = await api.getProgressSnapshot(projectPath);
@@ -393,7 +390,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
 
   return (
     <div className="max-w-2xl">
-      {/* Active-loop banner */}
       {hasActiveLoop && (
         <div className="mb-4 rounded-lg border border-[var(--primary)]/30 bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] p-3">
           <div className="flex items-center gap-2 text-xs">
@@ -446,8 +442,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
         </div>
       </div>
 
-      {/* Unmatched execution records: an execution.yaml ID with no current
-          PRD checklist match — surfaced, never silently dropped. */}
       {progress && progress.unmatched.length > 0 && (
         <div className="mb-4 rounded-lg border border-[color-mix(in_oklab,var(--destructive)_35%,transparent)] bg-[color-mix(in_oklab,var(--destructive)_6%,transparent)] p-3">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
@@ -487,7 +481,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
             key={epic.slug}
             className="rounded-xl border border-border bg-card p-4"
           >
-            {/* Epic header */}
             <div className="mb-3 flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-foreground">{epic.title}</h3>
@@ -532,7 +525,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
               />
             )}
 
-            {/* Derived epic progress — from execution.yaml, not checkbox state */}
             {epicCount && epicFraction && (
               <div className="mb-3 flex items-center gap-2">
                 <Progress
@@ -548,7 +540,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
               </div>
             )}
 
-            {/* PRDs */}
             <div className="space-y-3">
               {epic.prds.map((prd) => {
                 const prdKey = `${epic.slug}/${prd.file}`;
@@ -562,7 +553,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                 return (
                 <div key={prd.file} className="rounded-lg border border-border/60 p-3">
                   <div className="flex items-center justify-between">
-                    {/* Tap to expand/collapse into Content + Checklist tabs */}
                     <button
                       onClick={() => setExpandedSpec(isExpanded ? null : prdKey)}
                       title={isExpanded ? "Collapse PRD" : "Expand PRD"}
@@ -612,7 +602,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                         </TabsTrigger>
                       </TabsList>
 
-                      {/* Content — full PRD markdown body, lazy-loaded */}
                       <TabsContent value="content">
                         <PrdContent projectPath={projectPath} relPath={prdKey} />
                       </TabsContent>
@@ -671,8 +660,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                                         {loop.title}
                                       </span>
 
-                                      {/* Derived execution/delivery state — from execution.yaml,
-                                          independent of the authored checkbox above */}
                                       {derived && (
                                         <DerivedStatusBadge
                                           execution={derived.execution}

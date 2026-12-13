@@ -82,7 +82,6 @@ function dateOnly(iso: string): string {
   return iso.slice(0, 10);
 }
 
-/** A structured loop from `execution.yaml`, keyed by stable ID. */
 function StructuredCard({
   loop,
   status,
@@ -319,7 +318,6 @@ export function LoopsPanel({ projectPath }: LoopsPanelProps) {
         setMode("structured");
         return;
       }
-      // No execution.yaml yet → legacy loops.md (or empty).
       setExec(null);
       const loops = await api.getLoops(projectPath);
       setStatus(loops);
@@ -414,7 +412,6 @@ export function LoopsPanel({ projectPath }: LoopsPanelProps) {
     );
   }
 
-  // Legacy mode (loops.md only) — render the legacy view + offer migration.
   return (
     <div className="max-w-2xl">
       {preview && (

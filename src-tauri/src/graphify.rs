@@ -55,9 +55,7 @@ const MAX_GOD_NODES: usize = 10;
 pub struct GraphifyStats {
     /// `false` when `graphify-out/graph.json` is missing or unparseable.
     pub present: bool,
-    /// Absolute count of nodes in the graph.
     pub node_count: u32,
-    /// Absolute count of links (edges) in the graph.
     pub edge_count: u32,
     /// Number of distinct `community` values across nodes.
     pub community_count: u32,

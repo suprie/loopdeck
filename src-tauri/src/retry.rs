@@ -153,8 +153,8 @@ mod tests {
     fn backoff_caps_at_limit() {
         // With a tiny cap, the growth saturates immediately.
         let raw = BACKOFF_BASE_MS.saturating_mul(u64::from(BACKOFF_FACTOR.saturating_pow(10)));
-        assert!(raw >= BACKOFF_CAP_MS); // would overshoot…
-        assert_eq!(raw.min(BACKOFF_CAP_MS), BACKOFF_CAP_MS); // …but is capped.
+        assert!(raw >= BACKOFF_CAP_MS);
+        assert_eq!(raw.min(BACKOFF_CAP_MS), BACKOFF_CAP_MS);
     }
 
     #[test]

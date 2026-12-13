@@ -86,7 +86,6 @@ export function SpecEditor({
 
   return (
     <Tabs defaultValue="write" className="flex h-full flex-col rounded-lg border border-border bg-surface">
-      {/* Header: filename + tab switcher */}
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <span className="font-mono text-[11px] text-muted-foreground">{filename}</span>
         <TabsList className="h-7">
@@ -109,12 +108,10 @@ export function SpecEditor({
         />
       </TabsContent>
 
-      {/* Preview */}
       <TabsContent value="preview" className="flex-1 overflow-y-auto m-0 px-4 py-3">
         <Markdown>{stripFrontmatter(content)}</Markdown>
       </TabsContent>
 
-      {/* Footer: save / cancel */}
       <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
         <button
           onClick={handleCancel}

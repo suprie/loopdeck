@@ -56,7 +56,6 @@ export interface StreamingState {
    * user-typed message).
    */
   pendingUserText: string | null;
-  /** Error banner text. */
   error: string | null;
   /**
    * Live task lifecycle state for the in-flight turn, keyed by task id.

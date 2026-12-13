@@ -17,9 +17,9 @@ uses the existing status endpoint and adds no new run-state value.
 
 The morning report indicator becomes eligible once the project leaves the
 overnight variant and a plan has a phase that progressed beyond queued.
-Track whether the report was opened by plan ID so a later plan can rearm the
-badge. The rail polls the same status endpoint as the drawer, for every visible
-door.
+The intended read state is per plan ID so a later plan can rearm the badge.
+The current rail only checks readiness. Opening the inline report in the run
+queue does not clear the badge.
 
 Keep the rail useful when the project count first exceeds its limit. Show
 recently active doors if there are no pins. Once projects are pinned, show

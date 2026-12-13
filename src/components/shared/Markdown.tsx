@@ -28,7 +28,6 @@ export function Markdown({ children }: { children: string }) {
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
         components={{
-          // Headings — tight, dev-tool feel.
           h1: (props) => <h1 className="text-base font-semibold tracking-tight mt-4 mb-2 first:mt-0" {...props} />,
           h2: (props) => <h2 className="text-sm font-semibold tracking-tight mt-4 mb-2 first:mt-0" {...props} />,
           h3: (props) => <h3 className="text-sm font-semibold mt-3 mb-1.5 first:mt-0" {...props} />,
@@ -36,7 +35,6 @@ export function Markdown({ children }: { children: string }) {
           h5: (props) => <h5 className="text-xs font-semibold uppercase tracking-wider mt-3 mb-1 first:mt-0" {...props} />,
           h6: (props) => <h6 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mt-3 mb-1 first:mt-0" {...props} />,
 
-          // Paragraphs and text.
           p: (props) => <p className="my-2 first:mt-0 last:mb-0" {...props} />,
           strong: (props) => <strong className="font-semibold text-foreground" {...props} />,
           em: (props) => <em className="italic" {...props} />,
@@ -77,7 +75,6 @@ export function Markdown({ children }: { children: string }) {
             );
           },
 
-          // Lists.
           ul: (props) => <ul className="my-2 ml-5 list-disc space-y-1 marker:text-muted-foreground" {...props} />,
           ol: (props) => <ol className="my-2 ml-5 list-decimal space-y-1 marker:text-muted-foreground" {...props} />,
           li: (props) => <li className="pl-1" {...props} />,
@@ -101,7 +98,6 @@ export function Markdown({ children }: { children: string }) {
               <input type={type} checked={checked} {...rest} />
             ),
 
-          // Blockquote.
           blockquote: (props) => (
             <blockquote
               className="my-2 pl-3 border-l-2 border-primary/40 text-muted-foreground italic"
@@ -109,7 +105,6 @@ export function Markdown({ children }: { children: string }) {
             />
           ),
 
-          // Horizontal rule.
           hr: () => <hr className="my-3 border-border" />,
 
           // Tables — GFM tables. Wrap in a scroll container so wide tables
@@ -128,7 +123,6 @@ export function Markdown({ children }: { children: string }) {
           ),
           td: (props) => <td className="px-2.5 py-1.5 border-b border-border/60 align-top" {...props} />,
 
-          // Code — distinguish inline from fenced.
           code: CodeBlock,
 
           // Pre — strip react-markdown's default <pre> since CodeBlock

@@ -24,6 +24,36 @@ remain repository files.
   Repository relocation and separate Git-directory layouts need a later
   stable-ID/alias migration.
 
+### Execution progress and legacy loops
+
+The Tauri commands and `loopdeck state` CLI share the Rust transitions for
+the current loop, queue and history. The caller owns persistence so the
+transition rules can run without a database, provider or clock. Saves check
+the expected revision. Dates use RFC 3339. A stable loop ID joins an execution
+record to its PRD item even when the displayed title changes.
+
+The compatibility flags `file_present` and `execution_file_present` distinguish
+saved execution state from an empty default. A SQLite record is sufficient.
+Progress uses recorded completion when available and falls back to a checked
+box or authored history for items without a record. The UI can still display
+epics if the progress request fails. It surfaces unmatched execution IDs for
+review and keeps authored checkboxes separate from delivery evidence.
+
+Migration preview reads the legacy `loops.md` without changing it. Either an
+existing execution snapshot or a legacy execution YAML file blocks a fresh
+migration. Match the exact title within the recorded epic and PRD when both
+are known. Otherwise search all PRDs for the exact title. Only a unique match
+can supply a stable ID. Report unmatched records and unconverted next steps
+in the preview. Report labels are for display only.
+
+On confirmation, recompute the preview in Rust and validate it. Reject an
+existing `loops.legacy.md` before saving so a rename cannot overwrite an
+older archive. Save the snapshot at expected revision zero, then rename
+`loops.md` to `loops.legacy.md` to preserve the complete original. A failed
+save leaves the source in place. If the process stops between the save and
+rename, the next apply finishes the pending rename when the source exists
+and the archive is absent. It then loads the saved state.
+
 ## Continue an unfinished queued loop
 
 After restart, the scheduler requeues running phases with a retained worktree

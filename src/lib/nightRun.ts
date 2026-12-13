@@ -199,8 +199,6 @@ export function formatDuration(secs: number): string {
   return `${secs}s`;
 }
 
-// ── Morning-report presentation (relocated from RunQueuePanel.tsx) ──────────
-
 export const VERDICT_LABEL: Record<PhaseVerdict, string> = {
   pass: "PASS",
   warn: "WARN",

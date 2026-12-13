@@ -65,7 +65,6 @@ export function DecisionsView() {
       }
 
       if (!cancelled) {
-        // Sort by date descending.
         all.sort((a, b) => b.date.localeCompare(a.date));
         setDecisions(all);
         setLoading(false);
@@ -140,7 +139,6 @@ export function DecisionsView() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Header */}
       <PageHeader
         title="Decisions"
         subtitle="Architectural notes captured across projects"
@@ -156,7 +154,6 @@ export function DecisionsView() {
 
       {hasData && !loading && (
         <div className="shrink-0 px-6 py-2.5 border-b border-border/50 bg-surface/30 flex items-center gap-3 flex-wrap">
-          {/* Search */}
           <div className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-sm">
             <Search className="size-3.5 text-muted-foreground shrink-0" />
             <input
@@ -201,7 +198,6 @@ export function DecisionsView() {
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Loading */}
         {loading && (
           <div className="flex flex-col items-center justify-center py-20 gap-4 text-muted-foreground">
             <Loader2 className="size-8 animate-spin" />
@@ -209,7 +205,6 @@ export function DecisionsView() {
           </div>
         )}
 
-        {/* Error */}
         {error && !loading && (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm">
@@ -219,7 +214,6 @@ export function DecisionsView() {
           </div>
         )}
 
-        {/* Empty: no decisions at all */}
         {!loading && !error && !hasData && (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Lightbulb size={40} className="text-muted-foreground/20 mb-4" />
@@ -237,7 +231,6 @@ export function DecisionsView() {
           </div>
         )}
 
-        {/* Empty: filtered to nothing */}
         {!loading && !error && hasData && !hasFiltered && (
           <div className="flex flex-col items-center justify-center py-20 text-center text-muted-foreground">
             <Search size={32} className="opacity-20 mb-3" />
@@ -255,7 +248,6 @@ export function DecisionsView() {
           </div>
         )}
 
-        {/* Decision list grouped by month */}
         {!loading && !error && hasFiltered && (
           <div className="mx-auto w-full max-w-3xl space-y-6 px-8 py-8">
             {grouped.map(([month, ds]) => (
@@ -282,7 +274,6 @@ export function DecisionsView() {
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
-                              {/* Project chip + date */}
                               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                                 <GitBranch className="size-3" />
                                 {d.projectName}
@@ -291,12 +282,10 @@ export function DecisionsView() {
                                 </span>
                               </div>
 
-                              {/* Title */}
                               <h3 className="mt-2 text-sm font-semibold tracking-tight text-foreground leading-snug">
                                 {d.title}
                               </h3>
 
-                              {/* Context preview (collapsed) */}
                               {!isExpanded && (
                                 <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground line-clamp-2">
                                   {d.context}
@@ -304,7 +293,6 @@ export function DecisionsView() {
                               )}
                             </div>
 
-                            {/* Status badge + chevron */}
                             <div className="flex shrink-0 items-center gap-2">
                               <span
                                 className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${
@@ -321,7 +309,6 @@ export function DecisionsView() {
                             </div>
                           </div>
 
-                          {/* Expanded body */}
                           {isExpanded && (
                             <div className="mt-3 space-y-2.5 border-t border-border/50 pt-3 text-xs leading-relaxed">
                               <div>

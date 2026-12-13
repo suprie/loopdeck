@@ -127,14 +127,12 @@ export function KnowledgeGraphPanel({ projectPath }: KnowledgeGraphPanelProps) {
         </button>
       </div>
 
-      {/* Stats grid */}
       <div className="grid grid-cols-3 gap-3 mb-5">
         <StatCard label="Nodes" value={stats.node_count} />
         <StatCard label="Edges" value={stats.edge_count} />
         <StatCard label="Communities" value={stats.community_count} />
       </div>
 
-      {/* Confidence breakdown */}
       {confidenceTotal > 0 && (
         <div className="rounded-xl border border-border bg-card p-4 mb-5">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-3">
@@ -177,7 +175,6 @@ export function KnowledgeGraphPanel({ projectPath }: KnowledgeGraphPanelProps) {
         </div>
       )}
 
-      {/* God nodes */}
       {stats.god_nodes.length > 0 && (
         <div className="rounded-xl border border-border bg-card p-4 mb-5">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-3">
@@ -197,7 +194,6 @@ export function KnowledgeGraphPanel({ projectPath }: KnowledgeGraphPanelProps) {
         </div>
       )}
 
-      {/* Open affordances */}
       <div className="flex flex-wrap gap-2">
         {stats.html_path && (
           <PanelButton

@@ -58,7 +58,6 @@ export interface ChatProps {
   /** Canonical project root path — used to resolve `@`-mention file paths in
    *  the composer's autocomplete (relative to this directory). */
   projectPath: string;
-  /** Completed conversation turns to display. */
   turns: ConversationTurn[];
   /**
    * Currently accumulating streaming content blocks, in arrival order
@@ -112,7 +111,6 @@ export interface ChatProps {
    * already downscaled and base64-encoded. Empty for a plain text message.
    */
   onSend: (text: string, attachments: Attachment[]) => void;
-  /** Called when the user clears the error banner. */
   onClearError?: () => void;
   /** Whether the composer and Start button should be disabled. */
   disabled?: boolean;
@@ -285,7 +283,6 @@ function TurnBubble({
 
   return (
     <div className={`flex gap-2.5 ${isUser ? "flex-row-reverse" : ""}`}>
-      {/* Avatar */}
       <div
         className={`size-7 shrink-0 rounded-full grid place-items-center ${
           isUser
@@ -296,7 +293,6 @@ function TurnBubble({
         {isUser ? <User className="size-3.5" /> : <Bot className="size-3.5" />}
       </div>
 
-      {/* Bubble */}
       <div
         className={`min-w-0 max-w-[85%] rounded-lg px-3.5 py-2.5 ${
           isUser
@@ -308,7 +304,6 @@ function TurnBubble({
                 : "bg-card border border-border text-foreground"
         }`}
       >
-        {/* Meta row for assistant turns: error flag / duration / usage. */}
         {!isUser && (
           <div className="flex items-center gap-2 mb-1 flex-wrap">
             {turn.interrupt_kind === "stopped" && (
@@ -636,7 +631,6 @@ function StreamingBubble({
 
   return (
     <div className="flex gap-2.5">
-      {/* Avatar — spinner while streaming, Bot once the Result arrives. */}
       <div className="size-7 shrink-0 rounded-full grid place-items-center bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] text-[var(--primary)]">
         {isComplete ? (
           <Bot className="size-3.5" />
@@ -645,7 +639,6 @@ function StreamingBubble({
         )}
       </div>
 
-      {/* Bubble */}
       <div
         className={`min-w-0 max-w-[85%] rounded-lg px-3.5 py-2.5 ${
           isOverload
@@ -655,7 +648,6 @@ function StreamingBubble({
               : "bg-card border border-border text-foreground"
         }`}
       >
-        {/* Meta row — usage / duration appear once the Result arrives. */}
         {isComplete && (
           <div className="flex items-center gap-2 mb-1 flex-wrap">
             {isError && (
@@ -693,7 +685,6 @@ function StreamingBubble({
           </div>
         )}
 
-        {/* Ordered content blocks — rendered exactly as they arrived. */}
         {hasContent ? (
           <BlockList
             blocks={blocks}
@@ -706,7 +697,6 @@ function StreamingBubble({
           </p>
         )}
 
-        {/* Busy indicator — shown until the Result arrives. */}
         {!isComplete && (
           <div className="flex items-center gap-2 mt-2 text-[10px] text-muted-foreground">
             <Loader2 className="size-3 animate-spin" />
@@ -1028,7 +1018,6 @@ export function Chat({
         }}
         className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1"
       >
-        {/* Empty state */}
         {isEmpty && (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <Bot size={32} className="text-muted-foreground/30 mb-3" />
@@ -1122,7 +1111,6 @@ export function Chat({
             />
           )}
 
-        {/* Streaming bubble — live token accumulation via Channel */}
         {isStreaming && (
           <StreamingBubble
             blocks={streamingBlocks ?? []}
@@ -1131,7 +1119,6 @@ export function Chat({
           />
         )}
 
-        {/* Busy indicator when awaiting the first token. */}
         {busy && !isStreaming && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground pl-1">
             <Loader2 className="size-3.5 animate-spin" />

@@ -148,7 +148,6 @@ export function Settings() {
 
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-8">
         <div className="mx-auto w-full max-w-2xl">
-          {/* Section heading */}
           <div className="mb-4 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             <Settings2 className="size-3.5" />
             Agent Configuration
@@ -189,7 +188,6 @@ export function Settings() {
               </div>
             ) : (
               <>
-                {/* Auth Token */}
                 <Field
                   label="Auth Token"
                   hint="Your API key, stored locally in an owner-only file — never written to the registry. Leave blank to keep the stored token; type a new value to replace it."
@@ -235,7 +233,6 @@ export function Settings() {
                   ) : null}
                 </Field>
 
-                {/* Base URL */}
                 <Field label="Base URL" hint="Provider endpoint. Leave blank for default Anthropic API.">
                   <Input
                     type="text"
@@ -247,7 +244,6 @@ export function Settings() {
               </>
             )}
 
-            {/* Model + Effort row */}
             <div className="grid grid-cols-2 gap-4">
               <Field
                 label="Model"
@@ -326,7 +322,6 @@ export function Settings() {
             </div>
           </div>
 
-          {/* Save */}
           <div className="mt-6 flex items-center gap-3">
             <button
               onClick={handleSave}

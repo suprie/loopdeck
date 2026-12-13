@@ -118,7 +118,6 @@ test("morningReportReady needs a plan with at least one terminal phase", () => {
 });
 
 test("morningReportReady is false while the night variant owns the state", () => {
-  // Active run.
   assert.equal(
     morningReportReady({ plan: { phases: [{ status: "completed" }] }, active: true }),
     false,

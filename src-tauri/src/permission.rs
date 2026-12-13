@@ -49,7 +49,6 @@ impl Decision {
         }
     }
 
-    /// True when this is a `Deny`.
     #[cfg(test)]
     pub fn is_deny(&self) -> bool {
         matches!(self, Decision::Deny(_))
@@ -333,7 +332,7 @@ fn analyze_stage(argv: &[String]) -> Option<String> {
     if argv.is_empty() {
         return None;
     }
-    let mut argv = argv; // borrow
+    let mut argv = argv;
     let mut peeled = 0;
 
     // Peel privilege / indirection wrappers one level deep.
@@ -732,7 +731,6 @@ mod tests {
         // Word boundary: the prefix must end at an argument boundary.
         assert!(!policy.role_allows("Bash", &json!({ "command": "cargo testday" })));
         assert!(!policy.role_allows("Bash", &json!({ "command": "cargo build" })));
-        // Bash rules never apply to other tools.
         assert!(!policy.role_allows("Edit", &json!({})));
     }
 
@@ -889,7 +887,6 @@ mod tests {
             let dec = policy.decide(tool, &input);
             assert!(matches!(dec, Decision::Deny(_)), "{cmd} should be denied");
         }
-        // Force push variants.
         assert!(matches!(
             policy.decide(
                 "Bash",

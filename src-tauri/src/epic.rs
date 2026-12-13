@@ -90,7 +90,6 @@ pub struct Epic {
 pub struct Prd {
     /// PRD slug — the `prd:` frontmatter field (filename without `.md`).
     pub slug: String,
-    /// Parent epic slug.
     pub epic: String,
     pub status: String,
     pub description: String,
@@ -527,13 +526,6 @@ pub(crate) fn unique_loop_location(
     Ok((file.clone(), location.clone()))
 }
 
-/// Set a PRD's `status:` frontmatter field, rewriting only that line.
-///
-/// Restricted to the [`PrdFrontmatter`] status vocabulary (`proposed`,
-/// `accepted`, `completed`) so a stray typo can't corrupt the field the
-/// epics view badges on. The `status:` search is bounded to the frontmatter
-/// fence (before the second `---`) so a PRD whose body happens to contain a
-/// `status:` line (e.g. in a code block) is never mistaken for the field.
 pub fn set_prd_status(
     repo_path: &Path,
     epic_slug: &str,
@@ -767,7 +759,6 @@ fn replace_current_section(content: &str, new_current: &str) -> String {
 
     for line in content.lines() {
         if line.starts_with("## ") {
-            // Leaving whatever section we were in.
             if in_current {
                 // We just finished replacing Current; emit nothing for the
                 // original Current lines (they were already skipped).

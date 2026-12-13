@@ -125,7 +125,6 @@ fn scan_directory_bounded(
     let mut entries_visited: usize = 0;
     let mut truncated = false;
 
-    // Walk the directory tree
     for entry in walkdir::WalkDir::new(&canonical_root)
         .max_depth(max_depth as usize)
         .follow_links(false)
@@ -156,7 +155,6 @@ fn scan_directory_bounded(
 
         let entry = entry?;
 
-        // Only examine directories
         if !entry.file_type().is_dir() {
             continue;
         }
@@ -265,7 +263,6 @@ fn scan_directory_bounded(
         }
     }
 
-    // Sort by name
     repos.sort_by_key(|a| a.name.to_lowercase());
 
     let elapsed = start.elapsed();
@@ -330,7 +327,6 @@ pub fn quick_scan_directory(path: &Path) -> (String, Vec<String>, bool) {
     (name, markers, has_readme)
 }
 
-/// Detect the technology stack from marker files.
 pub fn detect_stack(markers: &[String]) -> String {
     let mut stacks: Vec<&str> = Vec::new();
 
@@ -503,7 +499,7 @@ mod tests {
         let result = scan_directory(&PathBuf::from("/nonexistent/path/12345"), 5);
         assert!(result.is_err());
         match result {
-            Err(AppError::InvalidPath(_)) => {} // expected
+            Err(AppError::InvalidPath(_)) => {}
             _ => panic!("Expected InvalidPath error"),
         }
     }

@@ -224,7 +224,6 @@ export function ProjectDrawer() {
             <StuckPermissionCallout projectPath={project.path} />
             <StuckPlanCallout projectPath={project.path} />
 
-            {/* Top-level tab rail */}
             <nav className="flex shrink-0 items-center gap-1 border-b border-border px-4">
               {TABS.map((tab) => {
                 const active = topLevelTab(activeTab) === tab.id;

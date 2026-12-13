@@ -42,7 +42,6 @@ export function SpecEditorPage({ relPath }: SpecEditorPageProps) {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Header: back button + breadcrumb */}
       <div className="flex items-center gap-3 border-b border-border px-4 py-3">
         <button
           onClick={handleCancel}
@@ -56,7 +55,6 @@ export function SpecEditorPage({ relPath }: SpecEditorPageProps) {
         <span className="font-mono text-xs text-muted-foreground">{relPath}</span>
       </div>
 
-      {/* Full-height editor */}
       <div className="flex-1 overflow-hidden p-4">
         <SpecEditor
           projectPath={projectPath}

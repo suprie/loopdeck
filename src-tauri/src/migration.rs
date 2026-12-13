@@ -1,21 +1,3 @@
-//! Migration from legacy `.loopdeck/loops.md` to structured
-//! `.loopdeck/execution.yaml` (milestone 0.2.1, Phase 4).
-//!
-//! Exact-match, no-fuzzy identity migration. Each legacy Current/History record
-//! is matched to a PRD checklist loop (stable ID) by exact `(epic, prd, title)`
-//! when the record carries the promote-bridge `**Epic**`/`**PRD**` back-reference,
-//! else by exact title-only equality across every PRD. Exactly one match assigns
-//! the ID; zero or many leave the record **unmatched**.
-//!
-//! Unmatched records are preserved verbatim in `loops.legacy.md` (the renamed
-//! original — no data loss) and surfaced in the preview report; they are never
-//! written to `execution.yaml` (no schema change to the canonical store).
-//!
-//! `build_preview` is pure (no I/O) so the test matrix can exercise matching
-//! without touching disk; `apply` is the crash-safe, idempotent write path. The
-//! IPC layer (`commands::execution`) and the `loopdeck state migrate` CLI wrap
-//! this module — no transition logic is duplicated.
-
 use crate::epic;
 use crate::error::AppError;
 use crate::execution::{
@@ -64,9 +46,6 @@ pub struct LegacyLoops {
     pub history: Vec<LegacyLoopRecord>,
 }
 
-/// A legacy record that could not be mapped to exactly one PRD loop, surfaced
-/// for reconciliation. Its text lives on in `loops.legacy.md`; it is NOT written
-/// to `execution.yaml`. The `label` is a synthetic report reference only.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UnmatchedRecord {
     pub label: String,
@@ -85,29 +64,22 @@ pub struct UnconvertedNextStep {
     pub checked: bool,
 }
 
-/// The migration preview: the planned `execution.yaml` plus everything that
-/// could not be mapped. Read-only — computing it writes nothing.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MigrationPreview {
     /// The structured state that would be written on confirmation.
     pub planned: ExecutionState,
-    /// True when the Current loop mapped to a stable ID.
     pub current_matched: bool,
-    /// Count of History records that mapped.
     pub matched_history: usize,
     /// Legacy records that did not map (reconciliation panel).
     pub unmatched: Vec<UnmatchedRecord>,
     /// Next Steps that could not become queue entries (preserved text).
     pub unconverted_next_steps: Vec<UnconvertedNextStep>,
-    /// `true` when `execution.yaml` already exists — migration is unavailable.
     pub execution_yaml_present: bool,
     /// `true` when a `loops.md` was found.
     pub loops_md_present: bool,
 }
 
 impl MigrationPreview {
-    /// Migration is available iff a `loops.md` exists and the project is not yet
-    /// structured (`execution.yaml` absent).
     pub fn available(&self) -> bool {
         self.loops_md_present && !self.execution_yaml_present
     }
@@ -411,7 +383,6 @@ fn build_preview(legacy: &LegacyLoops, spec: &[SpecEntry], now: DateTime<Utc>) -
         format!("legacy/{label_n}")
     };
 
-    // Current → ActiveLoop (or unmatched).
     if let Some(rec) = &legacy.current {
         match match_legacy(rec, spec) {
             MatchOutcome::Matched { id, origin } if !seen.contains(&id) => {
@@ -447,7 +418,6 @@ fn build_preview(legacy: &LegacyLoops, spec: &[SpecEntry], now: DateTime<Utc>) -
         }
     }
 
-    // History → HistoryLoop (or unmatched).
     for rec in &legacy.history {
         match match_legacy(rec, spec) {
             MatchOutcome::Matched { id, origin } if !seen.contains(&id) => {
@@ -560,11 +530,6 @@ fn parse_legacy_dt(s: &str, fallback: DateTime<Utc>) -> DateTime<Utc> {
     fallback
 }
 
-/// Compute the migration preview for a project. Read-only — writes nothing.
-///
-/// Short-circuits to `available() == false` when `execution.yaml` already exists
-/// (the project is already structured; a lingering `loops.md` is a legacy
-/// artifact, not something to re-migrate).
 pub fn preview(repo_path: &Path, now: DateTime<Utc>) -> Result<MigrationPreview, AppError> {
     let exec_path = execution::execution_path(repo_path);
     let loops_path = memory::loops_md_path(repo_path);
@@ -597,26 +562,11 @@ pub fn preview(repo_path: &Path, now: DateTime<Utc>) -> Result<MigrationPreview,
     Ok(p)
 }
 
-/// Perform the confirmed migration: recompute the preview **server-side**
-/// (never trust a client-supplied snapshot), validate, atomically write
-/// `execution.yaml`, then rename `loops.md` → `loops.legacy.md`.
-///
-/// Crash-safe ordering: write `execution.yaml` first (validated + atomic), then
-/// `fs::rename` (POSIX-atomic). At every crash point the worst case is the
-/// "both exist" state that detection treats as execution-authoritative, and a
-/// re-run completes the rename idempotently (see below). The original content is
-/// never lost: it is the rename target.
-///
-/// **Idempotent** against the crash window: if `execution.yaml` exists and
-/// `loops.md` is still present without a `loops.legacy.md`, this just finishes
-/// the rename and returns the current structured state. A fully-migrated project
-/// (`loops.md` absent) returns its current state with no rewrite.
 pub fn apply(repo_path: &Path, now: DateTime<Utc>) -> Result<ExecutionState, AppError> {
     let exec_path = execution::execution_path(repo_path);
     let loops_path = memory::loops_md_path(repo_path);
     let legacy_path = repo_path.join(".loopdeck").join("loops.legacy.md");
 
-    // Already structured — reconcile any half-finished rename, then return.
     if exec_path.exists() || crate::operational_store::has_document(repo_path, "execution")? {
         if loops_path.exists() && !legacy_path.exists() {
             std::fs::rename(&loops_path, &legacy_path)?;
@@ -624,17 +574,12 @@ pub fn apply(repo_path: &Path, now: DateTime<Utc>) -> Result<ExecutionState, App
         return execution::load(repo_path).map(|loaded| loaded.state);
     }
 
-    // Fresh migration needs a loops.md.
     if !loops_path.exists() {
         return Err(AppError::ExecutionState(
             "no .loopdeck/loops.md to migrate".to_string(),
         ));
     }
 
-    // Never replace a backup from an earlier migration. On Unix, rename(2)
-    // replaces an existing destination, so discovering this only after writing
-    // execution.yaml would both destroy the preserved snapshot and leave a
-    // partially migrated project.
     if legacy_path.exists() {
         return Err(AppError::ExecutionState(
             ".loopdeck/loops.legacy.md already exists; move or reconcile it before migrating"
@@ -642,19 +587,14 @@ pub fn apply(repo_path: &Path, now: DateTime<Utc>) -> Result<ExecutionState, App
         ));
     }
 
-    // Recompute server-side and validate before touching disk.
     let content = limits::read_bounded_to_string(&loops_path, limits::SPEC_MAX_BYTES)?;
     let legacy = parse_loops_for_migration(&content);
     let spec = build_spec_index(repo_path);
     let planned = build_preview(&legacy, &spec, now).planned;
     planned.validate()?;
 
-    // 1. Atomic write execution.yaml (validates again + OCC revision 0; no
-    //    primary to back up yet). A failure here leaves loops.md untouched.
     execution::save(repo_path, &planned, 0)?;
 
-    // 2. Rename loops.md → loops.legacy.md. A crash here is recovered by the
-    //    idempotent branch above on the next apply.
     std::fs::rename(&loops_path, &legacy_path)?;
 
     Ok(planned)
@@ -889,7 +829,6 @@ mod tests {
             .unmatched
             .iter()
             .any(|u| u.section == "history" && u.reason == "duplicate id"));
-        // And the planned state must be valid.
         assert!(p.planned.validate().is_ok());
     }
 

@@ -59,7 +59,6 @@ export function TaskPanel({ projectPath }: { projectPath: string }) {
       >
         <ListTodo className="size-3.5 shrink-0 text-primary" />
         <span className="text-xs font-semibold flex-1">Tasks</span>
-        {/* Progress badge: done/total, with a subtle bar when there's >1. */}
         <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
           {done}/{total}
         </span>
@@ -92,7 +91,6 @@ export function TaskPanel({ projectPath }: { projectPath: string }) {
   );
 }
 
-/** A single task row with a status-coloured glyph and the subject. */
 function TaskRow({ task }: { task: TaskRecord }) {
   const { icon, cls } = statusVisual(task.status);
   return (
@@ -113,7 +111,6 @@ function TaskRow({ task }: { task: TaskRecord }) {
   );
 }
 
-/** Pick the glyph icon for a task status. */
 function statusVisual(status: string): { icon: React.ReactNode; cls: string } {
   switch (status) {
     case "completed":

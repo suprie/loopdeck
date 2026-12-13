@@ -51,7 +51,6 @@ export function AskUserQuestionCard({
     return single[q.question] != null;
   }
 
-  /** Toggle a multi-select option on/off. */
   function toggleMulti(question: string, label: string) {
     setMulti((prev) => {
       const next = new Set(prev[question] ?? []);

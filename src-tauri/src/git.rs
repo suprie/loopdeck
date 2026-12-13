@@ -291,7 +291,6 @@ pub fn worktree_add_existing(
     })
 }
 
-/// Whether a local branch exists.
 pub fn branch_exists(repo_path: &Path, branch: &str) -> bool {
     let Some(mut command) = git_command(repo_path) else {
         return false;
@@ -633,7 +632,6 @@ pub struct GitInfo {
     /// ISO 8601 timestamp of the last git commit, or None if no commits / no git.
     pub last_commit_date: Option<String>,
     pub last_commit_message: Option<String>,
-    /// Whether the working tree has uncommitted changes.
     pub is_dirty: bool,
     /// ISO 8601 timestamp of the most recently modified tracked file.
     /// Fallback: newest filesystem modification time (skipping ignorable dirs).
@@ -681,7 +679,6 @@ pub fn check_git_info(path: &Path) -> GitInfo {
         uncommitted,
     }
 }
-/// Get the commit message from last git commit.
 fn last_commit_message(repo_path: &Path) -> Option<String> {
     let mut cmd = git_command(repo_path)?;
     let output = cmd.args(["log", "-1", "--format=%s"]).output().ok()?;
@@ -1079,7 +1076,6 @@ mod tests {
     fn test_git_repo_with_commits() {
         let dir = create_temp_dir();
 
-        // Init git repo and make a commit
         let _ = Command::new("git")
             .args(["-C"])
             .arg(&dir)
@@ -1087,7 +1083,6 @@ mod tests {
             .output()
             .unwrap();
 
-        // Configure git user for test
         let _ = Command::new("git")
             .args(["-C"])
             .arg(&dir)
@@ -1117,7 +1112,7 @@ mod tests {
 
         let info = check_git_info(&dir);
         assert!(info.last_commit_date.is_some());
-        assert!(!info.is_dirty); // clean working tree
+        assert!(!info.is_dirty);
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1254,13 +1249,12 @@ mod tests {
             .output()
             .unwrap();
 
-        // Make an uncommitted change
         let mut file = fs::File::create(dir.join("uncommitted.txt")).unwrap();
         file.write_all(b"dirty").unwrap();
 
         let info = check_git_info(&dir);
         assert!(info.last_commit_date.is_some());
-        assert!(info.is_dirty); // has untracked/uncommitted file
+        assert!(info.is_dirty);
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1348,11 +1342,9 @@ mod tests {
         fs::write(dir.join("a.txt"), "a").unwrap();
         commit(&dir, "init");
 
-        // Clean → zero stats
         let info = check_git_info(&dir);
         assert_eq!(info.uncommitted, UncommittedStats::default());
 
-        // Dirty → non-zero files
         fs::write(dir.join("b.txt"), "b").unwrap();
         let info = check_git_info(&dir);
         assert_eq!(info.uncommitted.files, 1);

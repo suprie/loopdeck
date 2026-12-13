@@ -16,10 +16,6 @@
 //! loopdeck state migrate [--yes] [--path <dir>]
 //! ```
 //!
-//! `migrate` (Phase 4) prints a read-only legacy→structured migration preview;
-//! `--yes` performs it (writes `execution.yaml`, renames `loops.md` →
-//! `loops.legacy.md`). It reuses the `migration` domain — no duplicated logic.
-//!
 //! `--path` defaults to the current directory (skills/hooks run from the
 //! project root). Errors print to stderr; the process exits non-zero.
 
@@ -86,8 +82,6 @@ enum StateCli {
         promote_next: bool,
         path: PathBuf,
     },
-    /// Phase 4: migrate legacy `loops.md` → structured `execution.yaml`.
-    /// `yes == false` prints a read-only preview; `true` performs the migration.
     Migrate {
         yes: bool,
         path: PathBuf,
@@ -295,9 +289,6 @@ fn fmt_err(e: AppError) -> String {
     e.to_string()
 }
 
-/// Print a human-readable migration preview to stdout. Unmatched records are
-/// listed so the user sees exactly what will NOT be carried into execution.yaml
-/// (it stays in loops.legacy.md). Read-only — never writes.
 fn print_migration_preview(p: &MigrationPreview) {
     if p.execution_yaml_present {
         println!("migration not available: execution.yaml already exists (already structured).");
@@ -399,7 +390,6 @@ mod tests {
 
     #[test]
     fn parse_complete_defaults_and_flags() {
-        // Default: promote_next true, no commit.
         let (commit, promote_next, path) = match parse_state_cli(&[s("complete")]).unwrap() {
             StateCli::Complete {
                 commit,
@@ -412,7 +402,6 @@ mod tests {
         assert!(promote_next);
         assert_eq!(path, PathBuf::from("."));
 
-        // --commit + --no-promote-next.
         let (commit, promote_next) = match parse_state_cli(&[
             s("complete"),
             s("--commit"),
@@ -453,7 +442,6 @@ mod tests {
 
     #[test]
     fn parse_migrate_preview_and_yes() {
-        // Preview (no --yes).
         match parse_state_cli(&[s("migrate"), s("--path"), s("/r")]).unwrap() {
             StateCli::Migrate { yes, path } => {
                 assert!(!yes);
@@ -461,7 +449,6 @@ mod tests {
             }
             _ => panic!("expected Migrate"),
         }
-        // Apply (--yes), inline path.
         match parse_state_cli(&[s("migrate"), s("--yes"), s("--path=/r")]).unwrap() {
             StateCli::Migrate { yes, path } => {
                 assert!(yes);
@@ -469,7 +456,6 @@ mod tests {
             }
             _ => panic!("expected Migrate"),
         }
-        // -y short form.
         match parse_state_cli(&[s("migrate"), s("-y")]).unwrap() {
             StateCli::Migrate { yes, path } => {
                 assert!(yes);
@@ -481,16 +467,11 @@ mod tests {
 
     #[test]
     fn parse_errors() {
-        // No subcommand.
         assert!(parse_state_cli(&[]).is_err());
-        // Unknown subcommand.
         let err = parse_state_cli(&[s("frobnicate")]).unwrap_err();
         assert!(err.contains("unknown subcommand"));
-        // promote without an id.
         assert!(parse_state_cli(&[s("promote")]).is_err());
-        // --path with no value.
         assert!(parse_state_cli(&[s("show"), s("--path")]).is_err());
-        // --commit with no value.
         assert!(parse_state_cli(&[s("complete"), s("--commit")]).is_err());
     }
 

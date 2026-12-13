@@ -24,7 +24,6 @@ def main():
     tool_input = data.get("tool_input", {})
     skill_name = tool_input.get("skill", "")
 
-    # Only fire for loopdeck:orchestrator
     if tool_name != "Skill" or skill_name != "loopdeck:orchestrator":
         pass_through()
         return 0
@@ -43,7 +42,6 @@ def main():
     else:
         task = "Orchestrating feature implementation"
 
-    # Truncate to max length
     if len(task) > MAX_TASK_LENGTH:
         task = task[: MAX_TASK_LENGTH - 1] + "…"
 

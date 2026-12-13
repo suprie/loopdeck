@@ -191,12 +191,10 @@ pub fn run() {
             task_run::stop_local_task,
             task_run::answer_local_task,
             task_run::local_task_diff,
-            // Composer + scan (composer.rs)
             commands::composer::list_dir_entries,
             commands::composer::search_project_files,
             commands::composer::list_skills,
             commands::composer::scan_directory,
-            // Project management (project.rs)
             commands::project::import_project,
             commands::project::create_project,
             commands::project::list_projects,
@@ -211,7 +209,6 @@ pub fn run() {
             commands::project::rescan_project,
             commands::project::refresh_skills,
             commands::project::get_graphify_stats,
-            // Decisions / loops / epics / specs (epics.rs)
             commands::epics::get_decisions,
             commands::epics::get_loops,
             commands::epics::get_epics,
@@ -225,7 +222,6 @@ pub fn run() {
             commands::epics::set_prd_order,
             commands::epics::read_spec_file,
             commands::epics::write_spec_file,
-            // Structured execution state (execution.rs) — 0.2.1
             commands::execution::get_execution_state,
             commands::execution::promote_loop_by_id,
             commands::execution::complete_current_loop,
@@ -250,7 +246,6 @@ pub fn run() {
             commands::run_queue::recovery::get_phase_recovery,
             commands::run_queue::recovery::relink_delivered_phase,
             commands::run_queue::recovery::requeue_failed_run_phases,
-            // Delivery reconciliation (prd-verified-delivery-reconciliation)
             commands::delivery::get_delivery_report,
             commands::delivery::run_delivery_rubric,
             commands::delivery::detect_external_worktrees,
@@ -259,7 +254,6 @@ pub fn run() {
             commands::run_queue::interview::run_phase_interview,
             commands::run_queue::interview::run_batch_phase_interviews,
             commands::run_queue::interview::skip_phase_interview,
-            // Agent config + auth token + diagnostics (config_cmds.rs)
             commands::config_cmds::get_agent_config,
             commands::config_cmds::set_agent_config,
             commands::config_cmds::clear_auth_token,
@@ -272,7 +266,6 @@ pub fn run() {
             commands::config_cmds::set_default_agent_config,
             commands::config_cmds::get_log_info,
             commands::config_cmds::reveal_log_dir,
-            // Agent / Claude session (agent.rs)
             commands::agent::agent_start_loop,
             commands::agent::agent_start_loop_streaming,
             multi_agent::agent_start_multi_loop_streaming,

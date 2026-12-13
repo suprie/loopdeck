@@ -264,7 +264,6 @@ fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError
             continue;
         }
 
-        // Collect non-empty lines for the paragraph
         if trimmed.is_empty() {
             // Empty line — if we have content, end the paragraph
             if !paragraph_lines.is_empty() {
@@ -291,7 +290,6 @@ fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError
                 continue;
             }
             paragraph_lines.push(trimmed);
-            // Collect up to 3 lines for the description preview
             if paragraph_lines.len() >= 3 {
                 break;
             }
@@ -355,7 +353,6 @@ mod tests {
         let (dir, name) = create_temp_repo();
         let markers = vec!["go.mod".to_string()];
 
-        // First bootstrap
         let meta1 = bootstrap_project(&dir, &name, &markers, false).unwrap();
 
         // Second bootstrap should load existing (not overwrite)
@@ -385,7 +382,7 @@ mod tests {
         let result = load_project(&PathBuf::from("/tmp/does-not-exist-12345"));
         assert!(result.is_err());
         match result {
-            Err(AppError::ProjectNotFound(_)) => {} // expected
+            Err(AppError::ProjectNotFound(_)) => {}
             _ => panic!("Expected ProjectNotFound error"),
         }
     }

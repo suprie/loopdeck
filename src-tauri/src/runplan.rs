@@ -294,7 +294,6 @@ fn default_max_concurrency() -> u32 {
     limits::DEFAULT_RUN_MAX_CONCURRENCY
 }
 
-/// Path to a project's run plan.
 pub fn run_plan_path(repo_path: &Path) -> PathBuf {
     repo_path.join(".loopdeck").join("run-plan.yaml")
 }
@@ -678,7 +677,6 @@ phases:
                     wall_clock_secs: 1800,
                     ..Default::default()
                 },
-                // Failed phase
                 RunPhase {
                     execution_id: "epic/prd/phase-failed".into(),
                     status: RunPhaseStatus::Failed,
@@ -700,21 +698,17 @@ phases:
 
         assert_eq!(report.phases.len(), 5);
 
-        // Completed → Pass with PR URL
         assert_eq!(report.phases[0].verdict, PhaseVerdict::Pass);
         assert_eq!(
             report.phases[0].draft_pr_url,
             Some("https://github.com/user/repo/pull/42".into())
         );
 
-        // Parked with WARN → Warn
         assert_eq!(report.phases[1].verdict, PhaseVerdict::Warn);
         assert!(report.phases[1].draft_pr_url.is_none());
 
-        // Parked with BLOCK → Block
         assert_eq!(report.phases[2].verdict, PhaseVerdict::Block);
 
-        // Killed → Killed
         assert_eq!(report.phases[3].verdict, PhaseVerdict::Killed);
         assert!(report.phases[3]
             .reason
@@ -722,7 +716,6 @@ phases:
             .unwrap()
             .contains("token budget"));
 
-        // Failed → Failed
         assert_eq!(report.phases[4].verdict, PhaseVerdict::Failed);
     }
 

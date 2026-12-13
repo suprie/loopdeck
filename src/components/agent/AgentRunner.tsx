@@ -28,7 +28,6 @@ export function AgentRunner() {
       : (projects[0]?.path ?? null),
   );
 
-  // Persist the selection across remounts.
   useEffect(() => {
     if (selectedPath) lastSelectedPath = selectedPath;
   }, [selectedPath]);

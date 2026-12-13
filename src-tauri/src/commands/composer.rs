@@ -607,7 +607,6 @@ mod tests {
         let (name, description, argument_hint) = parse_skill_frontmatter(content);
         assert_eq!(name, "loopdeck:rust-expert");
         assert_eq!(description, "Use when writing Rust backend code.");
-        // No `argument-hint:` field → empty.
         assert!(argument_hint.is_empty());
     }
 
@@ -701,7 +700,6 @@ mod tests {
         assert_eq!(result[1].name, "loopdeck:rust-expert");
         assert_eq!(result[1].directory, "loopdeck-rust-expert");
         assert_eq!(result[1].description, "Rust expert skill.");
-        // No `argument-hint` field → empty string.
         assert!(result[1].argument_hint.is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();

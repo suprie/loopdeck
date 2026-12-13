@@ -1,14 +1,3 @@
-//! Structured execution-state commands (milestone 0.2.1, Phase 3).
-//!
-//! Bridges the IPC layer to the `execution` data layer (Phase 2). These are
-//! the validated write paths for `.loopdeck/execution.yaml` — every transition
-//! goes through the Rust domain (validate → optimistic-concurrency check →
-//! backup → atomic write), never a free-form file edit. The `loopdeck-state`
-//! CLI (also Phase 3) wraps the same domain for bundled skills/hooks; the
-//! derived-progress UI is Phase 5.
-//!
-//! Named `execution` to avoid clashing with the agent run-state `commands::state`.
-
 use super::state::{resolve_root, AppState};
 use crate::epic;
 use crate::error::AppError;
@@ -21,9 +10,6 @@ use std::path::Path;
 use tauri::State;
 use tracing::debug;
 
-/// Read `.loopdeck/execution.yaml` for a project. Non-destructive: a malformed
-/// primary is recovered from the `.bak` read-only and surfaced as a warning
-/// (`source: BackupRecovered`); a missing file returns a fresh default.
 #[tauri::command]
 pub async fn get_execution_state(
     path: String,
@@ -143,11 +129,6 @@ pub async fn export_execution_summary(
     Ok(progress::export_markdown(&root)?.display().to_string())
 }
 
-/// Compute a read-only migration preview for a project still on legacy
-/// `.loopdeck/loops.md` (Phase 4). Returns the planned `execution.yaml`, the
-/// records that map to stable IDs, and every unmatched/ambiguous record +
-/// unconverted next-step (preserved verbatim — never fuzzy-matched). Writes
-/// nothing. `available()` is false when `execution.yaml` already exists.
 #[tauri::command]
 pub async fn get_migration_preview(
     path: String,
@@ -158,10 +139,6 @@ pub async fn get_migration_preview(
     migration::preview(&root, Utc::now())
 }
 
-/// Perform the confirmed legacy→structured migration (Phase 4). Recomputes the
-/// preview server-side, validates, atomically writes `execution.yaml`, then
-/// renames `loops.md` → `loops.legacy.md` (preserving the original). Idempotent
-/// against a crash between the two writes. Returns the new structured state.
 #[tauri::command]
 pub async fn apply_migration(
     path: String,

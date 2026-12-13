@@ -552,7 +552,6 @@ mod tests {
         let reason = d.park_payload.as_deref().expect("reason");
         assert!(reason.contains("upstream phase \"b\""), "{reason}");
         assert!(reason.contains("verify verdict: BLOCK"), "{reason}");
-        // The independent sibling c is untouched.
         assert_eq!(plan.phases[2].status, RunPhaseStatus::Queued);
     }
 

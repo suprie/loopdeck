@@ -26,7 +26,6 @@ export interface ActivityEvent {
     | "decision"
     | "loop_started"
     | "loop_completed";
-  /** One-line summary shown in the feed. */
   summary: string;
   /** Optional detail body (truncated turn text, decision context, etc.). */
   detail: string | null;
@@ -57,7 +56,6 @@ export function sanitise(text: string): string {
   return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
 }
 
-/** Truncate text for feed display. */
 export function truncate(text: string, max: number): string {
   const cleaned = sanitise(text).replace(/\s+/g, " ").trim();
   if (cleaned.length <= max) return cleaned;
@@ -79,7 +77,6 @@ export function dateToTs(date: string): string {
   return new Date(y, m - 1, d).toISOString();
 }
 
-/** Group a date string into a human-readable bucket. */
 export function dateGroup(iso: string): string {
   const d = new Date(iso);
   const now = new Date();
@@ -97,7 +94,6 @@ export function dateGroup(iso: string): string {
   });
 }
 
-/** Format a time-of-day string from an ISO timestamp. */
 export function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString("en-US", {
     hour: "numeric",
@@ -106,7 +102,6 @@ export function fmtTime(iso: string): string {
   });
 }
 
-/** Duration string for agent turns. */
 function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
@@ -115,7 +110,6 @@ function fmtDuration(ms: number): string {
   return `${mins}m ${secs}s`;
 }
 
-/** Format token count compactly. */
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k`;
@@ -221,7 +215,6 @@ export function useActivityEvents(): {
       for (const p of projects) {
         if (cancelled) break;
 
-        // Fetch conversation turns.
         try {
           const turns = await api.agentGetConversation(p.path);
           all.push(...turnsToEvents(turns, p.name, p.path));
@@ -229,7 +222,6 @@ export function useActivityEvents(): {
           // No transcript — skip silently.
         }
 
-        // Fetch decisions.
         try {
           const decisions = await api.getDecisions(p.path);
           all.push(...decisionsToEvents(decisions, p.name, p.path));
@@ -237,7 +229,6 @@ export function useActivityEvents(): {
           // No decisions file.
         }
 
-        // Fetch loops.
         try {
           const loopStatus = await api.getLoops(p.path);
           const loops: Loop[] = [];
@@ -252,7 +243,6 @@ export function useActivityEvents(): {
       }
 
       if (!cancelled) {
-        // Sort descending by timestamp (newest first).
         all.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         setEvents(all);
         setLoading(false);

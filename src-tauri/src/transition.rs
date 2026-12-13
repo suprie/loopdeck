@@ -1,10 +1,3 @@
-//! Pure lifecycle transitions for the execution-foundations domain contract.
-//!
-//! This module deliberately has no filesystem, Tauri, provider, or clock
-//! dependencies. Callers own persistence and pass the resulting status to the
-//! existing file-backed models. Keeping the edge table here makes invalid
-//! transitions explicit before the operational store is introduced.
-
 use crate::error::AppError;
 use crate::runplan::RunPhaseStatus;
 
@@ -112,7 +105,6 @@ pub fn transition_phase(
     transition_run(from_run, to_run).map(|_| to)
 }
 
-/// Validate a decision/approval transition.
 #[cfg(test)]
 pub fn transition_decision(
     from: DecisionStatus,
@@ -138,7 +130,6 @@ pub fn transition_decision(
     }
 }
 
-/// Validate a delivery-evidence transition.
 #[cfg(test)]
 pub fn transition_delivery(
     from: DeliveryStatus,

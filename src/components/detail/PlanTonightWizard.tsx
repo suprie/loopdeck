@@ -482,7 +482,6 @@ export function PlanTonightWizard({
           )}
         </div>
 
-        {/* Action bar */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-6 py-3">
           <button
             type="button"
@@ -881,7 +880,6 @@ function StepInterviews({
                   </span>
                 )}
               </div>
-              {/* Running turn: live status + the parked question card, inline. */}
               {interviewing && (
                 <div className="mt-1.5 rounded bg-accent/40 px-2.5 py-2">
                   <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -898,7 +896,6 @@ function StepInterviews({
                   )}
                 </div>
               )}
-              {/* Pinned answers from a resolved interview. */}
               {!interviewing &&
                 phase.interview.map((pinned) => (
                   <div

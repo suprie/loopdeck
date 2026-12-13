@@ -1,17 +1,3 @@
-//! Structured execution state — `.loopdeck/execution.yaml`.
-//!
-//! Phase 2 of `prd-structured-execution-state.md` (milestone 0.2.1). This is
-//! the app-managed structured-state counterpart to the human-authored spec
-//! layer ([`crate::epic`]) and the legacy runtime layer ([`crate::memory`] /
-//! `loops.md`). One YAML file holds the current loop, the queue, and the
-//! completion history, joined to PRD checklist items by a stable loop ID
-//! (Phase 1, [`crate::epic::PrdLoop::id`]).
-//!
-//! This module is the **data layer**: versioned types, validation, pure
-//! transitions, and crash-safe persistence with non-destructive recovery. The
-//! `commands::execution` IPC layer wraps the transitions; the `loopdeck-state`
-//! CLI (for bundled skills/hooks) and the derived-progress UI are later phases.
-
 use crate::error::AppError;
 use crate::limits;
 #[cfg(test)]
@@ -109,8 +95,6 @@ pub struct HistoryLoop {
     pub reason: Option<String>,
 }
 
-/// The full structured execution state — the on-disk shape of
-/// `.loopdeck/execution.yaml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExecutionState {
     #[serde(default = "default_schema_version")]
@@ -170,7 +154,6 @@ impl ExecutionState {
     pub fn validate_invariants(&self) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
 
-        // Queue: no duplicate IDs.
         let mut queue_seen: HashSet<&str> = HashSet::new();
         for q in &self.queue {
             if !queue_seen.insert(q.id.as_str()) {
@@ -191,7 +174,6 @@ impl ExecutionState {
                     ),
                 ));
             }
-            // Current must not also be queued.
             if self.queue.iter().any(|q| q.id == current.id) {
                 issues.push(ValidationIssue::new(
                     "duplicate_id",
@@ -558,10 +540,6 @@ pub struct LoadedExecution {
     pub state: ExecutionState,
     pub source: LoadSource,
     pub warnings: Vec<String>,
-    /// Whether `execution.yaml` exists on disk (vs a fresh default synthesized
-    /// for a missing file). Lets the UI branch on structured-vs-legacy mode
-    /// without a separate probe (0.2.1 Phase 4 migration surface). Mirrors
-    /// `source != LoadSource::Default`, exposed as a plain bool for the wire.
     pub file_present: bool,
 }
 
@@ -716,10 +694,6 @@ pub(crate) fn check_schema_version(
     }
 }
 
-// ── Save (validate + OCC + backup + atomic write) ───────────────────
-
-/// Persist `new_state` to `.loopdeck/execution.yaml` for `repo_path`. See
-/// [`save_to_path`].
 pub fn save(
     repo_path: &Path,
     new_state: &ExecutionState,
@@ -1000,7 +974,6 @@ mod tests {
         let err = load_from_path(&path).unwrap_err();
         assert!(matches!(err, AppError::ExecutionState(_)));
         assert!(err.to_string().to_lowercase().contains("newer"));
-        // The file is untouched — never rewritten.
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1035,7 +1008,6 @@ mod tests {
             history: vec![],
         };
         fs::write(&backup, serde_yaml::to_string(&good).unwrap()).unwrap();
-        // A garbled primary.
         fs::write(&path, "schema_version: : :\n  not: [valid yaml").unwrap();
         let before = fs::read_to_string(&path).unwrap();
 
@@ -1043,7 +1015,6 @@ mod tests {
         assert_eq!(loaded.source, LoadSource::BackupRecovered);
         assert!(loaded.warnings[0].to_lowercase().contains("malformed"));
         assert_eq!(loaded.state.revision, 7);
-        // The malformed primary is preserved untouched.
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_dir_all(&dir).unwrap();
     }

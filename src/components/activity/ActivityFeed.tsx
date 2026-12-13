@@ -34,9 +34,7 @@ export function ActivityFeed() {
         }
       />
 
-      {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Loading spinner */}
         {loading && (
           <div className="flex flex-col items-center justify-center py-20 gap-4 text-muted-foreground">
             <Loader2 className="size-8 animate-spin" />
@@ -44,7 +42,6 @@ export function ActivityFeed() {
           </div>
         )}
 
-        {/* Error */}
         {error && !loading && (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm">
@@ -54,7 +51,6 @@ export function ActivityFeed() {
           </div>
         )}
 
-        {/* Empty state */}
         {!loading && !error && !hasData && (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Activity size={40} className="text-muted-foreground/20 mb-4" />
@@ -69,12 +65,10 @@ export function ActivityFeed() {
           </div>
         )}
 
-        {/* Timeline — left-rail with dot markers (clone anatomy) */}
         {!loading && !error && hasData && (
           <div className="mx-auto w-full max-w-3xl px-8 py-8">
             {grouped.map(([dateLabel, groupEvents]) => (
               <section key={dateLabel} className="mb-8 last:mb-0">
-                {/* Date heading */}
                 <div className="mb-4 flex items-center gap-3">
                   <h2 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {dateLabel}
@@ -85,7 +79,6 @@ export function ActivityFeed() {
                   </span>
                 </div>
 
-                {/* Event rows on a left rail */}
                 <ol className="relative space-y-3 border-l border-border pl-6">
                   {groupEvents.map((event, i) => (
                     <li key={`${event.timestamp}-${i}`} className="relative">
@@ -111,7 +104,6 @@ function EventRow({ event }: { event: ActivityEvent }) {
 
   return (
     <div className="group">
-      {/* Dot marker on the rail */}
       <span
         className={`absolute -left-[27px] top-3 flex size-4 items-center justify-center rounded-full border border-border bg-background ${colorClass}`}
       >
@@ -125,7 +117,6 @@ function EventRow({ event }: { event: ActivityEvent }) {
         } ${!hasDetail ? "cursor-default" : ""}`}
       >
         <div className="flex items-start gap-3">
-          {/* Content */}
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between text-xs">
               <span className="truncate font-semibold text-foreground">
@@ -139,7 +130,6 @@ function EventRow({ event }: { event: ActivityEvent }) {
               {event.summary}
             </p>
 
-            {/* Expanded detail */}
             {expanded && hasDetail && (
               <p className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border/50 bg-muted/40 p-2.5 font-mono text-[11px] leading-relaxed text-muted-foreground/90">
                 {sanitise(event.detail!)}
@@ -147,7 +137,6 @@ function EventRow({ event }: { event: ActivityEvent }) {
             )}
           </div>
 
-          {/* Expand indicator */}
           {hasDetail && (
             <span className="mt-1 shrink-0 text-[10px] text-muted-foreground/40 opacity-0 transition-opacity group-hover:opacity-100">
               {expanded ? "−" : "+"}

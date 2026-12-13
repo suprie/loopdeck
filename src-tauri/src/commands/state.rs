@@ -62,14 +62,6 @@ pub struct AppState {
     /// writes the `interrupt` control_request, ending the turn while keeping
     /// the live process (and its context) alive.
     pub interrupt_slots: Mutex<HashMap<PathBuf, InterruptSlot>>,
-    /// Per-project handle for an in-progress queued run (`prd-run-queue`
-    /// Phase 2). Presence of a key is the "a run is active" signal `queue_run`
-    /// checks before starting another; the executor task removes its own
-    /// entry when the run ends (completed, failed, or cancelled). Separate
-    /// from `run-plan.yaml`'s on-disk phase statuses, which is the source of
-    /// truth for *what happened*; this map only tracks *whether a live task
-    /// is driving it right now*, so a restart (no entry, ever) is
-    /// distinguishable from a still-running process.
     pub run_handles: Mutex<HashMap<PathBuf, RunHandle>>,
     /// Roots currently owned by a live multi-agent worker. This is an
     /// in-memory admission lock, deliberately separate from the durable
@@ -142,7 +134,6 @@ pub(crate) fn fire_interrupt(state: &AppState, path: &Path) -> Result<bool, AppE
 pub struct DirEntry {
     /// Entry basename (e.g. `Chat.tsx`).
     pub name: String,
-    /// Whether the entry is a directory.
     pub is_dir: bool,
     /// Project-relative path (forward slashes), e.g. `src/components/detail/Chat.tsx`.
     pub path: String,

@@ -115,24 +115,20 @@ pub fn determine_skills(repo_path: &Path, markers: &[String]) -> Vec<String> {
     let has_xcode = markers.iter().any(|m| is_xcode_marker(m));
     let has_any_ios = has_swift || has_podfile || has_xcode;
 
-    // Rust
     if has_cargo {
         skills.insert(NAME_RUST_EXPERT);
         skills.insert(NAME_RUST_CODE_REVIEWER);
     }
 
-    // JavaScript / TypeScript (Vite / frontend)
     if has_package_json {
         skills.insert(NAME_VITE_SENIOR_ENGINEER);
     }
 
-    // Go
     if has_go_mod {
         skills.insert(NAME_GO_DEV);
         skills.insert(NAME_GO_CODE_REVIEW);
     }
 
-    // iOS / Swift
     if has_any_ios {
         skills.insert(NAME_IOS_DEV);
         skills.insert(NAME_IOS_CODE_REVIEW);
@@ -367,7 +363,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
         serde_json::json!({})
     };
 
-    // Ensure hooks object exists
     if root.get("hooks").is_none() {
         root["hooks"] = serde_json::json!({});
     }
@@ -377,7 +372,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
     {
         let hooks = &mut root["hooks"];
 
-        // Ensure hooks.Stop array exists
         if hooks.get("Stop").is_none() {
             hooks["Stop"] = serde_json::json!([]);
         }
@@ -579,7 +573,6 @@ fn find_or_create_matcher_group(event_array: &mut serde_json::Value, matcher: &s
         .as_array_mut()
         .expect("coerced to an array immediately above");
 
-    // Look for an existing group with the same matcher
     for (i, entry) in arr.iter().enumerate() {
         let entry_matcher = entry.get("matcher").and_then(|v| v.as_str()).unwrap_or("");
         if entry_matcher == matcher {
@@ -702,7 +695,6 @@ mod tests {
         let skills = determine_skills(&dir, &markers);
         assert!(!skills.contains(&NAME_TAURI_EXPERT.to_string()));
         assert!(!skills.contains(&NAME_TAURI_CODE_REVIEWER.to_string()));
-        // Still gets Rust + Vite
         assert!(skills.contains(&NAME_RUST_EXPERT.to_string()));
         assert!(skills.contains(&NAME_VITE_SENIOR_ENGINEER.to_string()));
         fs::remove_dir_all(&dir).unwrap();
@@ -730,7 +722,6 @@ mod tests {
         ];
         fs::create_dir_all(dir.join("src-tauri")).unwrap();
         let skills = determine_skills(&dir, &markers);
-        // Each name should appear exactly once
         let count_rust_expert = skills
             .iter()
             .filter(|s| s.as_str() == NAME_RUST_EXPERT)
@@ -766,9 +757,7 @@ mod tests {
         let dir = temp_dir();
         let markers = vec!["Cargo.toml".to_string()];
 
-        // First call
         let copied1 = copy_skills(&dir, &markers).unwrap();
-        // Second call — should skip existing files
         let copied2 = copy_skills(&dir, &markers).unwrap();
 
         // copied2 should be the same skill names (all skipped by exists-check)
@@ -941,7 +930,6 @@ mod tests {
             .collect();
         assert!(stop_commands.contains(&"python3 .loopdeck/hooks/loopdeck-stop-hook.py"));
         assert!(stop_commands.contains(&"bash .loopdeck/hooks/loopdeck-memory-write.sh"));
-        // Each hook entry should have type "command"
         for h in stop_hooks {
             assert_eq!(h["type"].as_str().unwrap(), "command");
         }
@@ -989,16 +977,13 @@ mod tests {
     fn test_setup_hooks_dedup() {
         let dir = temp_dir();
 
-        // First call
         setup_hooks(&dir).unwrap();
 
-        // Second call — should not duplicate
         setup_hooks(&dir).unwrap();
 
         let raw = fs::read_to_string(dir.join(".claude/settings.json")).unwrap();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-        // Still only 1 Stop matcher group with 2 hooks
         let stop_groups = root["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop_groups.len(), 1);
         assert_eq!(stop_groups[0]["hooks"].as_array().unwrap().len(), 2);
@@ -1038,12 +1023,10 @@ mod tests {
         let raw = fs::read_to_string(dir.join(".claude/settings.json")).unwrap();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-        // Permissions should still be intact
         let perms = root["permissions"]["allow"].as_array().unwrap();
         assert!(perms.iter().any(|v| v.as_str().unwrap() == "Read(*)"));
         assert!(perms.iter().any(|v| v.as_str().unwrap() == "Write(*)"));
 
-        // Hooks should also be present
         assert!(root["hooks"]["Stop"].as_array().unwrap().len() > 0);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -1180,7 +1163,6 @@ mod tests {
             "pre-existing Bash(cargo:*) must not be duplicated"
         );
 
-        // Re-run is also idempotent.
         setup_hooks(&dir).unwrap();
         let raw2 = fs::read_to_string(dir.join(".claude/settings.json")).unwrap();
         let root2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
@@ -1233,7 +1215,6 @@ mod tests {
     fn test_setup_hooks_script_idempotent() {
         let dir = temp_dir();
 
-        // First call writes scripts
         setup_hooks(&dir).unwrap();
 
         // Modify a script to simulate user customization

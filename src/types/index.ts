@@ -23,7 +23,6 @@ export interface DiscoveredRepo {
 export interface DirEntry {
   /** Entry basename, e.g. `Chat.tsx`. */
   name: string;
-  /** Whether the entry is a directory. */
   isDir: boolean;
   /** Project-relative path, e.g. `src/components/detail/Chat.tsx`. */
   path: string;
@@ -86,7 +85,6 @@ export interface ProjectEntry {
   created_at: string;
   /** ISO 8601 timestamp of the last git commit (refreshed on startup/rescan). */
   last_commit_date: string | null;
-  /** Subject line of the last git commit. */
   last_commit_message: string | null;
   /** ISO 8601 timestamp of the most recently modified file. */
   last_modified: string | null;
@@ -146,15 +144,11 @@ export interface ConfidenceBreakdown {
 export interface GraphifyStats {
   /** `false` when `graphify-out/graph.json` is missing or unparseable. */
   present: boolean;
-  /** Number of nodes in the graph. */
   node_count: number;
-  /** Number of links (edges) in the graph. */
   edge_count: number;
-  /** Number of distinct community partitions. */
   community_count: number;
   /** Labels of the highest-degree nodes (most connected first), capped at 10. */
   god_nodes: string[];
-  /** Distribution of link confidence values. */
   confidence: ConfidenceBreakdown;
   /** Build date parsed from `GRAPH_REPORT.md` (`YYYY-MM-DD`), if present. */
   built_at: string | null;
@@ -273,7 +267,6 @@ export type MultiAgentControlAction = "interrupt" | "retry";
 export interface LogFileInfo {
   /** File name, e.g. `loopdeck.log.2026-07-23`. */
   name: string;
-  /** Size in bytes. */
   size_bytes: number;
 }
 
@@ -287,7 +280,6 @@ export interface LogInfo {
   dir: string | null;
   /** Retained `loopdeck.log*` files, newest-first. */
   files: LogFileInfo[];
-  /** Total bytes across `files`. */
   total_bytes: number;
   /** Configured retention cap (max daily files kept on disk). */
   max_files: number;
@@ -313,7 +305,6 @@ export interface Loop {
 /** A single checklist item under `## Next Steps` in loops.md. Mirrors Rust `NextStep`. */
 export interface NextStep {
   text: string;
-  /** Whether the box is checked (`- [x]`). */
   checked: boolean;
 }
 
@@ -323,10 +314,6 @@ export interface LoopStatus {
   next_steps: NextStep[];
   history: Loop[];
 }
-
-// ── Structured execution state (.loopdeck/execution.yaml) — 0.2.1 ────
-// Mirrors Rust `execution.rs` + `migration.rs`. Dates serialize as RFC3339
-// strings (chrono). The ID is the join key; titles are presentation only.
 
 /** A spec → runtime origin triple. Mirrors Rust `LoopOrigin`. */
 export interface LoopOrigin {
@@ -378,7 +365,6 @@ export interface HistoryLoop {
   reason?: string;
 }
 
-/** The on-disk shape of `.loopdeck/execution.yaml`. */
 export interface ExecutionState {
   schema_version: number;
   revision: number;
@@ -511,8 +497,6 @@ export interface LoadedExecution {
   state: ExecutionState;
   source: LoadSource;
   warnings: string[];
-  /** Whether `execution.yaml` exists on disk (vs a fresh default). Lets the UI
-   * branch on structured-vs-legacy mode (Phase 4 migration surface). */
   file_present: boolean;
 }
 
@@ -813,7 +797,6 @@ export interface Epic {
 export interface Prd {
   /** PRD slug — the `prd:` frontmatter field (filename without `.md`). */
   slug: string;
-  /** Parent epic slug. */
   epic: string;
   status: "proposed" | "accepted" | "completed";
   description: string;
@@ -850,7 +833,6 @@ export interface PrdLoop {
 
 // ── Derived progress (Phase 5) — mirrors Rust `progress.rs` ─────────────────
 
-/** Execution status derived from stable-ID joins against execution.yaml. */
 export type ExecutionStatus =
   | "planned"
   | "queued"
@@ -884,14 +866,12 @@ export interface ProgressCount {
   total: number;
 }
 
-/** An execution.yaml record whose ID has no matching PRD checklist item. */
 export interface UnmatchedExecution {
   id: string;
   title: string;
   execution: ExecutionStatus;
 }
 
-/** Read model joining the spec layer to execution.yaml by stable ID. Mirrors Rust `ProgressSnapshot`. */
 export interface ProgressSnapshot {
   /** Keyed by stable loop ID. */
   loops: Record<string, LoopProgress>;
@@ -900,7 +880,6 @@ export interface ProgressSnapshot {
   /** Keyed by epic slug. */
   epics: Record<string, ProgressCount>;
   unmatched: UnmatchedExecution[];
-  /** False when the project has no execution.yaml yet (legacy/empty mode). */
   execution_file_present: boolean;
 }
 
@@ -924,9 +903,7 @@ export interface AgentResponse {
   result: string;
   /** Token usage + cost, when reported. */
   usage: UsageInfo | null;
-  /** Whether the turn ended in an error. */
   is_error: boolean;
-  /** Wall-clock duration of the turn in milliseconds. */
   duration_ms: number;
   /** Claude session id (drives `--resume` across restarts). */
   session_id: string;
@@ -983,7 +960,6 @@ export interface MultiAgentEvent {
 export interface AskUserQuestionOption {
   /** Short pickable text, e.g. `"suprie/ngopi-yuk"`. */
   label: string;
-  /** Longer explanation of what the option entails. */
   description: string;
 }
 
@@ -997,7 +973,6 @@ export interface AskUserQuestionSpec {
   question: string;
   /** Short tag rendered as a chip above the question. */
   header: string;
-  /** The selectable options. */
   options: AskUserQuestionOption[];
   /** Whether the user may select multiple options (checkbox vs radio). */
   multiSelect: boolean;
@@ -1055,7 +1030,6 @@ export interface ToolCall {
 export interface TaskRecord {
   /** Claude's stable task identifier, e.g. `"10"`. Correlates updates to creates. */
   id: string;
-  /** The task title / subject text. */
   subject: string;
   /** What happened — `"created"`, `"updated"`, `"completed"`, `"deleted"`, or a
    *  best-effort raw verb. Never empty. */

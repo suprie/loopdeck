@@ -40,7 +40,6 @@ interface MentionSpan {
 
 export interface UseFileMentionArgs {
   projectPath: string;
-  /** Current full draft text. */
   draft: string;
   /** Current caret position (selectionStart) in the draft. */
   caret: number;
@@ -56,15 +55,11 @@ export interface UseFileMentionArgs {
 }
 
 export interface UseFileMentionResult {
-  /** Whether the popup is currently open. */
   open: boolean;
-  /** The filtered list currently shown. */
   items: DirEntry[];
   /** Currently-highlighted row index (arrow-key navigation). */
   selectedIndex: number;
-  /** Whether a fetch is in flight. */
   loading: boolean;
-  /** The mention span currently active, if any. */
   span: MentionSpan | null;
   /** Anchor coordinates for the popup (local to the composer wrapper). */
   position: CaretPosition | null;
@@ -100,7 +95,7 @@ function detectMention(draft: string, caret: number): MentionSpan | null {
   if (draft[i] !== "@") return null;
   if (i > 0 && !/\s/.test(draft[i - 1])) return null;
 
-  const token = draft.slice(i + 1, caret); // drop the `@`
+  const token = draft.slice(i + 1, caret);
   const slashIdx = token.lastIndexOf("/");
   const subdir = slashIdx >= 0 ? token.slice(0, slashIdx) : "";
   const filter = slashIdx >= 0 ? token.slice(slashIdx + 1) : token;
@@ -247,7 +242,6 @@ export function useFileMention({
   const cacheRef = useRef<Map<string, DirEntry[]>>(new Map());
   // Token used to ignore stale fetch responses (debounced re-entries).
   const fetchTokenRef = useRef(0);
-  // Debounce timer handle.
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const close = useCallback(() => {

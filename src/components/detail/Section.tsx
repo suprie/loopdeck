@@ -27,7 +27,6 @@ export function Section({
   );
 }
 
-/** Compact icon-only button used inside `Section` actions. */
 export function IconButton({
   children,
   label,

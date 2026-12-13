@@ -129,25 +129,6 @@ fn apply_output_types(
     Ok(())
 }
 
-/// Build and persist a new `.loopdeck/run-plan.yaml` from a picker selection
-/// (Phase 5): the phases the user checked, in the order they were selected,
-/// under one queue-time `stall_policy` and draft-PR consent.
-///
-/// Every ID is validated against `docs/epics/` (`epic::find_loop_by_id`) so a
-/// stale or mistyped ID is rejected before it's written to disk, not
-/// discovered later at run time. Each phase's `assigned_agent` (when the
-/// picker set one) is validated against the agent roster the same way, so a
-/// deleted profile is caught at queue time — the executor's missing-agent
-/// park is only the overnight safety net for entries removed between plan
-/// creation and execution. If no dependency map is supplied, each phase
-/// depends on its predecessor in selection order. An explicit map names all
-/// dependency edges, so a missing entry marks an independent phase.
-/// Every phase starts queued and awaiting a pre-flight interview.
-///
-/// Replaces any existing plan outright — a fresh picker selection is always
-/// meant to start a new plan, not merge into a stale one — but refuses while
-/// a run is actively executing (same guard `queue_run` uses), so a picker
-/// selection can't clobber the plan an in-flight executor is reading.
 // Tauri commands receive their arguments as a flat IPC object, so the queue
 // request's independent knobs stay top-level rather than nesting new structs.
 #[allow(clippy::too_many_arguments)]
@@ -299,13 +280,6 @@ pub async fn create_run_plan(
     Ok(plan)
 }
 
-/// Start executing a project's queued run plan in the background.
-///
-/// Returns immediately once the executor task is spawned — a run is
-/// typically hours long, so the caller polls `get_run_status` rather than
-/// awaiting completion. Refuses to start when: no plan is queued, a run is
-/// already active for this project, no phase is `Queued`, or a loop is
-/// already `current` in `execution.yaml` (queuing would race a manual loop).
 #[tauri::command]
 pub async fn queue_run(
     path: String,
@@ -452,9 +426,6 @@ pub async fn get_run_status(
     Ok(RunQueueStatus { plan, active })
 }
 
-/// Morning report read model — joins the on-disk run plan with derived
-/// per-phase verdict labels and the overnight audit slice (prd-wake-up Phase 2).
-/// Pure read: no side effects, no new storage.
 #[tauri::command]
 pub async fn get_run_report(
     path: String,

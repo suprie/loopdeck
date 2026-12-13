@@ -102,11 +102,6 @@ function Door({
               <Moon className="size-2.5 text-white" />
             </span>
           )}
-          {/* prd-night-run-surfaces Phase 3 item 2: the distinct "morning
-           *  report ready" indicator. Clicking the door opens the drawer,
-           *  which auto-selects the Agent tab — the slot the report renders
-           *  in — so the badge IS the "opens the report drawer" affordance.
-           *  Mutually exclusive with the moon badge by derivation. */}
           {morningReport && (
             <span
               className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full border border-surface"
@@ -135,11 +130,6 @@ function Door({
   );
 }
 
-/**
- * 72px project rail — one door per registered project, replacing
- * `AppShell.tsx`'s old feature-first sidebar nav. See
- * `docs/epics/selasar-revamp/prd-rail-corridor-shell.md` Phase 1.
- */
 export function Rail() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const projects = useAppStore((s) => s.projects);

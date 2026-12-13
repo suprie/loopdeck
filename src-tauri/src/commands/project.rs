@@ -201,7 +201,6 @@ pub async fn create_project(
     Ok(entry)
 }
 
-/// List all registered projects.
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectEntry>, AppError> {
     debug!("list_projects called");
@@ -302,7 +301,6 @@ pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectEntr
     Ok(out)
 }
 
-/// Get a single project by path.
 #[tauri::command]
 pub async fn get_project(
     path: String,
@@ -470,7 +468,6 @@ pub async fn open_in_finder(path: String, state: State<'_, AppState>) -> Result<
     Ok(())
 }
 
-/// Open the repository path in the system terminal.
 #[tauri::command]
 pub async fn open_in_terminal(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
     debug!("open_in_terminal called for path: {path}");
@@ -695,7 +692,6 @@ pub async fn regenerate_description(
     };
     let root_for_scan = root.clone();
 
-    // Re-scan markers and README status for this repo
     let (name, markers, has_readme) = scanner::quick_scan_directory(&root_for_scan);
     let desc = project::regenerate_description(&root_for_scan, &name, &markers, has_readme)?;
 

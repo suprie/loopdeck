@@ -53,10 +53,6 @@ import type {
   LocalTaskDiff,
 } from "../types";
 
-/**
- * Scan a directory for project repositories.
- * Rust: scan_directory(path: String) -> Result<Vec<DiscoveredRepo>, AppError>
- */
 export async function scanDirectory(path: string): Promise<DiscoveredRepo[]> {
   return invoke<DiscoveredRepo[]>("scan_directory", { path });
 }
@@ -78,26 +74,14 @@ export async function createProject(parent: string, name: string): Promise<Proje
   return invoke<ProjectEntry>("create_project", { parent, name });
 }
 
-/**
- * List all registered projects.
- * Rust: list_projects() -> Result<Vec<ProjectEntry>, AppError>
- */
 export async function listProjects(): Promise<ProjectEntry[]> {
   return invoke<ProjectEntry[]>("list_projects");
 }
 
-/**
- * Get a single project by path.
- * Rust: get_project(path: String) -> Result<ProjectEntry, AppError>
- */
 export async function getProject(path: string): Promise<ProjectEntry> {
   return invoke<ProjectEntry>("get_project", { path });
 }
 
-/**
- * Update the project description.
- * Rust: update_description(path: String, description: String) -> Result<ProjectMeta, AppError>
- */
 export async function updateDescription(
   path: string,
   description: string,
@@ -118,11 +102,6 @@ export async function setProjectAutonomous(
   return invoke<void>("set_project_autonomous", { path, autonomous });
 }
 
-/**
- * Toggle a project's rail pin. Past 5 registered projects, only pinned
- * projects show as rail doors.
- * Rust: set_project_pinned(path: String, pinned: bool) -> Result<(), AppError>
- */
 export async function setProjectPinned(path: string, pinned: boolean): Promise<void> {
   return invoke<void>("set_project_pinned", { path, pinned });
 }
@@ -135,18 +114,10 @@ export async function removeProject(path: string): Promise<void> {
   return invoke<void>("remove_project", { path });
 }
 
-/**
- * Open the repository path in the system file manager.
- * Rust: open_in_finder(path: String) -> Result<(), AppError>
- */
 export async function openInFinder(path: string): Promise<void> {
   return invoke<void>("open_in_finder", { path });
 }
 
-/**
- * Open the repository path in the system terminal.
- * Rust: open_in_terminal(path: String) -> Result<(), AppError>
- */
 export async function openInTerminal(path: string): Promise<void> {
   return invoke<void>("open_in_terminal", { path });
 }
@@ -201,11 +172,6 @@ export async function getLoops(path: string): Promise<LoopStatus> {
   return invoke<LoopStatus>("get_loops", { path });
 }
 
-/**
- * Load .loopdeck/execution.yaml (structured state). `file_present` is false when
- * the file doesn't exist yet (fresh default) — use it to branch on structured vs
- * legacy mode. Rust: get_execution_state(path) -> Result<LoadedExecution, AppError>
- */
 export async function getExecutionState(
   path: string,
 ): Promise<LoadedExecution> {
@@ -221,7 +187,6 @@ export async function promoteLoopById(path: string, loopId: string): Promise<Exe
   return invoke<ExecutionState>("promote_loop_by_id", { path, loopId });
 }
 
-/** Mark the persisted current loop as abandoned when work has stopped. */
 export async function abandonCurrentLoop(
   path: string,
   reason: string,
@@ -233,35 +198,16 @@ export async function abandonCurrentLoop(
   });
 }
 
-/**
- * Read-only migration preview for a project still on legacy .loopdeck/loops.md:
- * the planned execution.yaml + every unmatched/ambiguous record (preserved
- * verbatim, never fuzzy-matched). Writes nothing. Rust:
- * get_migration_preview(path) -> Result<MigrationPreview, AppError>
- */
 export async function getMigrationPreview(
   path: string,
 ): Promise<MigrationPreview> {
   return invoke<MigrationPreview>("get_migration_preview", { path });
 }
 
-/**
- * Perform the confirmed legacy → structured migration: writes execution.yaml,
- * renames loops.md → loops.legacy.md (original preserved). Idempotent. Returns
- * the new structured state. Rust: apply_migration(path) -> Result<ExecutionState, AppError>
- */
 export async function applyMigration(path: string): Promise<ExecutionState> {
   return invoke<ExecutionState>("apply_migration", { path });
 }
 
-/**
- * Derive loop/PRD/epic execution + delivery progress from stable IDs joined
- * against execution.yaml. Structured records are authoritative when present;
- * authored checkbox/history completion fills loops with no execution record.
- * `execution_file_present` is false in legacy/empty mode (no execution.yaml
- * yet), where the caller derives all progress from checkboxes.
- * Rust: get_progress_snapshot(path) -> Result<ProgressSnapshot, AppError>
- */
 export async function getProgressSnapshot(path: string): Promise<ProgressSnapshot> {
   return invoke<ProgressSnapshot>("get_progress_snapshot", { path });
 }
@@ -276,24 +222,6 @@ export async function exportExecutionSummary(path: string): Promise<string> {
   return invoke<string>("export_execution_summary", { path });
 }
 
-/**
- * Build and persist a new run plan from a phase-picker selection
- * (prd-run-queue Phase 5): the given execution IDs, in selection order,
- * under one queue-time stall policy and draft-PR consent. Every phase starts
- * `queued` / interview `pending`. Replaces any existing plan for the project
- * outright; rejects if a run is already in progress or an ID doesn't
- * resolve to a real PRD checklist loop.
- * `assignments` (prd-role-foundations Phase 4) staffs phases with roster
- * agents; unlisted phases run with the default agent.
- * `handoffTopics` (prd-agent-handoff Phase 1) opts phases into a contract
- * artifact; unlisted phases emit nothing. Each topic is a unique kebab-case
- * slug fixed at queue time.
- * `outputTypes` selects phase outputs by execution ID. Omitted entries use
- * `code-branch`. A `doc` or `content` phase needs a `handoffTopics` entry.
- * `maxConcurrency` (prd-parallel-scheduling Phase 2) bounds concurrent phase
- * turns; omit to keep the backend's four-phase default.
- * `phasePipelines` configures document authors, content authors, and review gates.
- */
 export async function createRunPlan(
   path: string,
   executionIds: string[],
@@ -322,14 +250,6 @@ export async function createRunPlan(
   });
 }
 
-/**
- * Start executing a project's queued .loopdeck/run-plan.yaml in the
- * background (prd-run-queue Phase 2). Returns immediately — a run is
- * typically hours long; poll `getRunStatus` rather than awaiting completion.
- * Rejects if no plan is queued, a run is already active, no phase is
- * `queued`, or a loop is already `current` in execution.yaml.
- * Rust: queue_run(path) -> Result<(), AppError>
- */
 export async function queueRun(path: string): Promise<void> {
   return invoke<void>("queue_run", { path });
 }
@@ -361,11 +281,6 @@ export function getRunWorktreeDiff(path: string, planId: string, worktree: strin
   return invoke<RunWorktreeDiff>("get_run_worktree_diff", { path, planId, worktree });
 }
 
-/**
- * Morning report read model — joins the on-disk run plan with derived
- * per-phase verdict labels and the overnight audit slice (prd-wake-up Phase 2).
- * Rust: get_run_report(path) -> Result<RunReport, AppError>
- */
 export async function getRunReport(path: string): Promise<RunReport> {
   return invoke<RunReport>("get_run_report", { path });
 }
@@ -459,7 +374,6 @@ export async function runPhaseInterview(
   return invoke<RunPlan>("run_phase_interview", { path, executionId });
 }
 
-/** Run one combined pre-flight interview for all selected queued phases. */
 export async function runBatchPhaseInterviews(
   path: string,
   executionIds: string[],
@@ -618,10 +532,6 @@ export async function assignLoopId(
   });
 }
 
-/**
- * Set a PRD's status frontmatter field ("proposed" / "accepted" / "completed").
- * Rust: set_prd_status(path, epic_slug, prd_filename, status) -> Result<(), AppError>
- */
 export async function setPrdStatus(
   path: string,
   epicSlug: string,
@@ -687,18 +597,10 @@ export async function writeSpecFile(
   return invoke<void>("write_spec_file", { path, relPath, content });
 }
 
-/**
- * Get the global agent configuration.
- * Rust: get_agent_config() -> Result<Option<AgentConfig>, AppError>
- */
 export async function getAgentConfig(): Promise<AgentConfig | null> {
   return invoke<AgentConfig | null>("get_agent_config");
 }
 
-/**
- * Set (create or update) the global agent configuration.
- * Rust: set_agent_config(agent_config: AgentConfig) -> Result<AgentConfig, AppError>
- */
 export async function setAgentConfig(config: AgentConfig): Promise<AgentConfig> {
   return invoke<AgentConfig>("set_agent_config", { agentConfig: config });
 }
@@ -727,7 +629,6 @@ export async function createAgentConfig(
   return agentRosterClient.create(config);
 }
 
-/** Update one profile by its immutable UUID. */
 export async function updateAgentConfig(
   id: string,
   config: NamedAgentConfigInput,
@@ -752,7 +653,6 @@ export async function updateAgentCharter(
   return agentRosterClient.updateCharter(id, charter);
 }
 
-/** Get the default profile's stable ID, or null when no profile exists. */
 export async function getDefaultAgentConfig(): Promise<NamedAgentConfig | null> {
   return agentRosterClient.getDefault();
 }
@@ -865,7 +765,6 @@ export async function agentStartMultiLoopStreaming(
   });
 }
 
-/** Read a persisted multi-agent run snapshot (current or historical). */
 export async function agentGetMultiAgentRun(
   path: string,
   runId: string,
@@ -968,10 +867,6 @@ export async function agentAnswerQuestion(
   });
 }
 
-/**
- * Load the persisted conversation transcript for the Agent tab.
- * Rust: agent_get_conversation(path: String) -> Result<Vec<ConversationTurn>, AppError>
- */
 export async function agentGetConversation(path: string): Promise<ConversationTurn[]> {
   return invoke<ConversationTurn[]>("agent_get_conversation", { path });
 }

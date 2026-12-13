@@ -763,12 +763,10 @@ impl GlobalConfig {
         Ok(changed)
     }
 
-    /// Find a project entry by path.
     pub fn find_by_path(&self, path: &Path) -> Option<&ProjectEntry> {
         self.projects.iter().find(|p| p.path == path)
     }
 
-    /// Find a project entry by path (mutable).
     pub fn find_by_path_mut(&mut self, path: &Path) -> Option<&mut ProjectEntry> {
         self.projects.iter_mut().find(|p| p.path == path)
     }

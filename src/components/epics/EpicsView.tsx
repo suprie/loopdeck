@@ -20,8 +20,6 @@ import { Progress } from "../ui/progress";
 interface EnrichedEpic extends Epic {
   projectName: string;
   projectPath: string;
-  /** Derived from execution.yaml plus authored fallback for loops without a
-   * structured record; undefined for projects still in legacy/empty mode. */
   derivedProgress?: ProgressCount;
   prdProgress?: Record<string, ProgressCount>;
   loopProgress?: Record<string, LoopProgress>;
@@ -95,8 +93,6 @@ export function EpicsView() {
         if (cancelled) break;
         try {
           const grouped = await api.getEpicsByMilestone(p.path);
-          // Best-effort: legacy/empty-mode projects have no execution.yaml,
-          // so this stays undefined and epicProgress() falls back to checkboxes.
           const snapshot = await api.getProgressSnapshot(p.path).catch(() => null);
           for (const epics of Object.values(grouped)) {
             for (const e of epics) {
@@ -117,7 +113,6 @@ export function EpicsView() {
       }
 
       if (!cancelled) {
-        // Group by status.
         const map = new Map<string, EnrichedEpic[]>();
         for (const epic of allEpics) {
           const existing = map.get(epic.status);
@@ -179,7 +174,6 @@ export function EpicsView() {
       />
 
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Loading */}
         {loading && (
           <div className="flex flex-col items-center justify-center py-20 gap-4 text-muted-foreground">
             <Loader2 className="size-8 animate-spin" />
@@ -187,7 +181,6 @@ export function EpicsView() {
           </div>
         )}
 
-        {/* Error */}
         {error && !loading && (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm">
@@ -197,7 +190,6 @@ export function EpicsView() {
           </div>
         )}
 
-        {/* Empty */}
         {!loading && !error && totalEpics === 0 && (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Layers size={40} className="text-muted-foreground/20 mb-4" />
@@ -215,7 +207,6 @@ export function EpicsView() {
           </div>
         )}
 
-        {/* Status sections */}
         {!loading && !error && totalEpics > 0 && (
           <div className="mx-auto w-full max-w-3xl space-y-6 px-8 py-8">
             {byStatus.map(([status, epics]) => {
@@ -303,7 +294,6 @@ function EpicCard({
       <button onClick={onToggle} className="w-full text-left">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            {/* Project chip + milestone */}
             <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               <GitBranch className="size-3" />
               {epic.projectName}
@@ -314,12 +304,10 @@ function EpicCard({
               )}
             </div>
 
-            {/* Title */}
             <h3 className="mt-2 text-sm font-semibold tracking-tight text-foreground leading-snug">
               {epic.title}
             </h3>
 
-            {/* Description preview (collapsed) */}
             {!expanded && (
               <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground line-clamp-2">
                 {epic.description}
@@ -327,7 +315,6 @@ function EpicCard({
             )}
           </div>
 
-          {/* Status badge + chevron */}
           <div className="flex shrink-0 items-center gap-2">
             <span
               className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
@@ -343,7 +330,6 @@ function EpicCard({
           </div>
         </div>
 
-        {/* Progress */}
         {total > 0 && (
           <div className="mt-3 flex items-center gap-2">
             <Progress value={pct} className="h-1.5" />
@@ -354,7 +340,6 @@ function EpicCard({
         )}
       </button>
 
-      {/* Expanded: PRD list */}
       {expanded && (
         <div className="mt-3 space-y-2 border-t border-border/50 pt-3">
           {epic.prds.length === 0 && (

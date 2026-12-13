@@ -22,8 +22,6 @@ export function LoopsView() {
 
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
 
-  // ── Load all loop statuses from all projects ────────────────────────────
-
   useEffect(() => {
     let cancelled = false;
 
@@ -89,13 +87,11 @@ export function LoopsView() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Header */}
       <PageHeader
         title="Loops"
         subtitle="Active work threads with structured steps"
       />
 
-      {/* Stats bar */}
       {hasData && !loading && (
         <div className="shrink-0 px-6 py-2.5 border-b border-border/50 bg-surface/30 flex items-center gap-4 text-[11px] text-muted-foreground flex-wrap">
           <span>
@@ -121,7 +117,6 @@ export function LoopsView() {
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Loading */}
         {loading && (
           <div className="flex flex-col items-center justify-center py-20 gap-4 text-muted-foreground">
             <Loader2 className="size-8 animate-spin" />
@@ -129,7 +124,6 @@ export function LoopsView() {
           </div>
         )}
 
-        {/* Error */}
         {error && !loading && (
           <div className="flex items-center justify-center py-20">
             <div className="flex flex-col items-center gap-3 text-center max-w-sm">
@@ -139,7 +133,6 @@ export function LoopsView() {
           </div>
         )}
 
-        {/* Empty */}
         {!loading && !error && !hasData && (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Repeat size={40} className="text-muted-foreground/20 mb-4" />
@@ -157,7 +150,6 @@ export function LoopsView() {
           </div>
         )}
 
-        {/* Loop cards */}
         {!loading && !error && hasData && (
           <div className="mx-auto w-full max-w-3xl space-y-4 px-8 py-8">
             {loopStatuses.map((ls) => {
@@ -181,10 +173,8 @@ export function LoopsView() {
                     }
                     className="w-full text-left px-4 py-3"
                   >
-                    {/* Header row */}
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        {/* Project chip + status */}
                         <div className="flex items-center gap-2">
                           <RotateCw
                             className={cn(
@@ -213,7 +203,6 @@ export function LoopsView() {
                           )}
                         </div>
 
-                        {/* Current loop goal */}
                         {current ? (
                           <h3 className="mt-2 line-clamp-2 text-sm font-semibold tracking-tight text-foreground">
                             {current.goal}
@@ -224,7 +213,6 @@ export function LoopsView() {
                           </p>
                         )}
 
-                        {/* Next-steps count (collapsed) */}
                         {!isExpanded && ls.next_steps.length > 0 && (
                           <p className="mt-1 text-[11px] text-muted-foreground">
                             {ls.next_steps.filter((s) => s.checked).length}/
@@ -234,7 +222,6 @@ export function LoopsView() {
                         )}
                       </div>
 
-                      {/* Chevron */}
                       <ChevronDown
                         className={cn(
                           "mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform",
@@ -243,10 +230,8 @@ export function LoopsView() {
                       />
                     </div>
 
-                    {/* Expanded detail */}
                     {isExpanded && (
                       <div className="mt-3 space-y-3 border-t border-border/50 pt-3">
-                        {/* Current loop metadata */}
                         {current && (
                           <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
                             <span>
@@ -264,7 +249,6 @@ export function LoopsView() {
                           </div>
                         )}
 
-                        {/* Next steps — clone-style checklist with check/empty boxes */}
                         {ls.next_steps.length > 0 && (
                           <div>
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -301,7 +285,6 @@ export function LoopsView() {
                           </div>
                         )}
 
-                        {/* History summary */}
                         {ls.history.length > 0 && (
                           <div>
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">

@@ -77,12 +77,10 @@ pub fn load_agent_auth_token(id: &str) -> Result<Option<String>, AppError> {
     load_from(&agent_token_path(id)?)
 }
 
-/// Store the token scoped to a named roster entry.
 pub fn store_agent_auth_token(id: &str, token: &str) -> Result<(), AppError> {
     store_to(&agent_token_path(id)?, token)
 }
 
-/// Delete the token scoped to a named roster entry.
 pub fn delete_agent_auth_token(id: &str) -> Result<(), AppError> {
     delete_at(&agent_token_path(id)?)
 }
@@ -207,7 +205,6 @@ mod tests {
             Some("sk-roundtrip-token")
         );
 
-        // Overwrite.
         store_to(&path, "sk-replacement").unwrap();
         assert_eq!(load_from(&path).unwrap().as_deref(), Some("sk-replacement"));
 

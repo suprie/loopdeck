@@ -24,7 +24,6 @@ interface SkillSpan {
 
 export interface UseSkillDiscoveryArgs {
   projectPath: string;
-  /** Current full draft text. */
   draft: string;
   /** Current caret position (selectionStart) in the draft. */
   caret: number;
@@ -38,13 +37,10 @@ export interface UseSkillDiscoveryArgs {
 }
 
 export interface UseSkillDiscoveryResult {
-  /** Whether the popup is currently open. */
   open: boolean;
-  /** The filtered list currently shown. */
   items: SkillEntry[];
   /** Currently-highlighted row index (arrow-key navigation). */
   selectedIndex: number;
-  /** Whether a fetch is in flight. */
   loading: boolean;
   /** Pick the skill at `index` (or the highlighted one). No-op if the list is
    *  empty. */
@@ -78,7 +74,7 @@ function detectSkill(draft: string, caret: number): SkillSpan | null {
   if (draft[i] !== "/") return null;
   if (i > 0 && !/\s/.test(draft[i - 1])) return null;
 
-  const query = draft.slice(i + 1, caret); // drop the `/`
+  const query = draft.slice(i + 1, caret);
   return { at: i, end: caret, query };
 }
 

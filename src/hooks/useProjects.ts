@@ -4,13 +4,6 @@ import { useAppStore } from "../store/appStore";
 import * as api from "../lib/tauri";
 import type { AppError } from "../types";
 
-/**
- * Hook providing async operations for project management.
- *
- * Navigation after side-effecting operations (scan → import, import → dashboard,
- * remove → dashboard) now uses `useNavigate()` from TanStack Router instead of
- * the old Zustand `setCurrentView`.
- */
 export function useProjects() {
   const navigate = useNavigate();
   const setProjects = useAppStore((s) => s.setProjects);
@@ -46,7 +39,6 @@ export function useProjects() {
     }
   }, [setProjects, setLoading, setError]);
 
-  /** Scan a directory for discoverable repositories. */
   const scanFolder = useCallback(
     async (path: string) => {
       setScanning(true);
@@ -89,7 +81,6 @@ export function useProjects() {
     [setLoading, setError, addProject, setSelectedProjectPath, setDetailTab, setDrawerOpen],
   );
 
-  /** Import a discovered repository into the registry. */
   const importRepo = useCallback(
     async (path: string) => {
       setLoading(true);
@@ -165,7 +156,6 @@ export function useProjects() {
     [setLoading, setError, updateProjectDescription],
   );
 
-  /** Open a path in the system file manager. */
   const openInFinder = useCallback(
     async (path: string) => {
       try {
@@ -178,7 +168,6 @@ export function useProjects() {
     [setError],
   );
 
-  /** Rescan a project to refresh git info. */
   const rescanProject = useCallback(
     async (path: string) => {
       setError(null);
@@ -220,7 +209,6 @@ export function useProjects() {
     [setError, updateProjectInStore],
   );
 
-  /** Toggle a project's rail pin and reflect it in the store. */
   const setPinned = useCallback(
     async (path: string, pinned: boolean) => {
       setError(null);
@@ -238,7 +226,6 @@ export function useProjects() {
     [setError, updateProjectInStore],
   );
 
-  /** Open a path in the system terminal. */
   const openInTerminal = useCallback(
     async (path: string) => {
       try {

@@ -31,7 +31,6 @@ function AppShellLayout() {
 
   return (
     <AppShell>
-      {/* Error banner — kept from the previous shell */}
       {error && (
         <div className="flex items-center justify-between px-4 py-2 bg-[color-mix(in_oklab,var(--destructive)_12%,transparent)] text-destructive text-xs flex-shrink-0">
           <span>{error}</span>
@@ -193,7 +192,6 @@ export const router = createRouter({
   defaultErrorComponent: ErrorComponent,
 });
 
-// Register router type for type-safe navigation.
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router;

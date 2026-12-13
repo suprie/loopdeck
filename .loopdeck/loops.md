@@ -49,6 +49,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## History
 
+### 2026-12-13 — Audit desktop and execution comments
+- **Status**: completed
+- **Completed**: 2026-12-13
+- **Summary**: Removed 489 comments across 63 files, including outdated YAML ownership and rail navigation notes. The comment ratchet, production build, 56 frontend tests and 814 Rust tests passed. See the [audit](../docs/comment-audit.md#desktop-and-execution-state-audit--2026-12-13) for retained notes.
+
 ### 2026-12-13 — Remove unused desktop code
 - **Status**: completed
 - **Completed**: 2026-12-13

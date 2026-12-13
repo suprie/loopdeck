@@ -29,7 +29,6 @@ pub struct Decision {
 pub struct Loop {
     /// ISO date string when the loop started.
     pub started: String,
-    /// Short description of the loop goal.
     pub goal: String,
     /// "in_progress" | "completed" | "abandoned"
     pub status: String,
@@ -46,20 +45,17 @@ pub struct Loop {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NextStep {
     pub text: String,
-    /// Whether the box is checked (`- [x]`).
     pub checked: bool,
 }
 
 /// Full status from `.loopdeck/loops.md`.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LoopStatus {
-    /// The currently active loop, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<Loop>,
     /// Checklist of next steps (from `- [ ]` / `- [x]` items).
     #[serde(default)]
     pub next_steps: Vec<NextStep>,
-    /// Completed / historical loops.
     #[serde(default)]
     pub history: Vec<Loop>,
 }
@@ -275,7 +271,6 @@ fn parse_decision_block(block: &str) -> Option<Decision> {
                 }
             }
         } else {
-            // Non-bullet line — body text
             past_bullets = true;
             if in_consequences {
                 consequences_lines.push(trimmed);
@@ -362,7 +357,6 @@ fn parse_loop_section(section: &str) -> Option<Loop> {
         return None;
     }
 
-    // If goal wasn't in KV, use first body line
     if goal.is_empty() && !body_lines.is_empty() {
         goal = body_lines.remove(0).to_string();
     }
@@ -401,7 +395,6 @@ fn parse_checklist(section: &str) -> Vec<NextStep> {
 fn parse_history_section(section: &str) -> Vec<Loop> {
     let mut history: Vec<Loop> = Vec::new();
 
-    // Split on `### ` to get individual history entries
     let entries: Vec<&str> = section.split("\n### ").collect();
 
     for (i, entry) in entries.iter().enumerate() {
@@ -900,8 +893,6 @@ _No active loop._
         assert_eq!(decisions[0].status, "accepted");
     }
 
-    // ── Edge case: ensure_memory_files with only one file missing ─
-
     #[test]
     fn test_ensure_memory_files_partial() {
         let (dir, _name) = create_temp_repo();
@@ -909,12 +900,10 @@ _No active loop._
 
         ensure_memory_files(&dir).unwrap();
 
-        // decisions.md should be untouched
         let decisions_content =
             std::fs::read_to_string(dir.join(".loopdeck").join("decisions.md")).unwrap();
         assert_eq!(decisions_content, "# Custom\n");
 
-        // loops.md should be created
         assert!(dir.join(".loopdeck").join("loops.md").exists());
 
         std::fs::remove_dir_all(&dir).unwrap();

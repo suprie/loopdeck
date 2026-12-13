@@ -247,7 +247,6 @@ pub fn log_dir() -> Option<&'static std::path::Path> {
 pub struct LogFileInfo {
     /// File name, e.g. `loopdeck.log.2026-07-23`.
     pub name: String,
-    /// Size in bytes.
     pub size_bytes: u64,
 }
 

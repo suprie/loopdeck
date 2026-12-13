@@ -29,9 +29,6 @@ import {
   SelectValue,
 } from "../ui/select";
 
-// Poll interval for the live run-queue view. Cheap local IPC (reads
-// run-plan.yaml), so polling unconditionally — even before a plan exists —
-// is simpler than gating the interval on plan presence.
 const POLL_MS = 5000;
 
 interface RunQueuePanelProps {
@@ -44,7 +41,6 @@ interface RunQueuePanelProps {
   onQueued: () => void;
 }
 
-/** Phase picker action bar + live run-queue status view (prd-run-queue Phase 5). */
 export function RunQueuePanel({
   projectPath,
   selectedIds,
@@ -541,7 +537,6 @@ export function RunQueuePanel({
         </div>
       )}
 
-      {/* Morning report — rendered when the run is finished and report data is loaded */}
       {report && !runActive && (
         <MorningReport
           report={report}
@@ -583,8 +578,6 @@ export function RunQueuePanel({
   );
 }
 
-// ── Morning Report (prd-wake-up Phase 2) ────────────────────────────────────
-
 function MorningReport({
   report,
   idToTitle,
@@ -609,7 +602,6 @@ function MorningReport({
 
   return (
     <div className="mb-4 rounded-lg border border-border bg-card p-3">
-      {/* Summary bar */}
       <div className="mb-3 flex items-center gap-2 text-xs">
         <span className="font-semibold text-foreground">Morning Report</span>
         <span className="text-[10px] text-muted-foreground">
@@ -697,7 +689,6 @@ function MorningReport({
 
       <AdjudicationRecords records={report.adjudications} idToTitle={idToTitle} />
 
-      {/* Parked-question inbox */}
       {parked.length > 0 && (
         <div className="mt-3 border-t border-border pt-3">
           <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -739,7 +730,6 @@ function MorningReport({
         </div>
       )}
 
-      {/* Audit slice summary */}
       {report.audit.floor_denials.length > 0 && (
         <div className="mt-3 border-t border-border pt-3">
           <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--destructive)]">

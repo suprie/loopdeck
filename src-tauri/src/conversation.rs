@@ -96,7 +96,6 @@ pub struct TaskRecord {
     /// Claude's stable task identifier, e.g. `"10"`. Correlates updates to
     /// their originating create across turns.
     pub id: String,
-    /// The task title / subject text.
     pub subject: String,
     /// What happened to the task in this event — `"created"`, `"updated"`, or
     /// the raw verb when we can't classify it. Best-effort, derived from the
