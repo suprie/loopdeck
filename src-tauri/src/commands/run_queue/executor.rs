@@ -17,7 +17,8 @@ use crate::execution::LoopOrigin;
 use crate::provider_event::{Provider, RunEvent, RunEventPayload, TerminalOutcome};
 use crate::provider_normalize::RunEventChannel;
 use crate::run_executor::{
-    build_combined_phase_prompt, extract_verdict, ResolvedBudgets, RunVerdict,
+    build_combined_phase_prompt, build_quick_task_prompt, extract_verdict, ResolvedBudgets,
+    RunVerdict,
 };
 use crate::runplan::non_code::{
     checked_approved_artifact_path, checked_artifact_path, create_phase_artifact_dir, parse_review,
@@ -78,32 +79,22 @@ pub(super) fn emit_phase_artifact(
 pub(super) fn handoff_injections(
     root: &Path,
     plan: &RunPlan,
-    locs: &[(String, epic::LoopLocation, Vec<runplan::PinnedAnswer>)],
+    index: usize,
 ) -> Result<HashMap<String, Vec<handoff::InjectedArtifact>>, AppError> {
     let mut injections = HashMap::new();
-    for (execution_id, _, _) in locs {
-        let phase = plan
-            .phases
-            .iter()
-            .find(|phase| phase.execution_id == *execution_id)
-            .ok_or_else(|| {
-                AppError::RunPlan(format!(
-                    "phase \"{execution_id}\" is missing from its run plan"
-                ))
-            })?;
-        let mut artifacts = Vec::new();
-        for ancestor in run_executor::publishing_ancestors(plan, phase) {
-            let Some(topic) = ancestor.handoff_topic.as_deref() else {
-                continue;
-            };
-            artifacts.push(handoff::InjectedArtifact {
-                topic: topic.to_string(),
-                artifact: handoff::load_for_injection(root, topic)?,
-            });
-        }
-        if !artifacts.is_empty() {
-            injections.insert(execution_id.clone(), artifacts);
-        }
+    let phase = &plan.phases[index];
+    let mut artifacts = Vec::new();
+    for ancestor in run_executor::publishing_ancestors(plan, phase) {
+        let Some(topic) = ancestor.handoff_topic.as_deref() else {
+            continue;
+        };
+        artifacts.push(handoff::InjectedArtifact {
+            topic: topic.to_string(),
+            artifact: handoff::load_for_injection(root, topic)?,
+        });
+    }
+    if !artifacts.is_empty() {
+        injections.insert(phase.execution_id.clone(), artifacts);
     }
     Ok(injections)
 }
@@ -111,30 +102,24 @@ pub(super) fn handoff_injections(
 pub(super) fn record_handoff_citations(
     root: &Path,
     plan: &RunPlan,
-    locs: &[(String, epic::LoopLocation, Vec<runplan::PinnedAnswer>)],
+    index: usize,
     injections: &HashMap<String, Vec<handoff::InjectedArtifact>>,
     response: &str,
 ) {
+    let phase = &plan.phases[index];
+    let Some(artifacts) = injections.get(&phase.execution_id) else {
+        return;
+    };
+    let to_role = phase.assigned_agent_name.as_deref().unwrap_or("planner");
     let mut entries = Vec::new();
-    for (execution_id, _, _) in locs {
-        let Some(artifacts) = injections.get(execution_id) else {
-            continue;
-        };
-        let to_role = plan
-            .phases
-            .iter()
-            .find(|phase| phase.execution_id == *execution_id)
-            .and_then(|phase| phase.assigned_agent_name.clone())
-            .unwrap_or_else(|| "planner".to_string());
-        for injected in artifacts {
-            entries.push(handoff::HandoffLedgerEntry {
-                run_id: Some(plan.id.clone()),
-                from_role: injected.artifact.record.author_role.clone(),
-                to_role: to_role.clone(),
-                artifact_path: handoff::store_relative_path(&injected.topic),
-                citation: handoff::citation_result(&injected.artifact, response),
-            });
-        }
+    for injected in artifacts {
+        entries.push(handoff::HandoffLedgerEntry {
+            run_id: Some(plan.id.clone()),
+            from_role: injected.artifact.record.author_role.clone(),
+            to_role: to_role.to_owned(),
+            artifact_path: handoff::store_relative_path(&injected.topic),
+            citation: handoff::citation_result(&injected.artifact, response),
+        });
     }
     if let Err(error) = handoff::record_handoffs(root, &entries) {
         warn!("could not record handoff attribution in the ledger: {error}");
@@ -243,7 +228,7 @@ struct PhaseTask {
     workdir: PathBuf,
     branch: Option<String>,
     review_input: Option<ReviewInput>,
-    loc: epic::LoopLocation,
+    source: PhaseSource,
     prompt: String,
     agent_config: crate::config::AgentConfig,
     title: String,
@@ -274,7 +259,8 @@ struct PhaseTurnOutcome {
     workdir: PathBuf,
     branch: Option<String>,
     review_input: Option<ReviewInput>,
-    loc: epic::LoopLocation,
+    source: PhaseSource,
+    title: String,
     elapsed: Duration,
     tokens: u64,
     exceeded: bool,
@@ -403,7 +389,8 @@ async fn run_phase_turn(
         workdir: task.workdir,
         branch: task.branch,
         review_input: task.review_input,
-        loc: task.loc,
+        source: task.source,
+        title: task.title,
         elapsed: started.elapsed(),
         tokens,
         exceeded,
@@ -418,22 +405,46 @@ async fn run_phase_turn(
     }
 }
 
+pub(super) enum PhaseSource {
+    QuickTask(String),
+    Structured(epic::LoopLocation),
+}
+
+pub(super) fn resolve_phase_source(root: &Path, phase: &RunPhase) -> Result<PhaseSource, AppError> {
+    if let Some(task) = &phase.quick_task_prompt {
+        return Ok(PhaseSource::QuickTask(task.clone()));
+    }
+    epic::find_loop_by_id(root, &phase.execution_id)
+        .map(PhaseSource::Structured)
+        .ok_or_else(|| {
+            AppError::RunPlan(format!(
+                "queued phase \"{}\" no longer exists in docs/epics/",
+                phase.execution_id
+            ))
+        })
+}
+
 pub(super) fn build_phase_prompt(
     plan: &RunPlan,
     index: usize,
-    loc: &epic::LoopLocation,
+    source: &PhaseSource,
     branch: &str,
 ) -> String {
     let phase = &plan.phases[index];
-    let mut prompt = build_combined_phase_prompt(
-        &[(
-            phase.execution_id.clone(),
-            loc.clone(),
-            phase.interview.clone(),
-        )],
-        plan.consent.draft_pr_authorized,
-        resolved_budgets(plan),
-    );
+    let mut prompt = match source {
+        PhaseSource::QuickTask(task) => {
+            build_quick_task_prompt(phase, task, resolved_budgets(plan))
+        }
+        PhaseSource::Structured(loc) => build_combined_phase_prompt(
+            &[(
+                phase.execution_id.clone(),
+                loc.clone(),
+                phase.interview.clone(),
+            )],
+            plan.consent.draft_pr_authorized,
+            resolved_budgets(plan),
+        ),
+    };
     prompt.push_str(&format!(
         "\n\nThis phase runs in its own worktree on branch `{branch}`, cut from the repository's default branch. Do not merge or rebase onto another phase's branch."
     ));
@@ -660,6 +671,51 @@ fn apply_artifact_outcome(
     complete_artifact_execution(root, &outcome.execution_id)
 }
 
+fn validate_structured_delivery(
+    root: &Path,
+    execution_id: &str,
+    workdir: &Path,
+    branch: &str,
+    prior: &epic::LoopLocation,
+    rubric: Option<&delivery::RubricResult>,
+    recovered_delivery: bool,
+) -> Result<Option<String>, String> {
+    let location = epic::unique_loop_location(root, execution_id);
+    if recovered_delivery {
+        return Ok(location.ok().map(|(file, _)| format!("docs/epics/{file}")));
+    }
+    let (file, current) = location.map_err(|error| {
+        match epic::find_replacement_loop_id(root, prior) {
+            Some(id) => format!(
+                "{error}. The matching PRD item now has ID {id}; restore {execution_id} before continuing."
+            ),
+            None => error.to_string(),
+        }
+    })?;
+    if current.epic != prior.epic || current.prd != prior.prd {
+        return Err(format!(
+            "delivery gate blocked: {execution_id} was verified for {}/{} and now resolves to {file}",
+            prior.epic, prior.prd
+        ));
+    }
+    let checked = epic::loop_checked(root, execution_id);
+    let blocks = delivery::evaluate_delivery_gates(
+        checked.map(|checked| !checked),
+        git::current_branch(workdir).as_deref() == Some(branch),
+        checked.is_some(),
+        rubric.filter(|rubric| !rubric.criteria.is_empty()),
+    );
+    if !blocks.is_empty() {
+        let reason = blocks
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!("delivery gate blocked: {reason}"));
+    }
+    Ok(Some(format!("docs/epics/{file}")))
+}
+
 async fn apply_phase_outcome(
     app: &AppHandle,
     state: &AppState,
@@ -722,13 +778,8 @@ async fn apply_phase_outcome(
         Ok((report, recovered_delivery)) => {
             let notes = crate::secret_scan::redact_secrets(report);
             plan.phases[index].recovery_notes = Some(notes.chars().take(6000).collect());
-            let locs = [(
-                execution_id.clone(),
-                outcome.loc.clone(),
-                plan.phases[index].interview.clone(),
-            )];
             let Some(branch) = outcome.branch.as_deref() else {
-                record_handoff_citations(root, plan, &locs, &outcome.injections, report);
+                record_handoff_citations(root, plan, index, &outcome.injections, report);
                 return apply_artifact_outcome(root, plan, &outcome, report);
             };
             let verdict = if recovered_delivery.is_some() {
@@ -746,58 +797,56 @@ async fn apply_phase_outcome(
                         format!("handoff artifact emission failed: {error}"),
                     );
                 }
-                record_handoff_citations(root, plan, &locs, &outcome.injections, report);
+                record_handoff_citations(root, plan, index, &outcome.injections, report);
+            }
+            let quick_task = matches!(&outcome.source, PhaseSource::QuickTask(_));
+            let rubric = recovered_delivery
+                .as_ref()
+                .map(|(_, rubric, _)| rubric.clone())
+                .or_else(|| delivery::extract_rubric_result(report, Utc::now()));
+            if quick_task && verdict == Some(RunVerdict::Pass) {
+                if !rubric
+                    .as_ref()
+                    .is_some_and(|rubric| rubric.all_pass() && !rubric.criteria.is_empty())
+                {
+                    return park_phase(
+                        root,
+                        plan,
+                        index,
+                        "The quick task needs a full passing verification table.".into(),
+                    );
+                }
+                if git::current_branch(&outcome.workdir).as_deref() != Some(branch) {
+                    return park_phase(
+                        root,
+                        plan,
+                        index,
+                        delivery::GateBlock::BranchMismatch.to_string(),
+                    );
+                }
+                if !plan.consent.draft_pr_authorized {
+                    plan.phases[index].status = RunPhaseStatus::Completed;
+                    plan.phases[index].resume_session_id = None;
+                    plan.environment.worktree_kept = true;
+                    return runplan::save(root, plan);
+                }
             }
             if verdict == Some(RunVerdict::Pass) && plan.consent.draft_pr_authorized {
-                let rubric = recovered_delivery
-                    .as_ref()
-                    .map(|(_, rubric, _)| rubric.clone())
-                    .or_else(|| delivery::extract_rubric_result(report, Utc::now()));
-                let location = epic::unique_loop_location(root, &execution_id);
-                if let Some((file, _)) = location.as_ref().ok().filter(|(_, current)| {
-                    recovered_delivery.is_none()
-                        && (current.epic != outcome.loc.epic || current.prd != outcome.loc.prd)
-                }) {
-                    let prior = &outcome.loc;
-                    return park_phase(
+                let prd_file = match &outcome.source {
+                    PhaseSource::QuickTask(_) => None,
+                    PhaseSource::Structured(prior) => match validate_structured_delivery(
                         root,
-                        plan,
-                        index,
-                        format!(
-                            "delivery gate blocked: {execution_id} was verified for {}/{} and now resolves to {file}",
-                            prior.epic, prior.prd
-                        ),
-                    );
-                }
-                let checked = epic::loop_checked(root, &execution_id);
-                let blocks = delivery::evaluate_delivery_gates(
-                    checked.map(|checked| !checked || recovered_delivery.is_some()),
-                    git::current_branch(&outcome.workdir).as_deref() == Some(branch),
-                    checked.is_some(),
-                    rubric.as_ref().filter(|rubric| !rubric.criteria.is_empty()),
-                );
-                if recovered_delivery.is_none() && (!blocks.is_empty() || location.is_err()) {
-                    if let Err(error) = location {
-                        let reason = match epic::find_replacement_loop_id(root, &outcome.loc) {
-                            Some(id) => format!(
-                                "{error}. The matching PRD item now has ID {id}; restore {execution_id} before continuing."
-                            ),
-                            None => error.to_string(),
-                        };
-                        return park_phase(root, plan, index, reason);
-                    }
-                    let reason = blocks
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    return park_phase(
-                        root,
-                        plan,
-                        index,
-                        format!("delivery gate blocked: {reason}"),
-                    );
-                }
+                        &execution_id,
+                        &outcome.workdir,
+                        branch,
+                        prior,
+                        rubric.as_ref(),
+                        recovered_delivery.is_some(),
+                    ) {
+                        Ok(file) => file,
+                        Err(reason) => return park_phase(root, plan, index, reason),
+                    },
+                };
                 let mut record = delivery_retry::DeliveryRetryRecord {
                     execution_ids: vec![execution_id.clone()],
                     branch: branch.to_owned(),
@@ -805,10 +854,11 @@ async fn apply_phase_outcome(
                     stage: delivery_retry::DeliveryStage::ReadyToCommit,
                     reason: "verified changes are pending delivery".into(),
                     rubric,
-                    pr_title: outcome.loc.title,
+                    pr_title: outcome.title,
                     recorded_at: Utc::now(),
                     checkpoint: None,
-                    prd_file: location.ok().map(|(file, _)| format!("docs/epics/{file}")),
+                    prd_file,
+                    quick_task,
                     budget_summary: Some(format!(
                         "{} tokens total · {}s phase wall-clock cap · {}s total-run wall-clock cap",
                         resolved_phase_token_cap(plan),
@@ -942,7 +992,11 @@ pub(super) async fn execute_run(
     };
     let _keep_awake = KeepAwake::acquire();
     let clock = RunClock::new(Duration::from_secs(plan.wall_clock_secs));
-    if plan.phases.iter().any(|phase| phase.phase_kind.is_code()) {
+    if plan
+        .phases
+        .iter()
+        .any(|phase| phase.phase_kind.is_code() && phase.quick_task_prompt.is_none())
+    {
         ignore_managed_runs_dir(root);
     }
     scheduler::validate_dependency_graph(&plan.phases)?;
@@ -1181,6 +1235,27 @@ enum PhasePrepareError {
     Parked(String),
 }
 
+pub(super) fn prepare_code_worktree(
+    root: &Path,
+    plan: &mut RunPlan,
+    index: usize,
+    source: &PhaseSource,
+) -> Result<(PathBuf, String, String), AppError> {
+    let (worktree, branch, _) = ensure_phase_worktree(root, plan, index)?;
+    plan.phases[index].worktree_path = Some(worktree.clone());
+    plan.phases[index].worktree_branch = Some(branch.clone());
+    if matches!(source, PhaseSource::Structured(_)) {
+        if let Err(error) = handoff::seed_worktree_store(root, &worktree) {
+            warn!(
+                "could not seed upstream handoff artifacts into {}: {error}",
+                worktree.display()
+            );
+        }
+    }
+    let prompt = build_phase_prompt(plan, index, source, &branch);
+    Ok((worktree, branch, prompt))
+}
+
 fn review_source(plan: &RunPlan, phase: &runplan::RunPhase) -> Result<usize, AppError> {
     phase
         .review_phase_id
@@ -1252,11 +1327,8 @@ fn prepare_phase(
             ));
         }
     }
-    let Some(loc) = epic::find_loop_by_id(root, &execution_id) else {
-        return Err(PhasePrepareError::Failed(format!(
-            "queued phase \"{execution_id}\" no longer exists in docs/epics/"
-        )));
-    };
+    let source = resolve_phase_source(root, &plan.phases[index])
+        .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
 
     let agent_config = match plan.phases[index].assigned_agent_id.as_deref() {
         Some(agent_id) => resolve_agent_config_by_id(state, agent_id).map_err(|error| {
@@ -1295,22 +1367,18 @@ fn prepare_phase(
     }
     let kind = plan.phases[index].phase_kind;
     let (workdir, branch, review_input, mut prompt) = if kind.is_code() {
-        let (worktree, branch, _created) =
-            ensure_phase_worktree(root, plan, index).map_err(|error| match error {
+        let (worktree, branch, prompt) = prepare_code_worktree(root, plan, index, &source)
+            .map_err(|error| match error {
                 AppError::Conflict(reason) => PhasePrepareError::Parked(reason),
                 other => PhasePrepareError::Failed(other.to_string()),
             })?;
-        plan.phases[index].worktree_path = Some(worktree.clone());
-        plan.phases[index].worktree_branch = Some(branch.clone());
-        if let Err(error) = handoff::seed_worktree_store(root, &worktree) {
-            warn!(
-                "could not seed upstream handoff artifacts into {}: {error}",
-                worktree.display()
-            );
-        }
-        let prompt = build_phase_prompt(plan, index, &loc, &branch);
         (worktree, Some(branch), None, prompt)
     } else {
+        let PhaseSource::Structured(loc) = &source else {
+            return Err(PhasePrepareError::Failed(
+                "Quick tasks require a code worktree.".into(),
+            ));
+        };
         let directory = create_phase_artifact_dir(root, plan, index)
             .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
         let review = if kind == runplan::RunPhaseKind::ReviewGate {
@@ -1338,7 +1406,7 @@ fn prepare_phase(
         let prompt = run_executor::build_artifact_phase_prompt(
             plan,
             index,
-            &loc,
+            loc,
             &directory,
             review
                 .as_ref()
@@ -1347,16 +1415,7 @@ fn prepare_phase(
         );
         (directory, None, review.map(|(input, _)| input), prompt)
     };
-    let injections = handoff_injections(
-        root,
-        plan,
-        &[(
-            execution_id.clone(),
-            loc.clone(),
-            plan.phases[index].interview.clone(),
-        )],
-    )
-    .map_err(|error| {
+    let injections = handoff_injections(root, plan, index).map_err(|error| {
         PhasePrepareError::Parked(format!("handoff artifact injection failed: {error}"))
     })?;
     if kind.is_code()
@@ -1406,8 +1465,18 @@ fn prepare_phase(
             None
         }
     });
-    begin_phase_execution(root, &execution_id, &loc)
-        .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+    let title = match &source {
+        PhaseSource::Structured(loc) => {
+            begin_phase_execution(root, &execution_id, loc)
+                .map_err(|error| PhasePrepareError::Failed(error.to_string()))?;
+            loc.title.clone()
+        }
+        PhaseSource::QuickTask(task) => {
+            let title =
+                crate::secret_scan::redact_secrets(task.lines().next().unwrap_or("Quick task"));
+            title.chars().take(80).collect()
+        }
+    };
 
     let channel = events::legacy_run_channel(
         app.clone(),
@@ -1436,8 +1505,8 @@ fn prepare_phase(
         workdir,
         branch,
         review_input,
-        title: loc.title.clone(),
-        loc,
+        title,
+        source,
         prompt,
         agent_config,
         channel,

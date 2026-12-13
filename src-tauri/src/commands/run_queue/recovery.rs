@@ -79,6 +79,10 @@ pub(super) fn adopt_verified_delivery(
     draft: run_recovery::VerifiedDelivery,
 ) -> Result<bool, AppError> {
     let phase = &plan.phases[index];
+    let quick_task = phase.quick_task_prompt.is_some();
+    if quick_task && !plan.consent.draft_pr_authorized {
+        return Ok(false);
+    }
     let (Some(worktree), Some(branch)) = run_recovery::phase_checkout(plan, phase) else {
         return Ok(false);
     };
@@ -147,7 +151,12 @@ pub(super) fn adopt_verified_delivery(
         return Ok(false);
     }
     let expected_prd = matching_retry.and_then(|record| record.prd_file.clone());
-    let has_prd = epic::find_loop_by_id(root, &phase.execution_id).is_some();
+    let has_prd = !quick_task && epic::find_loop_by_id(root, &phase.execution_id).is_some();
+    let status_without_prd = if quick_task {
+        RunPhaseStatus::Completed
+    } else {
+        RunPhaseStatus::Delivered
+    };
     let has_bookkeeping = terminal
         && recorded_pr == Some(draft.url.as_str())
         && current.is_none()
@@ -161,13 +170,16 @@ pub(super) fn adopt_verified_delivery(
                     })
             })
         } else {
-            phase.status == RunPhaseStatus::Delivered && expected_prd.is_none()
+            phase.status == status_without_prd && expected_prd.is_none()
         };
     if has_bookkeeping {
-        if matching_retry.is_some() {
-            delivery_retry::clear_branch(root, branch)?;
+        if matching_retry.is_none() {
+            return Ok(false);
         }
-        return Ok(matching_retry.is_some());
+        if !quick_task {
+            delivery_retry::clear_branch(root, branch)?;
+            return Ok(true);
+        }
     }
     if !terminal {
         emit_phase_artifact(root, worktree, phase)?;
@@ -175,7 +187,7 @@ pub(super) fn adopt_verified_delivery(
     let mut latest = runplan::load(root)?
         .filter(|latest| latest.id == plan.id)
         .ok_or_else(|| AppError::Conflict("The run changed while recovering delivery.".into()))?;
-    if !has_prd && expected_prd.is_none() {
+    if !quick_task && !has_prd && expected_prd.is_none() {
         let phase = &mut latest.phases[index];
         phase.status = RunPhaseStatus::Delivered;
         phase.resume_session_id = None;
@@ -200,6 +212,7 @@ pub(super) fn adopt_verified_delivery(
         pr_title: String::new(),
         recorded_at: Utc::now(),
         prd_file: expected_prd,
+        quick_task,
         budget_summary: None,
         checkpoint: Some(delivery_retry::DeliveryCheckpoint {
             run_id: latest.id.clone(),

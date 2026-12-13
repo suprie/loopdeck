@@ -238,6 +238,7 @@ pub fn run() {
             commands::execution::get_migration_preview,
             commands::execution::apply_migration,
             commands::run_queue::create_run_plan,
+            commands::run_queue::launch_quick_task,
             commands::run_queue::queue_run,
             commands::run_queue::cancel_run,
             commands::run_queue::get_run_status,

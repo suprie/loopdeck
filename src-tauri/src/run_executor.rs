@@ -15,7 +15,8 @@ mod prompts;
 pub(crate) use prompts::{
     build_artifact_phase_prompt, build_batch_interview_prompt, build_codex_batch_interview_prompt,
     build_codex_interview_prompt, build_combined_phase_prompt, build_interview_prompt,
-    extract_batch_interview_answers, extract_interview_answers, ResolvedBudgets,
+    build_quick_task_prompt, extract_batch_interview_answers, extract_interview_answers,
+    ResolvedBudgets,
 };
 
 /// Per-project handle for a live queued run. See `AppState::run_handles`.

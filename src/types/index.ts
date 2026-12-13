@@ -595,10 +595,10 @@ export interface RunEnvironment {
 
 export type OutputType = "code-branch" | "doc" | "content";
 
-/** One queued phase, joined to the spec/execution layer by its stable
- * execution ID (never a free-text phase name). */
+/** A queued phase with a stable execution ID. */
 export interface RunPhase {
   execution_id: string;
+  quick_task_prompt?: string;
   phase_kind?: RunPhaseKind;
   review_phase_id?: string;
   status: RunPhaseStatus;

@@ -12,19 +12,24 @@ import {
 import { buildIdToTitle } from "./EpicsPanel";
 import * as api from "../../lib/tauri";
 import { ParkedQuestionInbox } from "./ParkedQuestionInbox";
+import { Button } from "../ui/button";
 
 export function NightRunTab({
   projectPath,
   plan,
   active,
+  onReview,
 }: {
   projectPath: string;
   plan: RunPlan;
   active: boolean;
+  onReview: () => void;
 }) {
   const [idToTitle, setIdToTitle] = useState<Record<string, string>>({});
+  const quickTask = plan.phases.find((phase) => phase.quick_task_prompt);
 
   useEffect(() => {
+    if (quickTask) return;
     let disposed = false;
     api
       .getEpics(projectPath)
@@ -35,9 +40,10 @@ export function NightRunTab({
     return () => {
       disposed = true;
     };
-  }, [projectPath]);
+  }, [projectPath, quickTask]);
 
-  const title = (phase: RunPhase) => idToTitle[phase.execution_id] ?? phase.execution_id;
+  const phaseTitles = quickTask ? { [quickTask.execution_id]: "Quick task" } : idToTitle;
+  const title = (phase: RunPhase) => phaseTitles[phase.execution_id] ?? phase.execution_id;
   const runningPhase = plan.phases.find((phase) => phase.status === "running");
   const includesCode = plan.phases.some((phase) => (phase.phase_kind ?? "code-branch") === "code-branch");
   const includesArtifacts = plan.phases.some((phase) => phase.phase_kind && phase.phase_kind !== "code-branch");
@@ -47,20 +53,24 @@ export function NightRunTab({
     ? runningPhase
       ? "Running"
       : "Starting"
-    : plan.phases.some((phase) => phase.status === "parked")
-      ? "Needs attention"
-      : "Finished";
+    : quickTask
+      ? STATUS_LABEL[quickTask.status]
+      : plan.phases.some((phase) => phase.status === "parked")
+        ? "Needs attention"
+        : "Finished";
 
   return (
     <section className="mx-auto mb-4 w-full max-w-3xl shrink-0 rounded-xl border border-border bg-card p-4 shadow-[var(--shadow-sm)]">
-      <div className="mb-5 flex items-center gap-2">
-        <Moon size={14} className="text-[var(--primary)]" />
-        <h2 className="text-sm font-semibold tracking-tight">Night run</h2>
-        <span className="text-[10px] text-muted-foreground">
-          {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
-          {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
-          {keepsWorktree ? " · worktree kept for review" : ""}
-        </span>
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        {!quickTask && <Moon size={14} className="text-[var(--primary)]" />}
+        <h2 className="text-sm font-semibold tracking-tight">{quickTask ? "Quick task" : "Night run"}</h2>
+        {!quickTask && (
+          <span className="text-[10px] text-muted-foreground">
+            {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
+            {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
+            {keepsWorktree ? " · worktree kept for review" : ""}
+          </span>
+        )}
       </div>
 
       <div className="mb-4 rounded-lg border border-border bg-background/60 p-3">
@@ -82,17 +92,27 @@ export function NightRunTab({
             {includesCode ? "Managed worktree" : <code>.loopdeck/artifacts/</code>}
             {includesCode && includesArtifacts && <> and <code>.loopdeck/artifacts/</code></>}
           </span>
-          {runningPhase && (
+          {runningPhase && !quickTask && (
             <span className="sm:col-span-2">
               <strong className="font-medium text-foreground">Current phase:</strong> {title(runningPhase)}
             </span>
           )}
         </div>
-        <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
-          Open <span className="font-medium text-foreground">Worker activity</span> below for the live
-          transcript and tool activity.
-        </p>
+        {quickTask ? (
+          <p className="mt-2 line-clamp-2 whitespace-pre-line text-xs [overflow-wrap:anywhere]">
+            {quickTask.quick_task_prompt}
+          </p>
+        ) : (
+          <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
+            Open <span className="font-medium text-foreground">Worker activity</span> below for the live
+            transcript and tool activity.
+          </p>
+        )}
       </div>
+
+      {quickTask && !active && (
+        <Button type="button" variant="outline" size="sm" onClick={onReview}>View run result</Button>
+      )}
 
       <details className="mt-3 text-xs">
         <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
@@ -178,7 +198,7 @@ export function NightRunTab({
         <ParkedQuestionInbox
           projectPath={projectPath}
           plan={plan}
-          idToTitle={idToTitle}
+          idToTitle={phaseTitles}
         />
       </div>
     </section>

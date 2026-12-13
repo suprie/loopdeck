@@ -322,6 +322,14 @@ export async function createRunPlan(
   });
 }
 
+export function launchQuickTask(
+  path: string,
+  prompt: string,
+  draftPrAuthorized: boolean,
+): Promise<RunPlan> {
+  return invoke<RunPlan>("launch_quick_task", { path, prompt, draftPrAuthorized });
+}
+
 /**
  * Start executing a project's queued .loopdeck/run-plan.yaml in the
  * background (prd-run-queue Phase 2). Returns immediately — a run is

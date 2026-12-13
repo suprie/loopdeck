@@ -40,6 +40,7 @@ import { AgentPanel, describeError } from "./AgentPanel";
 import { NightRunTab } from "./NightRunTab";
 import { DeliveryReportTab } from "./DeliveryReportTab";
 import { PlanTonightWizard } from "./PlanTonightWizard";
+import { QuickTaskLauncher } from "./QuickTaskLauncher";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { PermissionApprovalCard, PlanApprovalCard, buildAllowRule } from "./Chat";
 import { ConfirmDialog } from "../shared/ConfirmDialog";
@@ -117,6 +118,18 @@ export function ProjectDrawer() {
   const runStatus = snapshot?.status;
   const nightPlan =
     runStatus && hasActiveOrQueuedRun(runStatus) && runStatus.plan ? runStatus.plan : null;
+  const latestQuickTaskPlan = runStatus?.plan?.phases.some(phase => phase.quick_task_prompt)
+    ? runStatus.plan
+    : null;
+  const workerPlan = nightPlan ?? latestQuickTaskPlan;
+
+  const handleQuickTaskStarted = (projectPath: string) => {
+    const current = useAppStore.getState();
+    if (current.drawerOpen && current.selectedProjectPath === projectPath) {
+      refreshRunStatus();
+      setActiveTab("agent");
+    }
+  };
 
   // While the project has an active/queued run, the drawer auto-selects the
   // Agent tab so opening a moon-badged rail door lands on its activity. Once per continuous
@@ -255,11 +268,13 @@ export function ProjectDrawer() {
                 the inner scroll. */}
             {topLevelTab(activeTab) === "agent" ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
-                {nightPlan && (
+                {workerPlan && (
                   <NightRunTab
+                    key={workerPlan.id}
                     projectPath={project.path}
-                    plan={nightPlan}
+                    plan={workerPlan}
                     active={runStatus?.active ?? false}
+                    onReview={() => setActiveTab("overview")}
                   />
                 )}
                 <AgentPanel key={project.path} projectPath={project.path} />
@@ -269,6 +284,7 @@ export function ProjectDrawer() {
                 {topLevelTab(activeTab) === "overview" && (
                   <OverviewTab
                     project={project}
+                    onQuickTaskStarted={handleQuickTaskStarted}
                     lastRun={
                       <LastRunCard
                         key={JSON.stringify([project.path, runStatus?.plan?.id])}
@@ -622,6 +638,7 @@ function PlanTonightButton({
 
 function OverviewTab({
   project,
+  onQuickTaskStarted,
   lastRun,
   isEditing,
   onEdit,
@@ -635,6 +652,7 @@ function OverviewTab({
   onRemove,
 }: {
   project: ProjectEntry | null;
+  onQuickTaskStarted: (projectPath: string) => void;
   lastRun: React.ReactNode;
   isEditing: boolean;
   onEdit: () => void;
@@ -658,7 +676,10 @@ function OverviewTab({
 
   return (
     <div className="mx-auto max-w-2xl">
-      <h2 className="mb-5 text-sm font-semibold tracking-tight">Overview</h2>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold tracking-tight">Overview</h2>
+        <QuickTaskLauncher key={project.path} projectPath={project.path} onStarted={onQuickTaskStarted} />
+      </div>
       {lastRun}
       <LocalTasks key={project.path} path={project.path} />
 

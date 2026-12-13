@@ -91,6 +91,8 @@ pub struct DeliveryRetryRecord {
     pub checkpoint: Option<DeliveryCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prd_file: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) quick_task: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_summary: Option<String>,
 }
@@ -110,6 +112,23 @@ pub(crate) fn checkpoint(
     record: &mut DeliveryRetryRecord,
     run_id: &str,
 ) -> Result<(), AppError> {
+    if record.quick_task {
+        let authorized = runplan::load(root)?.is_some_and(|plan| {
+            plan.id == run_id
+                && plan.consent.draft_pr_authorized
+                && plan.phases.iter().any(|phase| {
+                    record.execution_ids.as_slice() == [phase.execution_id.as_str()]
+                        && phase.quick_task_prompt.is_some()
+                        && phase.worktree_branch.as_ref() == Some(&record.branch)
+                        && phase.worktree_path.as_ref() == Some(&record.worktree)
+                })
+        });
+        if !authorized {
+            return Err(AppError::Conflict(
+                "draft PR delivery requires consent for this quick task".into(),
+            ));
+        }
+    }
     let worktree = &record.worktree;
     let branch = &record.branch;
     if git::current_branch(worktree).as_ref() != Some(branch) {
@@ -226,10 +245,12 @@ fn deliver_checkpoint(
         }
         return Ok(url);
     }
-    for id in &record.execution_ids {
-        delivery_location(root, record, id).map_err(|error| error.to_string())?;
-        if crate::epic::loop_checked(root, id) == Some(true) {
-            return Err(format!("the PRD checklist item {id} is already checked"));
+    if !record.quick_task {
+        for id in &record.execution_ids {
+            delivery_location(root, record, id).map_err(|error| error.to_string())?;
+            if crate::epic::loop_checked(root, id) == Some(true) {
+                return Err(format!("the PRD checklist item {id} is already checked"));
+            }
         }
     }
     let check_budget = || {
@@ -534,6 +555,12 @@ pub fn run_retry(root: &Path, branch: Option<&str>) -> Result<RetryOutcome, AppE
             resumed_from,
         });
     }
+    if record.quick_task {
+        return Ok(RetryOutcome::StillBlocked {
+            stage: record.stage,
+            reason: "Quick task delivery requires a verified checkpoint. Continue the phase in Run Queue.".into(),
+        });
+    }
     if git::current_branch(&record.worktree).as_ref() != Some(&record.branch) {
         return Ok(RetryOutcome::StillBlocked {
             stage: record.stage,
@@ -726,6 +753,7 @@ pub(crate) fn finalize_interactive_pr(
             .unwrap_or_else(|| id.into()),
         recorded_at: Utc::now(),
         prd_file: Some(format!("docs/epics/{prd_file}")),
+        quick_task: false,
         budget_summary: None,
         checkpoint: Some(DeliveryCheckpoint {
             run_id: String::new(),
@@ -747,24 +775,26 @@ fn apply_completion(
     url: &str,
     plan: Option<&mut runplan::RunPlan>,
 ) -> Result<(), AppError> {
-    let links = DeliveryLinks {
-        branch: Some(record.branch.clone()),
-        commit: record
-            .checkpoint
-            .as_ref()
-            .and_then(|checkpoint| checkpoint.commit.clone()),
-        pr_url: Some(url.to_string()),
-        pr_provider: url.contains("github.com").then(|| "github".to_string()),
-        rubric: record.rubric.clone(),
-    };
-    let loaded = execution::load(root)?;
-    let mut next = loaded.state.clone();
-    for id in &record.execution_ids {
-        let location = delivery_location(root, record, id)?;
-        next = next.record_verified_delivery(id, location, links.clone(), Utc::now())?;
-    }
-    if next.revision != loaded.state.revision {
-        execution::save(root, &next, loaded.state.revision)?;
+    if !record.quick_task {
+        let links = DeliveryLinks {
+            branch: Some(record.branch.clone()),
+            commit: record
+                .checkpoint
+                .as_ref()
+                .and_then(|checkpoint| checkpoint.commit.clone()),
+            pr_url: Some(url.to_string()),
+            pr_provider: url.contains("github.com").then(|| "github".to_string()),
+            rubric: record.rubric.clone(),
+        };
+        let loaded = execution::load(root)?;
+        let mut next = loaded.state.clone();
+        for id in &record.execution_ids {
+            let location = delivery_location(root, record, id)?;
+            next = next.record_verified_delivery(id, location, links.clone(), Utc::now())?;
+        }
+        if next.revision != loaded.state.revision {
+            execution::save(root, &next, loaded.state.revision)?;
+        }
     }
     if let Some(plan) = plan.filter(|plan| {
         record
