@@ -905,7 +905,16 @@ export interface ProgressSnapshot {
 }
 
 /** Tab navigation within ProjectDetail. */
-export type DetailTab = "overview" | "decisions" | "loops" | "epics" | "agent" | "graph";
+export type RunsSection = "plan" | "live" | "report";
+export type DetailTab =
+  | "overview"
+  | "decisions"
+  | "loops"
+  | "epics"
+  | "agent"
+  | "graph"
+  | "runs"
+  | `runs-${RunsSection}`;
 
 /** Token usage + cost for an assistant turn (mirrors Rust UsageInfo). */
 export interface UsageInfo {

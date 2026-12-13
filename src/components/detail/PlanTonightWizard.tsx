@@ -1,17 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2, Moon } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../../lib/tauri";
-import { hasQueueablePhases, phasePredecessor } from "../../lib/nightRun";
+import { isRunnablePhase, phasePredecessor } from "../../lib/nightRun";
+import { startQueuedRun } from "../../lib/runQueueActions";
 import { buildIdToTitle } from "./EpicsPanel";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "../ui/dialog";
 import {
   Select,
   SelectContent,
@@ -20,7 +14,6 @@ import {
   SelectValue,
 } from "../ui/select";
 import { cn } from "../../lib/utils";
-import { useStreamingState } from "../../store/streamingState";
 import type {
   AppError,
   AskUserQuestionAnswers,
@@ -79,47 +72,25 @@ function pickerEntries(epics: Epic[]): PickerEntry[] {
 interface PlanTonightWizardProps {
   projectPath: string;
   epics: Epic[];
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Fired after `queueRun` resolves — the drawer closes the wizard and
-   *  auto-switches to the Agent tab, which now renders the night variant
-   *  (the plan it polls is active/queued). Per the run's pre-answered
-   *  clarification: "close wizard, auto-switch." */
-  onStarted?: () => void;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
+  hasQueuedPlan?: boolean;
+  currentPlanId?: string;
+  onPlanSaved: () => void;
+  onOpenQueue: () => void;
 }
 
-/**
- * The "Plan tonight" 3-step wizard (prd-night-run-surfaces Phase 2, item 1):
- * phase picker (with dependency labels) + stall policy + budgets → live
- * pre-flight interviews → consent summary + required checkbox. Reuses the
- * run-plan IPC surface — `createRunPlan`, `runPhaseInterview`,
- * `runBatchPhaseInterviews`, and `skipPhaseInterview`.
- *
- * Per the run's pre-answered clarifications:
- * - `createRunPlan` fires on the step 1→2 transition with the draft-PR
- *   consent checkbox pre-checked; step 3's required checkbox then gates only
- *   the final queue-run action. Abandoning the wizard mid-way leaves the
- *   created plan queued-but-unstarted (same state the current panel leaves).
- * - Step 2 runs live interviews inline: `runBatchPhaseInterviews` streams all
- *   pending loops in one context-rich turn (with `runPhaseInterview` retained
- *   for one-off overrides). The agent
- *   turn server-side and parks any `AskUserQuestion` on the shared
- *   pending-question slot, which this wizard polls for and renders as the
- *   same `AskUserQuestionCard` chat shows (answer fields = the "text
- *   inputs"). Submitting answers via `agentAnswerQuestion` — the shared-slot
- *   answer path, functionally the wizard-side equivalent of the night
- *   variant's `answerParkedQuestion` — unblocks and resolves the interview,
- *   pinning the answers into the phase.
- */
 export function PlanTonightWizard({
   projectPath,
   epics,
-  open,
-  onOpenChange,
-  onStarted,
+  selectedIds,
+  onSelectionChange,
+  hasQueuedPlan,
+  currentPlanId,
+  onPlanSaved,
+  onOpenQueue,
 }: PlanTonightWizardProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [selected, setSelected] = useState<string[]>([]);
   const [predecessorByPhase, setPredecessorByPhase] = useState<Record<string, string>>({});
   const [kindByPhase, setKindByPhase] = useState<Record<string, RunPhaseKind>>({});
   /** Per-phase agent assignment (prd-role-foundations Phase 4):
@@ -131,7 +102,7 @@ export function PlanTonightWizard({
   const [phaseMinutes, setPhaseMinutes] = useState("90");
   const [runHours, setRunHours] = useState("8");
   const [maxConcurrency, setMaxConcurrency] = useState("4");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"queue" | "interviews" | null>(null);
   const [starting, setStarting] = useState(false);
   const [plan, setPlan] = useState<RunPlan | null>(null);
   const [interviewingId, setInterviewingId] = useState<string | null>(null);
@@ -140,41 +111,37 @@ export function PlanTonightWizard({
   const [pendingQuestion, setPendingQuestion] = useState<PendingQuestionEntry | null>(null);
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [roster, setRoster] = useState<NamedAgentConfig[]>([]);
+  const isMounted = useRef(false);
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(step);
 
   const idToTitle = useMemo(() => buildIdToTitle(epics), [epics]);
   const entries = useMemo(() => pickerEntries(epics), [epics]);
+  const queueableIds = useMemo(() => new Set(entries.map(({ loop }) => loop.id)), [entries]);
+  const selected = selectedIds.filter((id) => queueableIds.has(id));
   const includesCode = selected.some((id) => (kindByPhase[id] ?? "code-branch") === "code-branch");
 
-  // Load the roster once per open for the per-phase agent picker.
   useEffect(() => {
-    if (!open) return;
+    let disposed = false;
+    isMounted.current = true;
     api
       .listAgentConfigs()
-      .then(setRoster)
+      .then((agents) => {
+        if (!disposed) setRoster(agents);
+      })
       .catch((err) => console.warn("listAgentConfigs failed", err));
-  }, [open]);
+    return () => {
+      disposed = true;
+      isMounted.current = false;
+    };
+  }, []);
 
-  // Fresh wizard per open. A previously created (unstarted) plan stays on
-  // disk queued-but-unstarted; finishing step 1 again simply replaces it —
-  // the same replace semantics RunQueuePanel's Queue button has.
   useEffect(() => {
-    if (open) return;
-    setStep(1);
-    setSelected([]);
-    setPredecessorByPhase({});
-    setKindByPhase({});
-    setAgentByPhase({});
-    setDraftPrAuthorized(true);
-    setCreating(false);
-    setPlan(null);
-    setInterviewingId(null);
-    setBatchInterviewing(false);
-    setSkippingId(null);
-    setPendingQuestion(null);
-    setConsentConfirmed(false);
-    setAgentByPhase({});
-    setMaxConcurrency("4");
-  }, [open]);
+    if (previousStep.current === step) return;
+    previousStep.current = step;
+    heading.current?.focus();
+  }, [step]);
 
   const setPhaseAgent = (executionId: string, agentId: string) => {
     setAgentByPhase((prev) => {
@@ -212,7 +179,7 @@ export function PlanTonightWizard({
   }, [interviewingId, batchInterviewing, projectPath]);
 
   const toggleSelected = (id: string) => {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    onSelectionChange(selected.includes(id) ? selected.filter((phaseId) => phaseId !== id) : [...selected, id]);
   };
 
   // Sparse staffing payload: only explicitly-assigned phases cross the IPC
@@ -234,10 +201,22 @@ export function PlanTonightWizard({
     return budgets;
   };
 
-  // Step 1 → 2: create the run plan now, so step 2's interviews have a plan
-  // to run against (per the run's pre-answered clarification).
-  const handleNextFromPhases = async () => {
-    setCreating(true);
+  const handOffToQueue = () => {
+    onSelectionChange([]);
+    onOpenQueue();
+  };
+
+  const checkCurrentPlan = async (expectedId: string | undefined) => {
+    const status = await api.getRunStatus(projectPath);
+    if (status.active) throw new Error("A run is already in progress.");
+    if (status.plan?.id !== expectedId) {
+      if (isMounted.current) onPlanSaved();
+      throw new Error("The run plan changed. Open the run queue to review it.");
+    }
+  };
+
+  const handleQueue = async (destination: "queue" | "interviews") => {
+    setCreating(destination);
     try {
       const concurrency = Number(maxConcurrency);
       if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) {
@@ -264,31 +243,44 @@ export function PlanTonightWizard({
           });
         }
       }
+      const budgets = budgetsFromInputs();
+      await checkCurrentPlan(plan?.id ?? currentPlanId);
+      if (!isMounted.current) return;
       const created = await api.createRunPlan(
         projectPath,
         selected,
         stallPolicy,
         includesCode && draftPrAuthorized,
-        budgetsFromInputs(),
+        budgets,
         assignmentsFromSelection(),
         [],
         concurrency,
         dependencies,
         pipelines,
       );
+      if (!isMounted.current) return;
       setPlan(created);
-      setStep(2);
+      onPlanSaved();
+      if (destination === "queue") {
+        toast.success("Run plan queued");
+        handOffToQueue();
+      } else {
+        setConsentConfirmed(false);
+        setStep(2);
+      }
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to queue run plan", { description: appErr.message ?? String(err) });
     } finally {
-      setCreating(false);
+      setCreating(null);
     }
   };
 
   const handleInterview = async (executionId: string) => {
     setInterviewingId(executionId);
     try {
+      await checkCurrentPlan(plan?.id);
+      if (!isMounted.current) return;
       const updated = await api.runPhaseInterview(projectPath, executionId);
       setPlan(updated);
     } catch (err) {
@@ -301,12 +293,14 @@ export function PlanTonightWizard({
 
   const handleInterviewAll = async () => {
     const pendingIds = plan?.phases
-      .filter((phase) => phase.status === "queued" && phase.interview_status === "pending")
+      .filter((phase) => isRunnablePhase(phase) && phase.interview_status === "pending")
       .map((phase) => phase.execution_id) ?? [];
     if (pendingIds.length === 0) return;
 
     setBatchInterviewing(true);
     try {
+      await checkCurrentPlan(plan?.id);
+      if (!isMounted.current) return;
       const updated = await api.runBatchPhaseInterviews(projectPath, pendingIds);
       setPlan(updated);
     } catch (err) {
@@ -320,6 +314,8 @@ export function PlanTonightWizard({
   const handleSkip = async (executionId: string) => {
     setSkippingId(executionId);
     try {
+      await checkCurrentPlan(plan?.id);
+      if (!isMounted.current) return;
       const updated = await api.skipPhaseInterview(projectPath, executionId);
       setPlan(updated);
     } catch (err) {
@@ -348,25 +344,21 @@ export function PlanTonightWizard({
   };
 
   const hasPendingInterview =
-    plan?.phases.some((p) => p.status === "queued" && p.interview_status === "pending") ?? false;
+    plan?.phases.some((phase) => isRunnablePhase(phase) && phase.interview_status === "pending") ?? false;
+  const interviewBusy = interviewingId !== null || batchInterviewing || skippingId !== null;
 
-  // The final action (prd-night-run-surfaces Phase 2, item 2): start the
-  // queued run via the same `queueRun` IPC RunQueuePanel's Start button and
-  // the executor (`run_executor.rs` via `queue_run`) already consume. No new
-  // payload crosses the boundary — the phase/budget/consent shape was fixed
-  // by `createRunPlan` on the 1→2 transition and persisted to
-  // `.loopdeck/run-plan.yaml`; `queue_run` takes only the project path and
-  // re-reads that file, refusing while any phase's interview is still
-  // `pending` (the same gate as `canStart` in RunQueuePanel).
   const handleStartRun = async () => {
+    if (!plan || !consentConfirmed || hasPendingInterview) return;
     setStarting(true);
     try {
-      useStreamingState.getState().beginTurn(projectPath);
-      await api.queueRun(projectPath);
+      await checkCurrentPlan(plan.id);
+      if (!isMounted.current) return;
+      await startQueuedRun(projectPath);
+      if (!isMounted.current) return;
       toast.success("Overnight run started");
-      onStarted?.();
+      onPlanSaved();
+      handOffToQueue();
     } catch (err) {
-      useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
       toast.error("Failed to start run", { description: appErr.message ?? String(err) });
     } finally {
@@ -374,167 +366,174 @@ export function PlanTonightWizard({
     }
   };
 
-  if (!hasQueueablePhases(epics)) return null;
+  if (entries.length === 0 && step === 1) {
+    return <p className="text-sm text-muted-foreground">No phases are available to queue.</p>;
+  }
+
+  const replacing = hasQueuedPlan || plan !== null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] w-[640px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b border-border px-6 py-4 text-left">
-          <DialogTitle className="flex items-center gap-2 font-display text-base">
-            <Moon size={14} className="text-[var(--primary)]" />
-            Plan tonight
-          </DialogTitle>
-          <DialogDescription className="text-xs">
-            Queue an overnight run: pick phases, answer pre-flight interviews, consent, start.
-          </DialogDescription>
-          <ol className="mt-2 flex items-center gap-2 text-[11px]">
-            {STEPS.map((label, i) => {
-              const n = i + 1;
-              const active = step === n;
-              const done = step > n;
-              return (
-                <li key={label} className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "flex size-5 items-center justify-center rounded-full border text-[10px] font-semibold",
-                      active
-                        ? "border-[var(--primary)] text-[var(--primary)]"
-                        : done
-                          ? "border-[var(--success)] text-[var(--success)]"
-                          : "border-border text-muted-foreground",
-                    )}
-                  >
-                    {n}
-                  </span>
-                  <span className={active ? "font-medium text-foreground" : "text-muted-foreground"}>
-                    {label}
-                  </span>
-                  {n < STEPS.length && <span className="text-muted-foreground">·</span>}
-                </li>
-              );
-            })}
-          </ol>
-        </DialogHeader>
+    <section aria-labelledby={headingId}>
+      <header className="mb-4 border-b border-border pb-3">
+        <h2 id={headingId} ref={heading} tabIndex={-1} className="flex items-center gap-2 text-sm font-semibold">
+          <Moon size={14} aria-hidden="true" className="text-primary" />
+          {step === 1 ? "Plan tonight" : step === 2 ? "Pre-flight interviews" : "Confirm unattended run"}
+        </h2>
+        <ol aria-label="Planning steps" className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+          {STEPS.map((label, index) => (
+            <li
+              key={label}
+              aria-current={step === index + 1 ? "step" : undefined}
+              className={cn("rounded px-2 py-1", step === index + 1 && "bg-accent font-medium text-foreground")}
+            >
+              {label}
+            </li>
+          ))}
+        </ol>
+      </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-          {step === 1 && (
-            <StepPhases
-              entries={entries}
-              selected={selected}
-              kindByPhase={kindByPhase}
-              onSetKind={(id, kind) => {
-                setKindByPhase((previous) => ({ ...previous, [id]: kind }));
-                setPredecessorByPhase((previous) => {
-                  const next = { ...previous };
-                  delete next[id];
-                  return next;
-                });
-              }}
-              predecessorByPhase={predecessorByPhase}
-              onSetPredecessor={(id, predecessor) =>
-                setPredecessorByPhase((previous) => ({ ...previous, [id]: predecessor }))
-              }
-              idToTitle={idToTitle}
-              roster={roster}
-              agentByPhase={agentByPhase}
-              onSetAgent={setPhaseAgent}
-              stallPolicy={stallPolicy}
-              setStallPolicy={setStallPolicy}
-              draftPrAuthorized={draftPrAuthorized}
-              includesCode={includesCode}
-              setDraftPrAuthorized={setDraftPrAuthorized}
-              phaseTokenCap={phaseTokenCap}
-              setPhaseTokenCap={setPhaseTokenCap}
-              phaseMinutes={phaseMinutes}
-              setPhaseMinutes={setPhaseMinutes}
-              runHours={runHours}
-              setRunHours={setRunHours}
-              maxConcurrency={maxConcurrency}
-              setMaxConcurrency={setMaxConcurrency}
-              onToggle={toggleSelected}
-            />
-          )}
+      <fieldset disabled={creating !== null || starting} className="min-w-0">
+        {step === 1 && (
+          <StepPhases
+            entries={entries}
+            selected={selected}
+            kindByPhase={kindByPhase}
+            onSetKind={(id, kind) => {
+              setKindByPhase((previous) => ({ ...previous, [id]: kind }));
+              setPredecessorByPhase((previous) => {
+                const next = { ...previous };
+                delete next[id];
+                return next;
+              });
+            }}
+            predecessorByPhase={predecessorByPhase}
+            onSetPredecessor={(id, predecessor) =>
+              setPredecessorByPhase((previous) => ({ ...previous, [id]: predecessor }))
+            }
+            idToTitle={idToTitle}
+            roster={roster}
+            agentByPhase={agentByPhase}
+            onSetAgent={setPhaseAgent}
+            stallPolicy={stallPolicy}
+            setStallPolicy={setStallPolicy}
+            draftPrAuthorized={draftPrAuthorized}
+            includesCode={includesCode}
+            setDraftPrAuthorized={setDraftPrAuthorized}
+            phaseTokenCap={phaseTokenCap}
+            setPhaseTokenCap={setPhaseTokenCap}
+            phaseMinutes={phaseMinutes}
+            setPhaseMinutes={setPhaseMinutes}
+            runHours={runHours}
+            setRunHours={setRunHours}
+            maxConcurrency={maxConcurrency}
+            setMaxConcurrency={setMaxConcurrency}
+            onToggle={toggleSelected}
+          />
+        )}
 
-          {step === 2 && plan && (
-            <StepInterviews
-              plan={plan}
-              idToTitle={idToTitle}
-              interviewingId={interviewingId}
-              batchInterviewing={batchInterviewing}
-              skippingId={skippingId}
-              pendingQuestion={pendingQuestion}
-              onInterview={handleInterview}
-              onInterviewAll={handleInterviewAll}
-              onSkip={handleSkip}
-              onAnswerPending={handleAnswerPending}
-            />
-          )}
+        {step === 2 && plan && (
+          <StepInterviews
+            plan={plan}
+            idToTitle={idToTitle}
+            interviewingId={interviewingId}
+            batchInterviewing={batchInterviewing}
+            skippingId={skippingId}
+            pendingQuestion={pendingQuestion}
+            onInterview={handleInterview}
+            onInterviewAll={handleInterviewAll}
+            onSkip={handleSkip}
+            onAnswerPending={handleAnswerPending}
+          />
+        )}
 
-          {step === 3 && plan && (
-            <StepConsent
-              plan={plan}
-              idToTitle={idToTitle}
-              agents={roster}
-              consentConfirmed={consentConfirmed}
-              setConsentConfirmed={setConsentConfirmed}
-              hasPendingInterview={hasPendingInterview}
-            />
-          )}
-        </div>
+        {step === 3 && plan && (
+          <StepConsent
+            plan={plan}
+            idToTitle={idToTitle}
+            agents={roster}
+            consentConfirmed={consentConfirmed}
+            setConsentConfirmed={setConsentConfirmed}
+            hasPendingInterview={hasPendingInterview}
+          />
+        )}
+      </fieldset>
 
-        {/* Action bar */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-6 py-3">
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+        {step > 1 && (
+          <>
+            <button
+              type="button"
+              disabled={interviewBusy || starting}
+              onClick={() => setStep(step === 2 ? 1 : 2)}
+              className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              disabled={interviewBusy || starting}
+              onClick={handOffToQueue}
+              className="mr-auto rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+            >
+              Open run queue
+            </button>
+          </>
+        )}
+
+        {step === 1 && (
+          <>
+            <button
+              type="button"
+              onClick={() => void handleQueue("queue")}
+              disabled={selected.length === 0 || creating !== null}
+              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
+            >
+              {creating === "queue" && <Loader2 size={12} className="animate-spin" />}
+              {replacing ? "Replace and open queue" : "Queue for later"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQueue("interviews")}
+              disabled={selected.length === 0 || creating !== null}
+              className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {creating === "interviews" && <Loader2 size={12} className="animate-spin" />}
+              {replacing ? "Replace and review interviews" : "Queue and review interviews"}
+            </button>
+          </>
+        )}
+
+        {step === 2 && (
           <button
             type="button"
-            onClick={() => (step === 1 ? onOpenChange(false) : setStep((s) => (s - 1) as 1 | 2))}
-            className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            disabled={interviewBusy}
+            onClick={() => setStep(3)}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
           >
-            {step === 1 ? "Cancel" : "Back"}
+            Review consent
           </button>
+        )}
 
-          {step === 1 && (
-            <button
-              type="button"
-              onClick={handleNextFromPhases}
-              disabled={selected.length === 0 || creating}
-              className="flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {creating && <Loader2 size={12} className="animate-spin" />}
-              Next: interviews
-            </button>
-          )}
-
-          {step === 2 && (
-            <button
-              type="button"
-              onClick={() => setStep(3)}
-              className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90"
-            >
-              Next: consent
-            </button>
-          )}
-
-          {step === 3 && (
-            <button
-              type="button"
-              onClick={handleStartRun}
-              disabled={!consentConfirmed || hasPendingInterview || starting}
-              title={
-                hasPendingInterview
-                  ? "Answer or skip every queued phase's pre-flight interview first"
-                  : !consentConfirmed
-                    ? "Confirm consent to start the run"
-                    : undefined
-              }
-              className="flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {starting && <Loader2 size={12} className="animate-spin" />}
-              Start overnight run
-            </button>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
+        {step === 3 && (
+          <button
+            type="button"
+            onClick={handleStartRun}
+            disabled={!consentConfirmed || hasPendingInterview || starting}
+            title={
+              hasPendingInterview
+                ? "Answer or skip every queued phase's pre-flight interview first"
+                : !consentConfirmed
+                  ? "Confirm consent to start the run"
+                  : undefined
+            }
+            className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            {starting && <Loader2 size={12} className="animate-spin" />}
+            Start overnight run
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -624,13 +623,13 @@ function StepPhases({
                     onChange={() => onToggle(loop.id!)}
                     className="mt-0.5 size-3.5"
                   />
-                  <span className="min-w-0 flex-1 text-foreground">{loop.title}</span>
+                  <span className="min-w-0 flex-1 break-words text-foreground">{loop.title}</span>
                 </label>
                 {index !== -1 && (
-                  <div className="mb-1 ml-6 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <div className="mb-1 ml-6 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                     <span className="shrink-0">Phase type</span>
                     <Select value={kind} onValueChange={(value) => onSetKind(id, value as RunPhaseKind)}>
-                      <SelectTrigger aria-label={`Phase type for ${loop.title}`} className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
+                      <SelectTrigger aria-label={`Phase type for ${loop.title}`} className="h-5 w-40 max-w-full gap-1 rounded px-1.5 text-[10px]">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -647,13 +646,13 @@ function StepPhases({
                   </p>
                 )}
                 {eligible.length > 0 && (
-                  <div className="mb-1 ml-6 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <div className="mb-1 ml-6 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                     <span className="shrink-0">{isReview ? "Reviews" : "Starts after"}</span>
                     <Select
                       value={predecessor ?? "independent"}
                       onValueChange={(value) => onSetPredecessor(id, value === "independent" ? "" : value)}
                     >
-                      <SelectTrigger aria-label={`${isReview ? "Artifact phase" : "Dependency"} for ${loop.title}`} className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
+                      <SelectTrigger aria-label={`${isReview ? "Artifact phase" : "Dependency"} for ${loop.title}`} className="h-5 w-40 max-w-full gap-1 rounded px-1.5 text-[10px]">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -671,17 +670,17 @@ function StepPhases({
                     roster agent runs this phase. Kept outside the label so
                     picker clicks never toggle the checkbox. */}
                 {index !== -1 && roster.length > 0 && (
-                  <div className="mb-1 ml-6 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <div className="mb-1 ml-6 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                     <span className="shrink-0">runs with</span>
                     <Select
-                      value={agentByPhase[loop.id!] || "default"}
-                      onValueChange={(v) => onSetAgent(loop.id!, v === "default" ? "" : v)}
+                      value={agentByPhase[id] ?? DEFAULT_AGENT}
+                      onValueChange={(value) => onSetAgent(id, value)}
                     >
-                      <SelectTrigger className="h-5 w-40 gap-1 rounded px-1.5 text-[10px]">
+                      <SelectTrigger aria-label={`Agent for ${loop.title}`} className="h-5 max-w-full gap-1 rounded px-1.5 text-[10px]">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="default">Default agent</SelectItem>
+                        <SelectItem value={DEFAULT_AGENT}>Default agent</SelectItem>
                         {roster.map((agent) => (
                           <SelectItem key={agent.id} value={agent.id}>
                             {agent.name}
@@ -703,7 +702,7 @@ function StepPhases({
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Select value={stallPolicy} onValueChange={(v) => setStallPolicy(v as StallPolicy)}>
-            <SelectTrigger className="h-7 w-52 text-xs">
+            <SelectTrigger aria-label="Stall policy" className="h-7 w-52 max-w-full text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -809,13 +808,13 @@ function StepInterviews({
   onAnswerPending: (answers: AskUserQuestionAnswers) => void;
 }) {
   const pendingCount = plan.phases.filter(
-    (phase) => phase.status === "queued" && phase.interview_status === "pending",
+    (phase) => isRunnablePhase(phase) && phase.interview_status === "pending",
   ).length;
   return (
     <div>
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Pre-flight interviews
+          Pending interviews
         </div>
         {pendingCount > 1 && (
           <button
@@ -849,7 +848,7 @@ function StepInterviews({
       <ul className="space-y-1">
         {plan.phases.map((phase) => {
           const title = idToTitle[phase.execution_id] ?? phase.execution_id;
-          const needsInterview = phase.status === "queued" && phase.interview_status === "pending";
+          const needsInterview = isRunnablePhase(phase) && phase.interview_status === "pending";
           const interviewing = interviewingId === phase.execution_id;
           const skipping = skippingId === phase.execution_id;
           return (
@@ -862,14 +861,14 @@ function StepInterviews({
                   <span className="flex shrink-0 items-center gap-1">
                     <button
                       onClick={() => onInterview(phase.execution_id)}
-                      disabled={interviewing || skipping || interviewingId !== null || batchInterviewing}
+                      disabled={skippingId !== null || interviewingId !== null || batchInterviewing}
                       className="rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
                     >
                       {interviewing ? <Loader2 size={10} className="animate-spin" /> : "Run interview"}
                     </button>
                     <button
                       onClick={() => onSkip(phase.execution_id)}
-                      disabled={interviewing || skipping || interviewingId !== null || batchInterviewing}
+                      disabled={skippingId !== null || interviewingId !== null || batchInterviewing}
                       className="rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
                     >
                       {skipping ? <Loader2 size={10} className="animate-spin" /> : "Skip"}
@@ -996,8 +995,7 @@ function StepConsent({
 
       {hasPendingInterview && (
         <p className="rounded bg-amber-500/5 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--warning)]">
-          Some phases still have a pending interview — go back and run or skip each one before
-          starting the run.
+          Run or skip each pending interview before you start the run.
         </p>
       )}
 
@@ -1009,9 +1007,8 @@ function StepConsent({
           className="mt-0.5 size-3.5"
         />
         <span>
-          I consent to this run executing unattended overnight: safe project-scoped actions are
-          auto-allowed, {plan.consent.draft_pr_authorized ? "draft PRs open automatically, " : ""}
-          and budget kills stop phases without asking me first.
+          I authorize this unattended run to allow safe project actions and stop phases that exceed their budgets.
+          {plan.consent.draft_pr_authorized && " I authorize LoopDeck to open draft PRs."}
         </span>
       </label>
     </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Pencil,
@@ -14,6 +14,7 @@ import {
   Repeat,
   Layers,
   Bot,
+  Activity,
   Network,
   ChevronDown,
   Moon,
@@ -25,8 +26,8 @@ import { relativeTime } from "../../lib/time";
 import { useAppStore, selectSelectedProject } from "../../store/appStore";
 import { useProjects } from "../../hooks/useProjects";
 import { useRunStatus } from "../../hooks/useRunStatus";
-import { hasActiveOrQueuedRun } from "../../lib/rail";
-import { shouldAutoSelectNightVariant, hasQueueablePhases } from "../../lib/nightRun";
+import { morningReportReady } from "../../lib/rail";
+import { hasQueueablePhases } from "../../lib/nightRun";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
@@ -37,9 +38,7 @@ import { LoopsPanel } from "./LoopsPanel";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 import { AgentPanel, describeError } from "./AgentPanel";
-import { NightRunTab } from "./NightRunTab";
-import { DeliveryReportTab } from "./DeliveryReportTab";
-import { PlanTonightWizard } from "./PlanTonightWizard";
+import { ProjectRunsView } from "./ProjectRunsView";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { PermissionApprovalCard, PlanApprovalCard, buildAllowRule } from "./Chat";
 import { ConfirmDialog } from "../shared/ConfirmDialog";
@@ -56,28 +55,42 @@ import type {
   Epic,
   PlanApprovalDecision,
   ProjectEntry,
+  RunsSection,
+  RunQueueStatus,
 } from "../../types";
 
-/** The drawer's 4 top-level tabs, per `prd-detail-drawer` Phase 2. Epics and
- *  Graph (both former top-level tabs) fold into Loops and Decisions
- *  respectively as nested sub-tabs — see the Phase 1 spike ADR in
- *  `docs/epics/selasar-revamp/README.md`. */
-type TopTab = "overview" | "agent" | "loops" | "decisions";
+type TopTab = "overview" | "agent" | "loops" | "runs" | "decisions";
+
+const EMPTY_RUN_SELECTION: string[] = [];
 
 const TABS: { id: TopTab; label: string; icon: React.ReactNode }[] = [
   { id: "overview", label: "Overview", icon: <LayoutDashboard size={14} /> },
   { id: "agent", label: "Worker activity", icon: <Bot size={14} /> },
   { id: "loops", label: "Loops", icon: <Repeat size={14} /> },
+  { id: "runs", label: "Runs", icon: <Activity size={14} /> },
   { id: "decisions", label: "Decisions", icon: <Lightbulb size={14} /> },
 ];
 
-/** Maps the persisted `DetailTab` (which still carries the legacy `"epics"`/
- *  `"graph"` values for deep-selecting a sub-tab, e.g. from
- *  `useProjects.createProject`) onto one of the drawer's 4 top-level tabs. */
 function topLevelTab(tab: DetailTab): TopTab {
-  if (tab === "epics") return "loops";
-  if (tab === "graph") return "decisions";
-  return tab;
+  switch (tab) {
+    case "epics": return "loops";
+    case "graph": return "decisions";
+    case "runs-plan":
+    case "runs-live":
+    case "runs-report": return "runs";
+    default: return tab;
+  }
+}
+
+function runsSection(tab: DetailTab, status: RunQueueStatus | null | undefined): RunsSection {
+  switch (tab) {
+    case "runs-plan": return "plan";
+    case "runs-live": return "live";
+    case "runs-report": return "report";
+    default:
+      if (morningReportReady(status ?? undefined)) return "report";
+      return status?.plan || status?.active ? "live" : "plan";
+  }
 }
 
 /**
@@ -101,6 +114,7 @@ export function ProjectDrawer() {
   const expanded = useAppStore((s) => s.drawerExpanded);
   const setExpanded = useAppStore((s) => s.setDrawerExpanded);
   const project = useAppStore(selectSelectedProject);
+  const projectPath = project?.path;
   const activeTab = useAppStore((s) => s.detailTab);
   const setActiveTab = useAppStore((s) => s.setDetailTab);
   const { openInFinder, openInTerminal, removeProject, rescanProject, regenerateDesc, setAutonomous } =
@@ -109,43 +123,23 @@ export function ProjectDrawer() {
   const [isEditing, setIsEditing] = useState(false);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
 
-  // A run in flight or queued adds a compact status companion to the Agent
-  // tab. The conversation itself remains the primary agent surface.
   const [runRevision, refreshRun] = useState(0);
   const refreshRunStatus = useCallback(() => refreshRun(revision => revision + 1), []);
-  const snapshot = useRunStatus(drawerOpen && project ? project.path : null, runRevision);
+  const snapshot = useRunStatus(drawerOpen ? projectPath ?? null : null, runRevision);
   const runStatus = snapshot?.status;
-  const nightPlan =
-    runStatus && hasActiveOrQueuedRun(runStatus) && runStatus.plan ? runStatus.plan : null;
+  const currentTab = topLevelTab(activeTab);
+  const [runSelections, setRunSelections] = useState<Record<string, string[]>>({});
+  const selectedIds = (projectPath ? runSelections[projectPath] : undefined) ?? EMPTY_RUN_SELECTION;
 
-  // While the project has an active/queued run, the drawer auto-selects the
-  // Agent tab so opening a moon-badged rail door lands on its activity. Once per continuous
-  // drawer-open span per project (`shouldAutoSelectNightVariant`'s latch): a
-  // user who navigates away mid-run isn't yanked back, and closing the drawer
-  // (or switching project) re-arms it.
-  const switchedForPath = useRef<string | null>(null);
-  useEffect(() => {
-    if (!drawerOpen) {
-      switchedForPath.current = null;
-      return;
-    }
-    const projectPath = project?.path ?? null;
-    if (
-      shouldAutoSelectNightVariant({
-        drawerOpen,
-        projectPath,
-        nightPlan: runStatus?.active ? nightPlan : null,
-        activeTopLevelTab: topLevelTab(activeTab),
-        switchedForPath: switchedForPath.current,
-      })
-    ) {
-      setActiveTab("agent");
-    }
-    // Latch even when already on the Agent tab — "auto-switched" means "this
-    // open already showed the night variant", which is also true if the user
-    // landed there themselves.
-    if (runStatus?.active && nightPlan && projectPath) switchedForPath.current = projectPath;
-  }, [drawerOpen, project, nightPlan, runStatus?.active, activeTab, setActiveTab]);
+  const setSelectedIds = useCallback((ids: string[]) => {
+    if (!projectPath) return;
+    setRunSelections(selections => ({ ...selections, [projectPath]: ids }));
+  }, [projectPath]);
+
+  const openRunsSection = useCallback((section: RunsSection) => {
+    const { selectedProjectPath, drawerOpen } = useAppStore.getState();
+    if (drawerOpen && selectedProjectPath === projectPath) setActiveTab(`runs-${section}`);
+  }, [projectPath, setActiveTab]);
 
   const handleRemove = () => {
     if (!project) return;
@@ -203,8 +197,9 @@ export function ProjectDrawer() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <PlanTonightButton
+                    key={project.path}
                     projectPath={project.path}
-                    onStarted={() => setActiveTab("agent")}
+                    onPlan={() => openRunsSection("plan")}
                   />
                   <StatusBadge status={project.status} />
                   <IconButton
@@ -224,14 +219,18 @@ export function ProjectDrawer() {
             <StuckPermissionCallout projectPath={project.path} />
             <StuckPlanCallout projectPath={project.path} />
 
-            {/* Top-level tab rail */}
-            <nav className="flex shrink-0 items-center gap-1 border-b border-border px-4">
+            <nav aria-label="Project views" className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-border px-4">
               {TABS.map((tab) => {
-                const active = topLevelTab(activeTab) === tab.id;
+                const active = currentTab === tab.id;
                 return (
                   <button
                     key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      if (tab.id !== "runs") setActiveTab(tab.id);
+                      else if (!active) openRunsSection(runsSection("runs", runStatus));
+                    }}
                     className={cn(
                       "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors",
                       active
@@ -247,26 +246,19 @@ export function ProjectDrawer() {
             </nav>
 
             {/* Content panel.
-                Overview / Loops / Decisions use a scroll container. The
+                Overview, Loops, Runs, and Decisions use a scroll container. The
                 Agent tab needs an inner-scroll layout instead: its Chat
                 surface has its own transcript scroller, so the wrapper must
                 be a bounded flex child — NOT an overflow-y-auto container,
                 which would give the Chat root an unbounded height and break
                 the inner scroll. */}
-            {topLevelTab(activeTab) === "agent" ? (
+            {currentTab === "agent" ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
-                {nightPlan && (
-                  <NightRunTab
-                    projectPath={project.path}
-                    plan={nightPlan}
-                    active={runStatus?.active ?? false}
-                  />
-                )}
                 <AgentPanel key={project.path} projectPath={project.path} />
               </div>
             ) : (
               <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
-                {topLevelTab(activeTab) === "overview" && (
+                {currentTab === "overview" && (
                   <OverviewTab
                     project={project}
                     lastRun={
@@ -275,7 +267,11 @@ export function ProjectDrawer() {
                         projectPath={project.path}
                         status={runStatus}
                         failed={snapshot?.failed ?? false}
-                        onNavigate={setActiveTab}
+                        onNavigate={(tab) => {
+                          const drawer = useAppStore.getState();
+                          if (drawer.drawerOpen && drawer.selectedProjectPath === project.path
+                            && drawer.detailTab === "overview") setActiveTab(tab);
+                        }}
                         onReconciled={refreshRunStatus}
                         onOpenSettings={() => {
                           setDrawerOpen(false);
@@ -296,14 +292,36 @@ export function ProjectDrawer() {
                   />
                 )}
 
-                {topLevelTab(activeTab) === "loops" && (
+                {currentTab === "loops" && (
                   <LoopsTabContent
+                    key={project.path}
                     projectPath={project.path}
                     focusEpics={activeTab === "epics"}
+                    selectedIds={selectedIds}
+                    onSelectionChange={setSelectedIds}
+                    onOpenRunQueue={() => openRunsSection(
+                      selectedIds.length > 0 || !runStatus?.plan ? "plan" : "live",
+                    )}
+                    onOpenDeliveryReport={() => openRunsSection("report")}
                   />
                 )}
 
-                {topLevelTab(activeTab) === "decisions" && (
+                {currentTab === "runs" && (
+                  <ProjectRunsView
+                    key={project.path}
+                    projectPath={project.path}
+                    section={runsSection(activeTab, runStatus)}
+                    status={runStatus}
+                    statusFailed={snapshot?.failed ?? false}
+                    onSectionChange={openRunsSection}
+                    onRefresh={refreshRunStatus}
+                    selectedIds={selectedIds}
+                    onSelectionChange={setSelectedIds}
+                    onOpenWorker={() => setActiveTab("agent")}
+                  />
+                )}
+
+                {currentTab === "decisions" && (
                   <DecisionsTabContent
                     projectPath={project.path}
                     focusGraph={activeTab === "graph"}
@@ -330,17 +348,20 @@ export function ProjectDrawer() {
 }
 
 
-/**
- * Epics tab content (`EpicsPanel.tsx`, incl. `RunQueuePanel`) relocates here
- * as a nested sub-tab per the Phase 1 spike ADR — reused unchanged, not
- * redesigned.
- */
 function LoopsTabContent({
   projectPath,
   focusEpics,
+  selectedIds,
+  onSelectionChange,
+  onOpenRunQueue,
+  onOpenDeliveryReport,
 }: {
   projectPath: string;
   focusEpics: boolean;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
+  onOpenRunQueue: () => void;
+  onOpenDeliveryReport: () => void;
 }) {
   return (
     <Tabs defaultValue={focusEpics ? "epics" : "loops"}>
@@ -355,14 +376,22 @@ function LoopsTabContent({
         </TabsTrigger>
       </TabsList>
       <TabsContent value="loops">
-        {/* Delivery reconciliation report sits above the loop list: it is the
-            pre-mutation "compare before completing" surface for whatever loop
-            is in flight (prd-verified-delivery-reconciliation Phase 1). */}
-        <DeliveryReportTab projectPath={projectPath} />
+        <button
+          type="button"
+          onClick={onOpenDeliveryReport}
+          className="mb-4 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+        >
+          View delivery report
+        </button>
         <LoopsPanel projectPath={projectPath} />
       </TabsContent>
       <TabsContent value="epics">
-        <EpicsPanel projectPath={projectPath} />
+        <EpicsPanel
+          projectPath={projectPath}
+          selectedForRun={selectedIds}
+          onSelectionChange={onSelectionChange}
+          onOpenRunQueue={onOpenRunQueue}
+        />
       </TabsContent>
     </Tabs>
   );
@@ -550,23 +579,14 @@ function StuckPlanCallout({ projectPath }: { projectPath: string }) {
 }
 
 
-/**
- * "Plan tonight" button in the drawer header (prd-night-run-surfaces Phase 2
- * item 3). Gated on the project having queueable PRD phases — the same
- * `!done && !noId` gate EpicsPanel's overnight-run picker checkboxes use, via
- * the shared `hasQueueablePhases`. Opens the 3-step wizard (this phase's
- * items 1-2). Renders null when nothing is queueable.
- */
 function PlanTonightButton({
   projectPath,
-  onStarted,
+  onPlan,
 }: {
   projectPath: string;
-  /** Wizard's final-action callback: close it and land on the night variant. */
-  onStarted: () => void;
+  onPlan: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [epics, setEpics] = useState<Epic[] | null>(null);
+  const [epics, setEpics] = useState<Epic[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -575,47 +595,25 @@ function PlanTonightButton({
         if (!cancelled) setEpics(loaded);
       })
       .catch(() => {
-        // Gate closed on fetch failure — the entry point simply doesn't show.
-        if (!cancelled) setEpics(null);
+        if (!cancelled) setEpics([]);
       });
     return () => {
       cancelled = true;
     };
   }, [projectPath]);
 
-  if (!epics || !hasQueueablePhases(epics)) return null;
+  if (!hasQueueablePhases(epics)) return null;
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-expanded={open}
-        title="Plan an overnight run"
-        className={cn(
-          "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
-          open
-            ? "border-[var(--primary)] text-[var(--primary)]"
-            : "border-border text-foreground hover:bg-accent",
-        )}
-      >
-        <Moon size={12} />
-        Plan tonight
-      </button>
-      <PlanTonightWizard
-        projectPath={projectPath}
-        epics={epics}
-        open={open}
-        onOpenChange={setOpen}
-        onStarted={() => {
-          // "Close wizard, auto-switch" (run's pre-answered clarification):
-          // land on the Agent tab, which the runStatus poll now swaps for the
-          // night variant — the just-started plan is active.
-          setOpen(false);
-          onStarted();
-        }}
-      />
-    </>
+    <button
+      type="button"
+      onClick={onPlan}
+      title="Plan an overnight run"
+      className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+    >
+      <Moon size={12} aria-hidden="true" />
+      Plan tonight
+    </button>
   );
 }
 

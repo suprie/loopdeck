@@ -97,7 +97,8 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
         return;
       }
       await startQueuedRun(projectPath);
-      setFeedback("Run resumed.");
+      onReconciled();
+      onNavigate("runs-live");
     } catch (error) {
       const message = (error as { message?: string })?.message ?? String(error);
       setFeedback(`Couldn’t resume run. ${message}`);
@@ -124,7 +125,7 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
       await api.requeueRunPhase(projectPath, phase.execution_id);
       requeued = true;
       await startQueuedRun(projectPath);
-      setFeedback("Phase retry started.");
+      onNavigate("runs-live");
     } catch (error) {
       const detail = (error as { message?: string })?.message ?? String(error);
       setFeedback(requeued
@@ -236,11 +237,11 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
               {resuming ? "Resuming…" : "Resume"}
             </button>
           )}
-          <button type="button" className={buttonClass} onClick={() => onNavigate(status?.active ? "agent" : "epics")}>
-            {status?.active ? "View worker activity" : needsLink ? "Link delivered work in run queue" : stopped ? "Review recovery options in run queue" : "View run queue"}
+          <button type="button" className={buttonClass} onClick={() => onNavigate("runs-live")}>
+            {status?.active ? "View live run" : needsLink ? "Link delivered work in run queue" : stopped ? "Review recovery options in run queue" : "View run queue"}
             <ArrowRight aria-hidden className="ml-1 inline size-3" />
           </button>
-          {!status?.active && <button type="button" className={buttonClass} onClick={() => onNavigate("loops")}>View delivery report</button>}
+          {!status?.active && <button type="button" className={buttonClass} onClick={() => onNavigate("runs-report")}>View delivery report</button>}
         </div>
       </>}
     </section>

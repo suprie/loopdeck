@@ -1,63 +1,51 @@
-import { RunBudgetEditor } from "./RunBudgetEditor";
-import { useCallback, useEffect, useState } from "react";
-import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Loader2, Play, RotateCcw, Shield, Square as StopIcon, XCircle, Zap } from "lucide-react";
-import { AskUserQuestionCard } from "./AskUserQuestionCard";
-import { AdjudicationRecords } from "./AdjudicationRecords";
+import { useState } from "react";
+import { Activity, AlertTriangle, Loader2, Play, RotateCcw, Square as StopIcon, Zap } from "lucide-react";
 import { toast } from "sonner";
-import type { AppError, RunBudgets, RunPhase, RunPlan, RunReport, StallPolicy } from "../../types";
-import { PhaseExecutionFeed } from "./PhaseExecutionFeed";
+import type { AppError, AskUserQuestionAnswers, RunPhase, RunPlan, RunQueueStatus, RunsSection } from "../../types";
+import * as api from "../../lib/tauri";
+import { morningReportReady } from "../../lib/rail";
+import {
+  budgetGauges,
+  formatDuration,
+  formatTokens,
+  gaugePercent,
+  isRunnablePhase,
+  STATUS_COLOR,
+  STATUS_LABEL,
+} from "../../lib/nightRun";
+import { startQueuedRun } from "../../lib/runQueueActions";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "../ui/alert-dialog";
-import * as api from "../../lib/tauri";
-import {
-  isRunnablePhase,
-  parseParkedQuestions,
-  STATUS_COLOR,
-  STATUS_LABEL,
-  VERDICT_COLOR,
-  VERDICT_LABEL,
-} from "../../lib/nightRun";
-import { startQueuedRun } from "../../lib/runQueueActions";
-import { useStreamingState } from "../../store/streamingState";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
-
-// Poll interval for the live run-queue view. Cheap local IPC (reads
-// run-plan.yaml), so polling unconditionally — even before a plan exists —
-// is simpler than gating the interval on plan presence.
-const POLL_MS = 5000;
+import { Button } from "../ui/button";
+import { MorningReportTab } from "./MorningReportTab";
+import { ParkedQuestionInbox } from "./ParkedQuestionInbox";
+import { PhaseExecutionFeed } from "./PhaseExecutionFeed";
+import { RunBudgetEditor } from "./RunBudgetEditor";
 
 interface RunQueuePanelProps {
   projectPath: string;
-  /** Execution IDs currently checked in the phase picker, in selection order. */
-  selectedIds: string[];
+  section: RunsSection;
+  status?: RunQueueStatus | null;
+  statusFailed: boolean;
   idToTitle: Record<string, string>;
-  /** Called after a run plan is successfully queued, so the caller can clear
-   * its picker selection. */
-  onQueued: () => void;
+  onRefresh: () => void;
+  onOpenWorker: () => void;
+  onSectionChange: (section: RunsSection) => void;
 }
 
-/** Phase picker action bar + live run-queue status view (prd-run-queue Phase 5). */
 export function RunQueuePanel({
   projectPath,
-  selectedIds,
+  section,
+  status,
+  statusFailed,
   idToTitle,
-  onQueued,
+  onRefresh,
+  onOpenWorker,
+  onSectionChange,
 }: RunQueuePanelProps) {
-  const [plan, setPlan] = useState<RunPlan | null>(null);
-  const [stallPolicy, setStallPolicy] = useState<StallPolicy>("continue_independent");
-  const [draftPrAuthorized, setDraftPrAuthorized] = useState(true);
-  const [phaseTokenCap, setPhaseTokenCap] = useState("500000");
-  const [phaseMinutes, setPhaseMinutes] = useState("90");
-  const [runHours, setRunHours] = useState("8");
-  const [queuing, setQueuing] = useState(false);
+  const plan = status?.plan;
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [interviewingId, setInterviewingId] = useState<string | null>(null);
@@ -68,8 +56,6 @@ export function RunQueuePanel({
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
   const [replacementIds, setReplacementIds] = useState<Record<string, string>>({});
-  const [runActive, setRunActive] = useState(false);
-  const [report, setReport] = useState<RunReport | null>(null);
   const [feedSelection, setFeedSelection] = useState<{ runId: string; executionId: string } | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = useState<{
     runId: string;
@@ -79,79 +65,12 @@ export function RunQueuePanel({
     isArtifact: boolean;
   } | null>(null);
 
-  const loadPlan = useCallback(async () => {
-    try {
-      const loaded = await api.getRunStatus(projectPath);
-      setPlan(loaded.plan);
-      setRunActive(loaded.active);
-      if (!loaded.active && useStreamingState.getState().get(projectPath).busy) {
-        useStreamingState.getState().patch(projectPath, { busy: false, retrying: null });
-      }
-    } catch (err) {
-      console.warn("getRunStatus failed", err);
-    }
-  }, [projectPath]);
-
-  const loadReport = useCallback(async () => {
-    if (!plan || runActive) return;
-    try {
-      const r = await api.getRunReport(projectPath);
-      setReport(r);
-    } catch (err) {
-      console.warn("getRunReport failed", err);
-    }
-  }, [projectPath, plan, runActive]);
-
-  useEffect(() => {
-    loadPlan();
-    const id = setInterval(loadPlan, POLL_MS);
-    return () => clearInterval(id);
-  }, [loadPlan]);
-
-  useEffect(() => {
-    loadReport();
-  }, [loadReport]);
-
-  const handleQueue = async () => {
-    setQueuing(true);
-    try {
-      const budgets: RunBudgets = {
-        per_phase_token_cap: Number(phaseTokenCap),
-        per_phase_wall_clock_secs: Number(phaseMinutes) * 60,
-        total_run_wall_clock_secs: Number(runHours) * 60 * 60,
-      };
-      if (Object.values(budgets).some((value) => !Number.isSafeInteger(value) || value! <= 0)) {
-        throw new Error("Budget values must be positive whole numbers");
-      }
-      const created = await api.createRunPlan(
-        projectPath,
-        selectedIds,
-        stallPolicy,
-        draftPrAuthorized,
-        budgets,
-        // No per-phase assignment surface here — the Plan-tonight wizard owns
-        // the agent picker (prd-role-foundations Phase 4).
-        [],
-      );
-      setPlan(created);
-      onQueued();
-      toast.success("Run plan queued", {
-        description: `${created.phases.length} phase${created.phases.length !== 1 ? "s" : ""} — answer each phase's pre-flight interview to unlock Start run.`,
-      });
-    } catch (err) {
-      const appErr = err as AppError;
-      toast.error("Failed to queue run", { description: appErr.message ?? String(err) });
-    } finally {
-      setQueuing(false);
-    }
-  };
-
   const handleStartRun = async () => {
     setStarting(true);
     try {
       await startQueuedRun(projectPath);
       toast.success("Overnight run started");
-      await loadPlan();
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to start run", { description: appErr.message ?? String(err) });
@@ -163,17 +82,14 @@ export function RunQueuePanel({
   const queuePhaseRetry = async (runId: string, executionId: string, freshRecoveryAttempt?: number) => {
     setRetryingId(executionId);
     try {
-      const updated = await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
-      setPlan(updated);
-      useStreamingState.getState().beginTurn(projectPath);
-      await api.queueRun(projectPath);
+      await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
+      await startQueuedRun(projectPath);
       toast.success("Phase retry queued");
-      await loadPlan();
     } catch (err) {
-      useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
       toast.error("Failed to retry phase", { description: appErr.message ?? String(err) });
     } finally {
+      onRefresh();
       setRetryingId(null);
     }
   };
@@ -207,17 +123,14 @@ export function RunQueuePanel({
   const handleRetryFailed = async () => {
     setRetryingAll(true);
     try {
-      const updated = await api.requeueFailedRunPhases(projectPath);
-      setPlan(updated);
-      useStreamingState.getState().beginTurn(projectPath);
-      await api.queueRun(projectPath);
+      await api.requeueFailedRunPhases(projectPath);
+      await startQueuedRun(projectPath);
       toast.success("Unfinished phases queued");
-      await loadPlan();
     } catch (err) {
-      useStreamingState.getState().clear(projectPath);
       const appErr = err as AppError;
       toast.error("Failed to retry phases", { description: appErr.message ?? String(err) });
     } finally {
+      onRefresh();
       setRetryingAll(false);
     }
   };
@@ -230,17 +143,14 @@ export function RunQueuePanel({
     }
     setRelinkingId(executionId);
     try {
-      const updated = await api.relinkDeliveredPhase(projectPath, executionId, replacementId);
-      setPlan(updated);
+      await api.relinkDeliveredPhase(projectPath, executionId, replacementId);
       setReplacementIds((previous) => {
         const next = { ...previous };
         delete next[executionId];
         return next;
       });
-      toast.success("Delivered work linked to the PRD", {
-        description: "The agent will not be run again.",
-      });
-      await loadReport();
+      toast.success("Delivered work linked to the PRD");
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to relink delivered work", {
@@ -251,22 +161,21 @@ export function RunQueuePanel({
     }
   };
 
-  const handleAnswerParked = async (
-    executionId: string,
-    answers: Parameters<typeof api.agentAnswerQuestion>[2],
-  ) => {
+  const handleAnswerParked = async (executionId: string, answers: AskUserQuestionAnswers) => {
     setAnsweringId(executionId);
+    let saved = false;
     try {
-      const updated = await api.answerParkedQuestion(projectPath, executionId, answers);
-      setPlan(updated);
-      toast.success("Answers pinned — phase requeued");
-      await loadReport();
+      await api.answerParkedQuestion(projectPath, executionId, answers);
+      saved = true;
+      if (!isRunning) await startQueuedRun(projectPath);
+      toast.success("Answers saved. Phase requeued.");
     } catch (err) {
       const appErr = err as AppError;
-      toast.error("Failed to answer parked question", {
+      toast.error(saved ? "Answers saved. Open the queue to start the phase." : "Failed to answer parked question", {
         description: appErr.message ?? String(err),
       });
     } finally {
+      onRefresh();
       setAnsweringId(null);
     }
   };
@@ -276,7 +185,7 @@ export function RunQueuePanel({
     try {
       await api.cancelRun(projectPath);
       toast.success("Cancel requested");
-      await loadPlan();
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to cancel run", { description: appErr.message ?? String(err) });
@@ -288,8 +197,8 @@ export function RunQueuePanel({
   const handleAnswer = async (executionId: string) => {
     setInterviewingId(executionId);
     try {
-      const updated = await api.runPhaseInterview(projectPath, executionId);
-      setPlan(updated);
+      await api.runPhaseInterview(projectPath, executionId);
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Interview turn failed", { description: appErr.message ?? String(err) });
@@ -300,7 +209,7 @@ export function RunQueuePanel({
 
   const handleAnswerAll = async () => {
     const pendingIds = plan?.phases
-      .filter((phase) => phase.status === "queued" && phase.interview_status === "pending")
+      .filter((phase) => isRunnablePhase(phase) && phase.interview_status === "pending")
       .map((phase) => phase.execution_id) ?? [];
     if (pendingIds.length < 2) return;
 
@@ -309,8 +218,8 @@ export function RunQueuePanel({
       description: "Answer every question together in the shared card.",
     });
     try {
-      const updated = await api.runBatchPhaseInterviews(projectPath, pendingIds);
-      setPlan(updated);
+      await api.runBatchPhaseInterviews(projectPath, pendingIds);
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Combined interview failed", { description: appErr.message ?? String(err) });
@@ -322,8 +231,8 @@ export function RunQueuePanel({
   const handleSkip = async (executionId: string) => {
     setSkippingId(executionId);
     try {
-      const updated = await api.skipPhaseInterview(projectPath, executionId);
-      setPlan(updated);
+      await api.skipPhaseInterview(projectPath, executionId);
+      onRefresh();
     } catch (err) {
       const appErr = err as AppError;
       toast.error("Failed to skip interview", { description: appErr.message ?? String(err) });
@@ -332,7 +241,11 @@ export function RunQueuePanel({
     }
   };
 
-  const isRunning = runActive;
+  const isRunning = status?.active ?? false;
+  const mutationDisabled = statusFailed || starting || cancelling || interviewingId !== null ||
+    batchInterviewing || skippingId !== null || retryingId !== null || retryingAll || answeringId !== null ||
+    relinkingId !== null || recoveryPrompt !== null;
+  const reportReady = morningReportReady(status ?? undefined);
   const feedPhase = plan?.phases.find((phase) => (
     feedSelection?.runId === plan.id && feedSelection.executionId === phase.execution_id
   )) ?? plan?.phases.find((phase) => phase.status === "running")
@@ -342,94 +255,58 @@ export function RunQueuePanel({
       ["parked", "failed", "interrupted", "killed"].includes(p.status),
     ).length ?? 0;
   const hasQueuedPhase = plan?.phases.some(isRunnablePhase) ?? false;
-  const hasPendingInterview =
-    plan?.phases.some((p) => isRunnablePhase(p) && p.interview_status === "pending") ?? false;
   const pendingInterviewCount =
     plan?.phases.filter((p) => isRunnablePhase(p) && p.interview_status === "pending").length ?? 0;
+  const hasPendingInterview = pendingInterviewCount > 0;
+  const runState = isRunning
+    ? "Running"
+    : hasPendingInterview ? "Pre-flight answers needed"
+      : hasQueuedPhase ? "Ready to start"
+        : retryableCount > 0 ? "Needs attention"
+          : "Finished";
   const canStart = !isRunning && hasQueuedPhase && !hasPendingInterview;
-  const startDisabledReason = isRunning
-    ? "A run is already in progress"
-    : hasPendingInterview
-      ? "Answer or skip every queued phase's pre-flight interview first"
-      : !hasQueuedPhase
-        ? "No queued phases to run"
-        : undefined;
+  const startDisabledReason = hasPendingInterview
+    ? "Answer or skip each pre-flight interview before starting"
+    : hasQueuedPhase ? undefined : "No queued phases to start";
+
+  if (section === "plan") return null;
+
+  const parkedQuestions = plan && (
+    <ParkedQuestionInbox
+      key={plan.id}
+      plan={plan}
+      idToTitle={idToTitle}
+      retryingId={retryingId}
+      answeringId={answeringId}
+      busy={mutationDisabled}
+      running={isRunning}
+      onRetry={handleRetry}
+      onAnswer={handleAnswerParked}
+    />
+  );
 
   return (
     <>
-      {selectedIds.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
-          <span className="text-xs font-medium text-foreground">
-            {selectedIds.length} phase{selectedIds.length !== 1 ? "s" : ""} selected
-          </span>
-          <Select value={stallPolicy} onValueChange={(v) => setStallPolicy(v as StallPolicy)}>
-            <SelectTrigger className="h-7 w-48 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="continue_independent">Continue independent phases</SelectItem>
-              <SelectItem value="halt">Halt on stall</SelectItem>
-            </SelectContent>
-          </Select>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={draftPrAuthorized}
-              onChange={(e) => setDraftPrAuthorized(e.target.checked)}
-              className="size-3.5"
-            />
-            Open draft PR automatically
-          </label>
-          <label className="flex items-center gap-1 text-xs text-muted-foreground">
-            Tokens/phase
-            <input
-              type="number"
-              min="1"
-              value={phaseTokenCap}
-              onChange={(event) => setPhaseTokenCap(event.target.value)}
-              className="h-7 w-24 rounded border border-border bg-background px-1.5 text-xs text-foreground"
-            />
-          </label>
-          <label className="flex items-center gap-1 text-xs text-muted-foreground">
-            Minutes/phase
-            <input
-              type="number"
-              min="1"
-              value={phaseMinutes}
-              onChange={(event) => setPhaseMinutes(event.target.value)}
-              className="h-7 w-14 rounded border border-border bg-background px-1.5 text-xs text-foreground"
-            />
-          </label>
-          <label className="flex items-center gap-1 text-xs text-muted-foreground">
-            Hours/run
-            <input
-              type="number"
-              min="1"
-              value={runHours}
-              onChange={(event) => setRunHours(event.target.value)}
-              className="h-7 w-12 rounded border border-border bg-background px-1.5 text-xs text-foreground"
-            />
-          </label>
-          <button
-            onClick={handleQueue}
-            disabled={queuing}
-            className="ml-auto flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {queuing ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
-            Queue overnight run
-          </button>
-          <p className="basis-full text-[11px] leading-relaxed text-muted-foreground">
-            Unattended mode automatically allows safe project-scoped actions and plan execution.
-            Destructive actions remain denied by the safety floor.
-          </p>
+      {statusFailed && (
+        <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <p>Could not refresh run status.</p>
+          <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Retry</Button>
         </div>
       )}
-
-      {plan && (
+      {!status && !statusFailed && <p role="status" className="text-sm text-muted-foreground">Loading run status…</p>}
+      {status && !plan && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p>{section === "live" ? "No run is queued." : "No morning report is available."}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => onSectionChange("plan")}>
+            Plan a run
+          </Button>
+        </div>
+      )}
+      {section === "live" && plan && (
         <div className="mb-4 rounded-lg border border-border bg-card p-3">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">Run queue</span>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">Run queue</h2>
               <span className="text-[10px] text-muted-foreground">
                 {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
                 {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
@@ -440,7 +317,7 @@ export function RunQueuePanel({
             {isRunning ? (
               <button
                 onClick={handleCancel}
-                disabled={cancelling}
+                disabled={statusFailed || cancelling}
                 className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--destructive)] transition-colors hover:bg-accent disabled:opacity-50"
               >
                 {cancelling ? (
@@ -451,11 +328,11 @@ export function RunQueuePanel({
                 Cancel run
               </button>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {retryableCount > 0 && (
                   <button
                     onClick={handleRetryFailed}
-                    disabled={retryingAll}
+                    disabled={mutationDisabled}
                     title={`Continue ${retryableCount} unfinished phase(s) from saved progress`}
                     className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -470,7 +347,7 @@ export function RunQueuePanel({
                 {pendingInterviewCount > 1 && (
                   <button
                     onClick={handleAnswerAll}
-                    disabled={batchInterviewing || interviewingId !== null || skippingId !== null}
+                    disabled={mutationDisabled}
                     title="Ask one agent interview about every pending phase, then answer all questions together"
                     className="flex items-center gap-1.5 rounded-md border border-primary/40 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -480,7 +357,7 @@ export function RunQueuePanel({
                 )}
                 <button
                   onClick={handleStartRun}
-                  disabled={!canStart || starting}
+                  disabled={!canStart || mutationDisabled}
                   title={startDisabledReason}
                   className="flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -495,12 +372,24 @@ export function RunQueuePanel({
             )}
           </div>
 
-          {!isRunning && (
-            <RunBudgetEditor key={projectPath} projectPath={projectPath} budgets={plan.budgets} onSaved={setPlan} />
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span role="status" className="text-xs font-medium text-muted-foreground">{runState}</span>
+            <Button type="button" size="sm" variant="ghost" onClick={onOpenWorker}>
+              View worker activity
+            </Button>
+            {reportReady && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => onSectionChange("report")}>
+                View morning report
+              </Button>
+            )}
+          </div>
+          <RunBudgetGauges plan={plan} />
+          {!isRunning && !statusFailed && (
+            <RunBudgetEditor key={plan.id} projectPath={projectPath} budgets={plan.budgets} onSaved={onRefresh} />
           )}
           {!isRunning && retryableCount > 0 && (
-            <p className="mb-2 text-[11px] text-muted-foreground">
-              Retry uses the saved session when available. Starting a new agent from saved files requires your confirmation.
+            <p className="mb-2 text-xs text-muted-foreground">
+              Retry uses the saved session when available. Confirm before starting a new agent from saved files.
             </p>
           )}
           <ul className="space-y-1">
@@ -508,9 +397,10 @@ export function RunQueuePanel({
               <RunPhaseRow
                 key={phase.execution_id}
                 phase={phase}
+                mutationDisabled={mutationDisabled}
+                running={isRunning}
                 title={idToTitle[phase.execution_id] ?? phase.execution_id}
                 interviewing={interviewingId === phase.execution_id}
-                batchInterviewing={batchInterviewing}
                 skipping={skippingId === phase.execution_id}
                 retrying={retryingId === phase.execution_id}
                 relinking={relinkingId === phase.execution_id}
@@ -529,6 +419,8 @@ export function RunQueuePanel({
             ))}
           </ul>
 
+          {parkedQuestions}
+
           {feedPhase && (
             <PhaseExecutionFeed
               key={JSON.stringify([projectPath, plan.id, feedPhase.execution_id])}
@@ -541,15 +433,17 @@ export function RunQueuePanel({
         </div>
       )}
 
-      {/* Morning report — rendered when the run is finished and report data is loaded */}
-      {report && !runActive && (
-        <MorningReport
-          report={report}
+      {section === "report" && plan && (
+        <MorningReportTab
+          key={plan.id}
+          projectPath={projectPath}
+          plan={plan}
+          ready={reportReady}
+          active={isRunning}
           idToTitle={idToTitle}
-          onRetry={handleRetry}
-          retryingId={retryingId}
-          onAnswerParked={handleAnswerParked}
-          answeringId={answeringId}
+          parkedQuestions={parkedQuestions}
+          onOpenLive={() => onSectionChange("live")}
+          onRefresh={onRefresh}
         />
       )}
       <AlertDialog open={recoveryPrompt !== null} onOpenChange={(open) => { if (!open) setRecoveryPrompt(null); }}>
@@ -572,9 +466,14 @@ export function RunQueuePanel({
           <AlertDialogFooter>
             <AlertDialogCancel>Stay on this attempt</AlertDialogCancel>
             {recoveryPrompt?.availability === "savedFiles" && (
-              <AlertDialogAction onClick={() => {
-                void queuePhaseRetry(recoveryPrompt.runId, recoveryPrompt.executionId, recoveryPrompt.attempt);
-              }}>Continue from saved files</AlertDialogAction>
+              <AlertDialogAction
+                disabled={statusFailed || isRunning || plan?.id !== recoveryPrompt.runId}
+                onClick={() => {
+                  void queuePhaseRetry(recoveryPrompt.runId, recoveryPrompt.executionId, recoveryPrompt.attempt);
+                }}
+              >
+                Continue from saved files
+              </AlertDialogAction>
             )}
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -583,188 +482,49 @@ export function RunQueuePanel({
   );
 }
 
-// ── Morning Report (prd-wake-up Phase 2) ────────────────────────────────────
-// Verdict label/color maps relocated to lib/nightRun.ts, shared with the
-// drawer's MorningReportTab (prd-night-run-surfaces Phase 3).
-
-function MorningReport({
-  report,
-  idToTitle,
-  onRetry,
-  retryingId,
-  onAnswerParked,
-  answeringId,
-}: {
-  report: RunReport;
-  idToTitle: Record<string, string>;
-  onRetry: (executionId: string) => void;
-  retryingId: string | null;
-  onAnswerParked: (
-    executionId: string,
-    answers: import("../../types").AskUserQuestionAnswers,
-  ) => void;
-  answeringId: string | null;
-}) {
-  const parked = report.phases.filter((p) => p.status === "parked" && p.verdict === "parked");
-  const killed = report.phases.filter((p) => p.verdict === "killed");
-  const passed = report.phases.filter((p) => p.verdict === "pass");
-
+function RunBudgetGauges({ plan }: { plan: RunPlan }) {
   return (
-    <div className="mb-4 rounded-lg border border-border bg-card p-3">
-      {/* Summary bar */}
-      <div className="mb-3 flex items-center gap-2 text-xs">
-        <span className="font-semibold text-foreground">Morning Report</span>
-        <span className="text-[10px] text-muted-foreground">
-          {report.plan.phases.length} phase{report.plan.phases.length !== 1 ? "s" : ""}
-        </span>
-        <span className="ml-auto flex items-center gap-3 text-[10px] text-muted-foreground">
-          <span className="flex items-center gap-1">
-            <CheckCircle2 size={11} className="text-[var(--success)]" />
-            {passed.length} passed
-          </span>
-          <span className="flex items-center gap-1">
-            <AlertTriangle size={11} className="text-[var(--warning)]" />
-            {parked.length} parked
-          </span>
-          <span className="flex items-center gap-1">
-            <XCircle size={11} className="text-[var(--destructive)]" />
-            {killed.length} killed
-          </span>
-          {report.audit.auto_allow_count > 0 && (
-            <span className="flex items-center gap-1">
-              <Shield size={11} />
-              {report.audit.auto_allow_count} auto-allowed
-            </span>
-          )}
-        </span>
+    <details className="mb-3 border-y border-border py-2 text-xs">
+      <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+        Budget usage
+      </summary>
+      <div className="space-y-3 pt-3">
+        {budgetGauges(plan).map(({ id, label, used, cap, unit }) => {
+          const percent = gaugePercent(used, cap);
+          const format = unit === "tokens" ? formatTokens : formatDuration;
+          const value = `${format(used)} / ${format(cap)}${unit === "tokens" ? " tokens" : ""}`;
+          const color = percent >= 90 ? "--destructive" : percent >= 75 ? "--warning" : "--primary";
+          return (
+            <div key={id}>
+              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+                <span className="font-medium">{label}</span>
+                <span className="tabular-nums text-muted-foreground">{value}</span>
+              </div>
+              <div
+                className="h-1.5 overflow-hidden rounded-full bg-muted"
+                role="progressbar"
+                aria-label={label}
+                aria-valuenow={Math.min(used, cap)}
+                aria-valuemin={0}
+                aria-valuemax={cap}
+                aria-valuetext={value}
+              >
+                <div className="h-full rounded-full" style={{ width: `${percent}%`, backgroundColor: `var(${color})` }} />
+              </div>
+            </div>
+          );
+        })}
       </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-              <th className="px-1.5 py-1 text-left font-medium">Phase</th>
-              <th className="px-1.5 py-1 text-left font-medium">Verdict</th>
-              <th className="px-1.5 py-1 text-right font-medium">Tokens</th>
-              <th className="px-1.5 py-1 text-right font-medium">Wall Time</th>
-              <th className="px-1.5 py-1 text-left font-medium">Details</th>
-            </tr>
-          </thead>
-          <tbody>
-            {report.phases.map((phase) => (
-              <tr key={phase.execution_id} className="border-b border-border/50">
-                <td className="max-w-48 truncate px-1.5 py-1.5 text-foreground" title={phase.execution_id}>
-                  {idToTitle[phase.execution_id] ?? phase.execution_id}
-                </td>
-                <td className="px-1.5 py-1.5">
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                    style={{ color: VERDICT_COLOR[phase.verdict] }}
-                  >
-                    {VERDICT_LABEL[phase.verdict]}
-                  </span>
-                </td>
-                <td className="px-1.5 py-1.5 text-right tabular-nums text-muted-foreground">
-                  {phase.token_usage > 0 ? phase.token_usage.toLocaleString() : "—"}
-                </td>
-                <td className="px-1.5 py-1.5 text-right tabular-nums text-muted-foreground">
-                  {phase.wall_clock_secs > 0 ? `${Math.floor(phase.wall_clock_secs / 60)}m ${phase.wall_clock_secs % 60}s` : "—"}
-                </td>
-                <td className="max-w-64 px-1.5 py-1.5 text-muted-foreground">
-                  {phase.draft_pr_url ? (
-                    <a
-                      href={phase.draft_pr_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[var(--primary)] hover:underline"
-                    >
-                      <ExternalLink size={10} />
-                      Draft PR
-                    </a>
-                  ) : phase.artifact_path ? (
-                    <code className="block break-all text-[10px]">{phase.artifact_path}</code>
-                  ) : phase.reason ? (
-                    <span className="truncate block" title={phase.reason}>
-                      {phase.reason.length > 80 ? `${phase.reason.slice(0, 80)}…` : phase.reason}
-                    </span>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <AdjudicationRecords records={report.adjudications} idToTitle={idToTitle} />
-
-      {/* Parked-question inbox */}
-      {parked.length > 0 && (
-        <div className="mt-3 border-t border-border pt-3">
-          <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Parked questions ({parked.length})
-          </div>
-          <ul className="space-y-2">
-            {parked.map((phase) => {
-              const parsed = parseParkedQuestions(phase.reason);
-              return (
-                <li key={phase.execution_id} className="rounded bg-amber-500/5 px-2 py-1.5">
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-foreground">
-                      {idToTitle[phase.execution_id] ?? phase.execution_id}
-                    </span>
-                    <button
-                      onClick={() => onRetry(phase.execution_id)}
-                      disabled={retryingId === phase.execution_id}
-                      className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)] transition-colors hover:bg-accent disabled:opacity-50"
-                    >
-                      {retryingId === phase.execution_id ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}
-                      Retry
-                    </button>
-                  </div>
-                  {parsed.questions ? (
-                    <AskUserQuestionCard
-                      questions={parsed.questions}
-                      disabled={answeringId === phase.execution_id}
-                      onSubmit={(answers) =>
-                        onAnswerParked(phase.execution_id, answers)
-                      }
-                    />
-                  ) : phase.reason ? (
-                    <p className="break-words text-[11px] text-muted-foreground">{phase.reason}</p>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
-      {/* Audit slice summary */}
-      {report.audit.floor_denials.length > 0 && (
-        <div className="mt-3 border-t border-border pt-3">
-          <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--destructive)]">
-            Floor denials ({report.audit.floor_denials.length})
-          </div>
-          <ul className="space-y-1">
-            {report.audit.floor_denials.map((denial, i) => (
-              <li key={i} className="rounded bg-red-500/5 px-2 py-1 font-mono text-[10px] text-muted-foreground">
-                {denial}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
+    </details>
   );
 }
 
 function RunPhaseRow({
   phase,
+  mutationDisabled,
+  running,
   title,
   interviewing,
-  batchInterviewing,
   skipping,
   retrying,
   relinking,
@@ -779,9 +539,10 @@ function RunPhaseRow({
   onRelink,
 }: {
   phase: RunPhase;
+  mutationDisabled: boolean;
+  running: boolean;
   title: string;
   interviewing: boolean;
-  batchInterviewing: boolean;
   skipping: boolean;
   retrying: boolean;
   relinking: boolean;
@@ -795,8 +556,8 @@ function RunPhaseRow({
   onReplacementChange: (replacementId: string) => void;
   onRelink: () => void;
 }) {
-  const needsInterview = phase.status === "queued" && phase.interview_status === "pending";
-  const busy = interviewing || skipping || batchInterviewing;
+  const needsInterview = !running && isRunnablePhase(phase) && phase.interview_status === "pending";
+  const inParkedInbox = phase.status === "parked";
 
   return (
     <li className="rounded px-1.5 py-1 text-xs">
@@ -807,7 +568,7 @@ function RunPhaseRow({
       >
         {STATUS_LABEL[phase.status]}
       </span>
-      <span className="flex-1 truncate text-foreground" title={phase.execution_id}>
+      <span className="min-w-0 flex-1 break-words text-foreground" title={phase.execution_id}>
         {title}
       </span>
       {phase.token_usage > 0 && (
@@ -826,23 +587,23 @@ function RunPhaseRow({
         <span className="flex shrink-0 items-center gap-1">
           <button
             onClick={onAnswer}
-            disabled={busy}
+            disabled={mutationDisabled}
             className="rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             {interviewing ? <Loader2 size={10} className="animate-spin" /> : "Answer"}
           </button>
           <button
             onClick={onSkip}
-            disabled={busy}
+            disabled={mutationDisabled}
             className="rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             {skipping ? <Loader2 size={10} className="animate-spin" /> : "Skip"}
           </button>
         </span>
-      ) : ["parked", "failed", "interrupted", "killed"].includes(phase.status) ? (
+      ) : !running && ["failed", "interrupted", "killed"].includes(phase.status) ? (
         <button
           onClick={onRetry}
-          disabled={retrying}
+          disabled={mutationDisabled}
           className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)] transition-colors hover:bg-accent disabled:opacity-50"
         >
           {retrying ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}
@@ -856,16 +617,17 @@ function RunPhaseRow({
         )
       )}
       </div>
-      {phase.status === "delivered" && (
+      {phase.status === "delivered" && !running && (
         <div className="mt-1.5 rounded border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] text-muted-foreground">
           <p className="mb-1.5 text-foreground">
-            Draft PR was created and verification passed. Link it to the matching PRD item; this will not rerun the agent.
+            Verification passed and the agent opened a draft PR. Select the matching PRD item to link it.
           </p>
           <div className="flex gap-1.5">
             <select
               value={replacementId}
               onChange={(event) => onReplacementChange(event.target.value)}
-              disabled={relinking}
+              aria-label="PRD item to link"
+              disabled={mutationDisabled}
               className="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-1 text-[11px]"
             >
               <option value="">Choose PRD item…</option>
@@ -875,7 +637,7 @@ function RunPhaseRow({
             </select>
             <button
               onClick={onRelink}
-              disabled={relinking || !replacementId}
+              disabled={mutationDisabled || !replacementId}
               className="rounded bg-[var(--primary)] px-2 py-1 text-[11px] font-medium text-[var(--primary-foreground)] disabled:opacity-50"
             >
               {relinking ? <Loader2 size={11} className="animate-spin" /> : "Link"}
@@ -883,7 +645,7 @@ function RunPhaseRow({
           </div>
         </div>
       )}
-      {phase.park_payload && (
+      {phase.park_payload && !inParkedInbox && (
         <div className="mt-1 flex items-start gap-1.5 rounded bg-amber-500/5 px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warning)]">
           <AlertTriangle size={11} className="mt-0.5 shrink-0" />
           <span className="break-words">{phase.park_payload}</span>

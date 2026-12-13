@@ -34,7 +34,6 @@ import { LoadingSpinner } from "../shared/LoadingSpinner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import { Progress } from "../ui/progress";
 import { PrdContent } from "./PrdContent";
-import { RunQueuePanel } from "./RunQueuePanel";
 import { CreateSpecDialog } from "./CreateSpecDialog";
 import { PrdReorderDialog } from "./PrdReorderDialog";
 
@@ -65,9 +64,7 @@ const DELIVERY_STATUS_LABEL: Record<DeliveryStatus, string> = {
   shipped: "shipped",
 };
 
-/** Stable execution ID -> loop title, for human-readable phase labels.
- *  Shared with the drawer's night variant (NightRunTab.tsx) — the join key
- *  is the loop ID, titles are presentation only. */
+/** Stable execution ID to the loop title shown in Runs. */
 export function buildIdToTitle(epics: Epic[]): Record<string, string> {
   const map: Record<string, string> = {};
   for (const epic of epics) {
@@ -122,9 +119,17 @@ function fraction(count: ProgressCount | undefined): string | null {
 
 interface EpicsPanelProps {
   projectPath: string;
+  selectedForRun: string[];
+  onSelectionChange: (ids: string[]) => void;
+  onOpenRunQueue: () => void;
 }
 
-export function EpicsPanel({ projectPath }: EpicsPanelProps) {
+export function EpicsPanel({
+  projectPath,
+  selectedForRun,
+  onSelectionChange,
+  onOpenRunQueue,
+}: EpicsPanelProps) {
   const navigate = useNavigate();
   const [epics, setEpics] = useState<Epic[]>([]);
   const [loopStatus, setLoopStatus] = useState<LoopStatus | null>(null);
@@ -137,16 +142,15 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   const [exporting, setExporting] = useState(false);
   /** Relative path of the PRD expanded into Content/Checklist tabs, or null. */
   const [expandedSpec, setExpandedSpec] = useState<string | null>(null);
-  /** Stable execution IDs checked in the overnight-run phase picker, in
-   * selection order (prd-run-queue Phase 5). */
-  const [selectedForRun, setSelectedForRun] = useState<string[]>([]);
   const [createMode, setCreateMode] = useState<"epic" | "prd" | null>(null);
   /** Slug of the epic whose reorder dialog is open, or null when closed. */
   const [reorderingEpic, setReorderingEpic] = useState<string | null>(null);
 
   const toggleSelectedForRun = (id: string) => {
-    setSelectedForRun((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    onSelectionChange(
+      selectedForRun.includes(id)
+        ? selectedForRun.filter((selectedId) => selectedId !== id)
+        : [...selectedForRun, id],
     );
   };
 
@@ -158,8 +162,6 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
     }))),
     [epics, progress],
   );
-
-  const idToTitle = useMemo(() => buildIdToTitle(epics), [epics]);
 
   // Derived progress is a best-effort enrichment: a project still in legacy
   // mode (no execution.yaml) has no snapshot, and the panel falls back to
@@ -471,12 +473,15 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
         </div>
       )}
 
-      <RunQueuePanel
-        projectPath={projectPath}
-        selectedIds={selectedForRun}
-        idToTitle={idToTitle}
-        onQueued={() => setSelectedForRun([])}
-      />
+      <button
+        type="button"
+        onClick={onOpenRunQueue}
+        className="mb-4 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+      >
+        {selectedForRun.length > 0
+          ? `Plan run (${selectedForRun.length} phase${selectedForRun.length === 1 ? "" : "s"})`
+          : "Open run queue"}
+      </button>
 
       <div className="space-y-4">
         {sortedEpics.map((epic) => {
@@ -698,8 +703,11 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                                           same disabled-with-tooltip pattern as promote below. */}
                                       {!done && (
                                         <button
+                                          type="button"
                                           onClick={() => loop.id && toggleSelectedForRun(loop.id)}
                                           disabled={noId}
+                                          aria-label={`Select ${loop.title} for overnight run`}
+                                          aria-pressed={Boolean(loop.id && selectedForRun.includes(loop.id))}
                                           title={
                                             noId
                                               ? "Add a stable ID `namespace/loop` before this loop can be queued for an overnight run"

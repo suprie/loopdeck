@@ -84,7 +84,7 @@ test("hasActiveOrQueuedRun is false with no plan", () => {
   assert.equal(hasActiveOrQueuedRun({ plan: null, active: false }), false);
 });
 
-test("hasActiveOrQueuedRun is true when active or a phase is queued/running", () => {
+test("hasActiveOrQueuedRun is true when active or a phase is queued, waiting, or running", () => {
   assert.equal(hasActiveOrQueuedRun({ plan: null, active: true }), true);
   assert.equal(
     hasActiveOrQueuedRun({
@@ -100,6 +100,12 @@ test("hasActiveOrQueuedRun is true when active or a phase is queued/running", ()
     }),
     false,
   );
+});
+
+test("a waiting phase keeps an unfinished plan in Live and out of Reports", () => {
+  const status = { plan: { phases: [{ status: "parked" }, { status: "waiting" }] }, active: false };
+  assert.equal(hasActiveOrQueuedRun(status), true);
+  assert.equal(morningReportReady(status), false);
 });
 
 test("morningReportReady needs a plan with at least one terminal phase", () => {
