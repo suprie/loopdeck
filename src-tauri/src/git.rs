@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
+mod activity;
+pub(crate) use activity::{project_git_activity, ProjectGitActivity};
+
 /// A linked worktree created for an unattended run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Worktree {
@@ -34,6 +37,14 @@ fn git_command(repo_path: &Path) -> Option<Command> {
     let mut cmd = Command::new(git);
     cmd.args(["-C"]).arg(repo_path);
     Some(cmd)
+}
+
+fn read_only_git_command(repo_path: &Path) -> Option<Command> {
+    let mut command = git_command(repo_path)?;
+    command
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        .env("GIT_NO_LAZY_FETCH", "1");
+    Some(command)
 }
 
 pub(crate) fn checked(repo_path: &Path, args: &[&str]) -> Result<String, String> {
@@ -206,17 +217,33 @@ pub struct WorktreeEntry {
     pub detached: bool,
     #[serde(default)]
     pub bare: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub prunable: bool,
+}
+
+pub(crate) fn is_managed_worktree(root: &Path, path: &Path) -> bool {
+    path.starts_with(root.join(".loopdeck").join("runs"))
 }
 
 /// Full worktree inventory from `git worktree list --porcelain`.
 pub fn worktree_inventory(repo_path: &Path) -> Result<Vec<WorktreeEntry>, String> {
-    let Some(mut command) = git_command(repo_path) else {
-        return Err("git is unavailable; cannot list worktrees".to_string());
+    let list = |extra: &[&str]| {
+        read_only_git_command(repo_path)
+            .ok_or_else(|| "git is unavailable; cannot list worktrees".to_string())?
+            .args(["worktree", "list", "--porcelain"])
+            .args(extra)
+            .output()
+            .map_err(|e| format!("failed to spawn git worktree list: {e}"))
     };
-    let output = command
-        .args(["worktree", "list", "--porcelain"])
-        .output()
-        .map_err(|e| format!("failed to spawn git worktree list: {e}"))?;
+    let output = list(&["-z"])?;
+    let (output, delimiter) = if output.status.code() == Some(129) {
+        // Older Git releases support porcelain output without -z.
+        (list(&[])?, b'\n')
+    } else {
+        (output, 0)
+    };
     if !output.status.success() {
         return Err(format!(
             "git worktree list failed: {}",
@@ -225,28 +252,42 @@ pub fn worktree_inventory(repo_path: &Path) -> Result<Vec<WorktreeEntry>, String
     }
     let mut entries = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
+    for field in output.stdout.split(|&byte| byte == delimiter) {
+        if let Some(path) = field.strip_prefix(b"worktree ") {
             if let Some(done) = current.take() {
                 entries.push(done);
             }
+            #[cfg(unix)]
+            let path = {
+                use std::os::unix::ffi::OsStrExt;
+                PathBuf::from(std::ffi::OsStr::from_bytes(path))
+            };
+            #[cfg(not(unix))]
+            let path = PathBuf::from(String::from_utf8_lossy(path).into_owned());
             current = Some(WorktreeEntry {
-                path: PathBuf::from(path),
+                path,
                 branch: None,
                 detached: false,
                 bare: false,
+                head: None,
+                prunable: false,
             });
-        } else if let Some(branch) = line.strip_prefix("branch ") {
-            if let Some(entry) = current.as_mut() {
-                entry.branch = Some(branch.to_string());
-            }
-        } else if line == "detached" {
-            if let Some(entry) = current.as_mut() {
+        } else if let Some(entry) = current.as_mut() {
+            if let Some(branch) = field.strip_prefix(b"branch ") {
+                entry.branch = Some(String::from_utf8_lossy(branch).into_owned());
+            } else if let Some(head) = field.strip_prefix(b"HEAD ") {
+                if matches!(head.len(), 40 | 64)
+                    && head.iter().all(u8::is_ascii_hexdigit)
+                    && head.iter().any(|&byte| byte != b'0')
+                {
+                    entry.head = Some(String::from_utf8_lossy(head).into_owned());
+                }
+            } else if field == b"detached" {
                 entry.detached = true;
-            }
-        } else if line == "bare" {
-            if let Some(entry) = current.as_mut() {
+            } else if field == b"bare" {
                 entry.bare = true;
+            } else if field == b"prunable" || field.starts_with(b"prunable ") {
+                entry.prunable = true;
             }
         }
     }
@@ -727,12 +768,9 @@ pub(crate) struct WorktreeChange {
 }
 
 pub(crate) fn worktree_changes(path: &Path) -> Result<Vec<WorktreeChange>, String> {
-    let mut command = git_command(path).ok_or("Git is unavailable")?;
+    let mut command = read_only_git_command(path).ok_or("Git is unavailable")?;
     let output = command
         .args([
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
             "status",
             "--porcelain=v1",
             "-z",

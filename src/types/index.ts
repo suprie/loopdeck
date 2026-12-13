@@ -74,6 +74,24 @@ export interface UncommittedStats {
   deleted: number;
 }
 
+export interface ProjectGitCommit {
+  hash: string;
+  subject: string;
+  committed_at: string;
+}
+
+export interface ProjectGitWorktree {
+  path: string;
+  branch: string | null;
+  kind: "project" | "loopdeck" | "external";
+  changes: UncommittedStats | null;
+}
+
+export interface ProjectGitActivity {
+  commits: ProjectGitCommit[];
+  worktrees: ProjectGitWorktree[];
+}
+
 /** A registered project entry from the global config. */
 export interface ProjectEntry {
   path: string;

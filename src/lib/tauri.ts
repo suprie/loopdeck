@@ -12,6 +12,7 @@ import type {
   DirEntry,
   DiscoveredRepo,
   ProjectEntry,
+  ProjectGitActivity,
   ProjectMeta,
   GraphifyStats,
   Decision,
@@ -157,6 +158,10 @@ export async function openInTerminal(path: string): Promise<void> {
  */
 export async function rescanProject(path: string): Promise<ProjectEntry> {
   return invoke<ProjectEntry>("rescan_project", { path });
+}
+
+export async function getProjectGitActivity(path: string): Promise<ProjectGitActivity> {
+  return invoke<ProjectGitActivity>("get_project_git_activity", { path });
 }
 
 /**

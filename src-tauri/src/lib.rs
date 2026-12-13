@@ -203,6 +203,7 @@ pub fn run() {
             commands::project::create_project,
             commands::project::list_projects,
             commands::project::get_project,
+            commands::project::get_project_git_activity,
             commands::project::update_description,
             commands::project::set_project_autonomous,
             commands::project::set_project_pinned,
