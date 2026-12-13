@@ -172,41 +172,6 @@
   }
 }
 
-
-@utility card-accent-top {
-  position: relative;
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 2px;
-    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      var(--tw-gradient-from, var(--primary)) 30%,
-      var(--tw-gradient-to, oklch(0.7 0.1 60)) 70%,
-      transparent 100%
-    );
-    opacity: 0.6;
-    pointer-events: none;
-  }
-}
-
-@utility nav-active-bar {
-  position: relative;
-  &::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 6px;
-    bottom: 6px;
-    width: 2px;
-    border-radius: 2px;
-    background: var(--primary);
-  }
-}
-
 /* ── Syntax highlighting (rehype-highlight / highlight.js tokens) ─────────────
    Adaptive across light and dark mode using the OKLCH token palette — no
    theme import needed, the colours below are tuned to feel native to Selasar

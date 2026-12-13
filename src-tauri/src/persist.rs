@@ -40,7 +40,6 @@ pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn read_if_exists(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(contents) => Ok(Some(contents)),

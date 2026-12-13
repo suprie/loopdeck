@@ -185,10 +185,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
   // dropping the flag.
   const planModeUsable = harness === "claude";
 
-  // ── pendingAgentStart — auto-fire Start when landed from dashboard CTA ──
-  const pendingAgentStart = useAppStore((s) => s.pendingAgentStart);
-  const setPendingAgentStart = useAppStore((s) => s.setPendingAgentStart);
-
   // Synchronous busy flag — the source of truth for "is a turn in flight".
   // React state (`busy`) is stale within the render cycle, so a second rapid
   // send (double-click, double Enter) would see `busy === false` and start a
@@ -466,16 +462,6 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
       if (pollTimer) clearTimeout(pollTimer);
     };
   }, [projectPath]);
-
-
-  useEffect(() => {
-    if (pendingAgentStart && pendingAgentStart === projectPath) {
-      setPendingAgentStart(null);
-      void runStartLoop();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAgentStart, projectPath]);
-
 
   /**
    * Shared streaming turn runner.

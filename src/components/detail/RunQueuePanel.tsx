@@ -584,8 +584,6 @@ export function RunQueuePanel({
 }
 
 // ── Morning Report (prd-wake-up Phase 2) ────────────────────────────────────
-// Verdict label/color maps relocated to lib/nightRun.ts, shared with the
-// drawer's MorningReportTab (prd-night-run-surfaces Phase 3).
 
 function MorningReport({
   report,

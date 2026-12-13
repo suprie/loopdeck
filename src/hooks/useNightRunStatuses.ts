@@ -5,18 +5,15 @@ import type { RunQueueStatus } from "../types";
 
 const POLL_MS = 5000;
 
-export interface DoorRunBadges {
+interface DoorRunBadges {
   night: boolean;
   reportReady: boolean;
-  reportPlanId?: string;
 }
 
 function badges(status: RunQueueStatus): DoorRunBadges {
-  const reportReady = morningReportReady(status);
   return {
     night: hasActiveOrQueuedRun(status),
-    reportReady,
-    reportPlanId: reportReady ? status.plan?.id : undefined,
+    reportReady: morningReportReady(status),
   };
 }
 
@@ -37,7 +34,7 @@ export function useNightRunStatuses(paths: string[]): Record<string, DoorRunBadg
             const status = await api.getRunStatus(path);
             return [path, badges(status)] as const;
           } catch {
-            return [path, { night: false, reportReady: false } as DoorRunBadges] as const;
+            return [path, { night: false, reportReady: false }] as const;
           }
         }),
       );

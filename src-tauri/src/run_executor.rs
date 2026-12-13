@@ -5,6 +5,7 @@ use crate::runplan::{
     StallPolicy,
 };
 use chrono::{DateTime, Utc};
+#[cfg(test)]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -91,7 +92,7 @@ pub(crate) fn extract_verdict(text: &str) -> Option<RunVerdict> {
 /// [`crate::scheduler::fail_dependents`] fails dependents instead of parking
 /// them. Retained as the canonical stall-policy computation for tests and for
 /// future manual-park paths.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn phases_blocked_by_park(
     plan: &RunPlan,
     parked_id: &str,

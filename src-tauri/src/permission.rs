@@ -50,7 +50,7 @@ impl Decision {
     }
 
     /// True when this is a `Deny`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_deny(&self) -> bool {
         matches!(self, Decision::Deny(_))
     }
@@ -115,8 +115,6 @@ impl PermissionPolicy {
         }
     }
 
-    /// Constructor for tests / a future config surface.
-    #[allow(dead_code)]
     pub fn with_mode(mode: PermissionMode) -> Self {
         Self {
             mode,

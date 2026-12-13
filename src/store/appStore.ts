@@ -30,8 +30,6 @@ interface AppState {
    *  is persisted — the live `ProjectEntry` is derived from `projects` (Rust)
    *  via {@link selectSelectedProject}. */
   selectedProjectPath: string | null;
-  /** Active tab in ProjectDetail (lifted from local state so the dashboard's
-   *  Start button can land the user on the Agent tab). */
   detailTab: DetailTab;
   drawerExpanded: boolean;
 
@@ -39,9 +37,6 @@ interface AppState {
   isScanning: boolean;
   isLoading: boolean;
   error: string | null;
-  /** Project path awaiting an auto-fired `agent_start_loop` when its Agent tab
-   *  mounts. Set by the dashboard Start CTA; consumed + cleared by AgentPanel. */
-  pendingAgentStart: string | null;
   /** Whether the project detail drawer overlay (`ProjectDrawer.tsx`) is open.
    *  Transient, never persisted — always closed on next launch. Per the
    *  `prd-detail-drawer` Phase 1 spike ADR, the drawer is pure UI state, not
@@ -49,12 +44,6 @@ interface AppState {
    *  visible address bar, so route-backing bought no real bookmark/back
    *  benefit). */
   drawerOpen: boolean;
-  /** Project path -> plan id of the morning report the user has already
-   *  opened (prd-night-run-surfaces Phase 3). Clears the rail door's
-   *  "morning report ready" badge — "clear once opened" — while a new plan id
-   *  re-arms it. Transient like the rest of this block: after an app restart
-   *  the badge legitimately returns until the report is opened again. */
-  morningReportSeen: Record<string, string>;
 
   setProjects: (projects: ProjectEntry[]) => void;
   setSelectedProjectPath: (path: string | null) => void;
@@ -64,10 +53,7 @@ interface AppState {
   setError: (error: string | null) => void;
   setDetailTab: (tab: DetailTab) => void;
   setDrawerExpanded: (expanded: boolean) => void;
-  setPendingAgentStart: (path: string | null) => void;
   setDrawerOpen: (open: boolean) => void;
-  /** Mark this plan's morning report as opened (badge-clear signal). */
-  markMorningReportSeen: (path: string, planId: string) => void;
   /** Select a project and open the drawer in one call — the common path for
    *  rail doors, corridor cards, the attention panel, and the command
    *  palette. Callers can request a specific starting tab. */
@@ -105,9 +91,7 @@ export const useAppStore = create<AppState>()(
       error: null,
       detailTab: "overview",
       drawerExpanded: false,
-      pendingAgentStart: null,
       drawerOpen: false,
-      morningReportSeen: {},
 
       // Simple setters
       setProjects: (projects) => set({ projects }),
@@ -118,10 +102,7 @@ export const useAppStore = create<AppState>()(
       setError: (error) => set({ error }),
       setDetailTab: (tab) => set({ detailTab: tab }),
       setDrawerExpanded: (drawerExpanded) => set({ drawerExpanded }),
-      setPendingAgentStart: (path) => set({ pendingAgentStart: path }),
       setDrawerOpen: (open) => set({ drawerOpen: open }),
-      markMorningReportSeen: (path, planId) =>
-        set((state) => ({ morningReportSeen: { ...state.morningReportSeen, [path]: planId } })),
       openDrawer: (path, detailTab = "overview") => set({ selectedProjectPath: path, drawerOpen: true, detailTab }),
 
       // Mutations — only ever touch `projects`; the selected project is derived.

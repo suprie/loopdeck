@@ -26,7 +26,6 @@ mod persist;
 mod phase_activity;
 mod progress;
 mod project;
-#[allow(dead_code)]
 mod provider_event;
 mod provider_normalize;
 #[cfg(test)]
@@ -42,7 +41,6 @@ mod secrets;
 mod skills;
 mod state_cli;
 mod task_run;
-#[allow(dead_code)]
 mod transition;
 
 #[cfg(test)]

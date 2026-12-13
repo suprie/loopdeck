@@ -119,3 +119,8 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: An agent can need input while its chat is out of view.
 - **Consequences**: Rust owns each live request. The picker, rail, and drawer use the same frontend projection. Interactive waits end on a response or Stop, while unattended runs retain their budgets.
+
+## 2026-12-13 — Limit unused lifecycle helpers to test builds
+- **Status**: accepted
+- **Context**: The scheduler superseded the old parked-phase calculation. Only tests exercise that calculation and the decision and delivery transition tables. Module-wide lint exemptions also hid unused code in live modules.
+- **Consequences**: Test builds retain those helpers and their coverage. Production builds still validate phase transitions. Rust now checks the provider event and transition modules for unused code, with a narrow exception for the reserved cancellation state.

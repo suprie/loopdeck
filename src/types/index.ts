@@ -964,14 +964,6 @@ export type ClaudeEvent =
       session_id: string;
     };
 
-/** A detached run-queue phase's live event, broadcast by the backend because
- * background executors cannot hold a frontend-owned Tauri IPC Channel. */
-export interface RunQueueEvent {
-  project_path: string;
-  execution_id: string;
-  event: ClaudeEvent;
-}
-
 /**
  * A streaming update attributed to one profile inside a multi-agent run.
  * `sub_run` is a complete replacement snapshot when present, so callers can
@@ -1051,17 +1043,6 @@ export interface PendingPermissionEntry {
   requestId: string;
   toolName: string;
   input: string;
-}
-
-/**
- * Narrowing helper: true if a `ClaudeEvent` is an `ask_user_question`.
- * (TypeScript can't narrow a union of object literals by a string `type` field
- * without a little help when the types come from a mapped union.)
- */
-export function isAskUserQuestionEvent(
-  e: ClaudeEvent,
-): e is ClaudeEvent & { type: "ask_user_question" } {
-  return e.type === "ask_user_question";
 }
 
 /** A tool call rendered in the streaming activity list. */

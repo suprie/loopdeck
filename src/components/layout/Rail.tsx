@@ -49,9 +49,6 @@ function Door({
   project: ProjectEntry;
   active: boolean;
   nightRun: boolean;
-  /** "Morning report ready" — true only while the finished plan's report is
-   *  still unopened (`morningReportSeen` latch in appStore: clears once the
-   *  report drawer has rendered it once, re-arms for a new plan id). */
   morningReport: boolean;
   onSelect: (needsInput: boolean) => void;
 }) {
@@ -149,10 +146,6 @@ export function Rail() {
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const selectedProjectPath = useAppStore((s) => s.selectedProjectPath);
   const openDrawer = useAppStore((s) => s.openDrawer);
-  // "Clear once opened" latch (Phase 3 open question): the sun badge hides
-  // once the report has been opened for that plan id — appStore, so the
-  // drawer rendering the report clears it here too.
-  const morningReportSeen = useAppStore((s) => s.morningReportSeen);
   const { doors, overflow } = selectRailDoors(projects);
   const nightRunStatuses = useNightRunStatuses(doors.map((p) => p.path));
 
@@ -165,10 +158,7 @@ export function Rail() {
             project={project}
             active={drawerOpen && selectedProjectPath === project.path}
             nightRun={nightRunStatuses[project.path]?.night ?? false}
-            morningReport={
-              (nightRunStatuses[project.path]?.reportReady ?? false) &&
-              morningReportSeen[project.path] !== nightRunStatuses[project.path]?.reportPlanId
-            }
+            morningReport={nightRunStatuses[project.path]?.reportReady ?? false}
             onSelect={(needsInput) => openDrawer(project.path, needsInput ? "agent" : undefined)}
           />
         ))}

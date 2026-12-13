@@ -200,5 +200,4 @@ declare module "@tanstack/react-router" {
   }
 }
 
-export { RouterProvider, Outlet, useNavigate, useParams, Link };
-export { useRouterState };
+export { RouterProvider, useNavigate, Link, useRouterState };

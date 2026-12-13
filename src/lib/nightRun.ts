@@ -200,8 +200,6 @@ export function formatDuration(secs: number): string {
 }
 
 // ── Morning-report presentation (relocated from RunQueuePanel.tsx) ──────────
-// Shared by RunQueuePanel's inline MorningReport and the drawer's
-// MorningReportTab (prd-night-run-surfaces Phase 3).
 
 export const VERDICT_LABEL: Record<PhaseVerdict, string> = {
   pass: "PASS",

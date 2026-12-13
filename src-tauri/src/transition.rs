@@ -18,6 +18,7 @@ pub enum RunStatus {
     /// Blocked on an upstream handoff dependency, not on a human.
     Waiting,
     Parked,
+    #[cfg_attr(not(test), allow(dead_code))]
     Cancelled,
     Killed,
     Interrupted,
@@ -28,6 +29,7 @@ pub enum RunStatus {
 
 /// A human decision/approval lifecycle. The payload and provider request ID
 /// remain owned by the decision service; this enum only validates the edge.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionStatus {
     Pending,
@@ -39,6 +41,7 @@ pub enum DecisionStatus {
 
 /// Delivery evidence lifecycle. Verification is terminal for one delivery
 /// attempt; a retry is represented by a new idempotency key/attempt.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryStatus {
     Pending,
@@ -110,6 +113,7 @@ pub fn transition_phase(
 }
 
 /// Validate a decision/approval transition.
+#[cfg(test)]
 pub fn transition_decision(
     from: DecisionStatus,
     to: DecisionStatus,
@@ -135,6 +139,7 @@ pub fn transition_decision(
 }
 
 /// Validate a delivery-evidence transition.
+#[cfg(test)]
 pub fn transition_delivery(
     from: DeliveryStatus,
     to: DeliveryStatus,

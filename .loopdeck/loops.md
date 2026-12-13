@@ -49,6 +49,11 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## History
 
+### 2026-12-13 — Remove unused desktop code
+- **Status**: completed
+- **Completed**: 2026-12-13
+- **Summary**: Removed 13 unreachable React modules, unused UI exports, stale dashboard and report state, two CSS utilities, and nine direct dependencies. Kept the inline Morning Report and the manual Start button. The clean frontend build, 56 frontend tests, and 814 Rust tests passed. The sandbox blocked the Playwright server and Chromium.
+
 ### 2026-12-06 — Recheck verified delivery before completion
 - **Status**: completed
 - **Completed**: 2026-12-06
