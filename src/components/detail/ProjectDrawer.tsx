@@ -21,6 +21,7 @@ import {
   Minimize2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { openFolderLabel } from "../../lib/platformCopy";
 import { relativeTime } from "../../lib/time";
 import { useAppStore, selectSelectedProject } from "../../store/appStore";
 import { useProjects } from "../../hooks/useProjects";
@@ -800,7 +801,11 @@ function OverviewTab({
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <ActionButton icon={RefreshCw} label="Rescan" onClick={onRescan} />
         <ActionButton icon={Sparkles} label="Skills" onClick={onRefreshSkills} />
-        <ActionButton icon={FolderOpen} label="Finder" onClick={onFinder} />
+        <ActionButton
+          icon={FolderOpen}
+          label={openFolderLabel(globalThis.navigator?.userAgent)}
+          onClick={onFinder}
+        />
         <ActionButton icon={Terminal} label="Terminal" onClick={onTerminal} />
         <ActionButton icon={Trash2} label="Remove" onClick={onRemove} destructive />
       </div>
