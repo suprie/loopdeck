@@ -358,7 +358,7 @@ fn classify_worktree(root: &Path, entry: &WorktreeEntry) -> Option<WorktreeClass
         .branch
         .as_deref()
         .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
-    if path.starts_with(root.join(".loopdeck").join("runs")) {
+    if git::is_managed_worktree(root, path) {
         return Some(WorktreeClass::Managed);
     }
     if path.starts_with(root.join(".claude").join("worktrees")) {
@@ -543,6 +543,8 @@ mod tests {
             branch: branch.map(|b| format!("refs/heads/{b}")),
             detached: branch.is_none(),
             bare: false,
+            head: None,
+            prunable: false,
         }
     }
 
