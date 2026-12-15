@@ -4,7 +4,7 @@ epic: agent-full-access
 milestone: "0.3.0"
 status: accepted
 description: >
-  Add a per-project "full access" permission tier to the LoopDeck agent
+  Add a per-project "full access" permission tier to the Selasar agent
   runtime. Extends the Rust PermissionMode enum with a FullAccess variant
   (policy auto-allow after the destructive floor), persists a
   permission_mode field on ProjectEntry, exposes a set_project_permission_mode
@@ -68,7 +68,7 @@ with no shipped equivalent are left `[ ]`.
 
 ## Overview
 
-Add a per-project "full access" permission tier for LoopDeck-spawned agents.
+Add a per-project "full access" permission tier for Selasar-spawned agents.
 Today every agent runs under `ConfirmChanges`, which parks every
 mutating/executing tool call on a manual-approval card. That's correct for
 untrusted repos but stalls the agent once the user trusts the project. This
@@ -76,7 +76,7 @@ PRD adds a second tier — `FullAccess` — that auto-approves control requests
 while keeping the destructive-command floor and the audit trail intact.
 
 The implementation is **policy auto-allow, not CLI bypass** (see epic ADR-1).
-LoopDeck keeps spawning Claude with `--permission-mode default` so every tool
+Selasar keeps spawning Claude with `--permission-mode default` so every tool
 call still routes over stdio; the new policy variant answers `allow` to any
 request that clears the floor. The floor (`permission.rs:180-493`) continues
 to hard-deny `rm -rf /`, `git push --force`, pipe-to-shell, etc. Every
@@ -158,7 +158,7 @@ pub enum PermissionMode {
     /// every decision still flows through the audit path. Opt-in per project
     /// via `ProjectEntry::permission_mode`. This is NOT `claude
     /// --permission-mode bypassPermissions` — the CLI flag stays `default`,
-    /// so LoopDeck keeps the audit trail and the safety net.
+    /// so Selasar keeps the audit trail and the safety net.
     FullAccess,
 }
 ```
@@ -170,7 +170,7 @@ In `PermissionPolicy::decide()` (`permission.rs:118-131`), the floor check at
 match self.mode {
     PermissionMode::ConfirmChanges => Decision::Allow,
     PermissionMode::Deny => Decision::Deny(String::from(
-        "no matching allow rule and LoopDeck is deny-by-default",
+        "no matching allow rule and Selasar is deny-by-default",
     )),
     PermissionMode::FullAccess => Decision::Allow,
 }
@@ -316,7 +316,7 @@ permission_mode?: PermissionMode;
 ```
 
 The tier lives on `ProjectEntry` (global registry), NOT on `ProjectMeta`
-(`.loopdeck/project.yaml`) — the tier is a LoopDeck runtime concern, not a
+(`.loopdeck/project.yaml`) — the tier is a Selasar runtime concern, not a
 repo-portable artifact, and should not pollute the user's repo.
 
 **`src/lib/tauri.ts`** — wrapper after `agentAddAllowRule` (`:452`):

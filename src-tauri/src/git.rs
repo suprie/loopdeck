@@ -239,7 +239,6 @@ pub fn worktree_inventory(repo_path: &Path) -> Result<Vec<WorktreeEntry>, String
     };
     let output = list(&["-z"])?;
     let (output, delimiter) = if output.status.code() == Some(129) {
-        // Older Git releases support porcelain output without -z.
         (list(&[])?, b'\n')
     } else {
         (output, 0)
@@ -1307,7 +1306,6 @@ mod tests {
     fn test_empty_directory_last_modified_none() {
         let dir = create_temp_dir();
         let info = check_git_info(&dir);
-        // No files at all
         assert!(info.last_modified.is_none());
         fs::remove_dir_all(&dir).unwrap();
     }

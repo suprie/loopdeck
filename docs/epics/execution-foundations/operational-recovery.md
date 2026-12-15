@@ -57,8 +57,8 @@ ambiguous execution failures are surfaced; they are not blindly replayed.
 - Durable event replay, pending-decision migration, normalized attempt history,
   portable exports, and database backup/restore UI remain future work.
 - Before reverting to a file-only application version, stop LoopDeck and
-  preserve the database together with any SQLite WAL/SHM sidecars. Legacy YAML
-  is the original import snapshot, not an up-to-date export of new runs.
+  follow the [backup and restore procedure](operational-store-backup.md).
+  Legacy YAML holds the original import snapshot. New runs can exist only in SQLite.
 
 Recovery is covered by real temporary Git worktree/database tests and a fake
 Codex transport. Live-provider interruption/resumption remains a manual smoke

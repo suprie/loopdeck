@@ -1,6 +1,5 @@
 import type { AskUserQuestionSpec, Epic, PhaseVerdict, RunPhase, RunPhaseStatus, RunPlan } from "../types";
 
-// ── Shared run-plan presentation (relocated from RunQueuePanel.tsx) ─────────
 // Single source for both run surfaces — RunQueuePanel's phase rows and the
 // drawer's night variant — per prd-night-run-surfaces Phase 1's
 // "reusing RunQueuePanel.tsx's existing phase-row and parked-question-parsing

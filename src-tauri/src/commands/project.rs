@@ -536,7 +536,6 @@ pub async fn open_in_terminal(path: String, state: State<'_, AppState>) -> Resul
         }
 
         if !spawned {
-            // Last resort: just open the directory in Finder.
             std::process::Command::new("open")
                 .arg(&resolved)
                 .spawn()

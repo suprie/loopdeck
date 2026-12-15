@@ -3,7 +3,7 @@
 ## Status: ✅ Partially resolved (2026-07-19)
 
 A user reported spending ~30 million tokens in under an hour, then later ~142
-million in a day, while driving LoopDeck development. The bill was real. The
+million in a day, while driving Selasar development. The bill was real. The
 first investigation misdiagnosed the cause. The second investigation corrected
 it. This document captures both rounds — including why the first was wrong —
 so the same diagnostic discipline gaps don't recur.
@@ -14,7 +14,7 @@ lever is **session length × context growth**, not file reads or hook
 instructions. The file-split and hook fixes shipped during round one were real
 engineering improvements but addressed <1% of the cost. The honest fix is
 workflow-level (compact/clear/start-fresh) and tooling-level (surface real
-per-turn usage inside LoopDeck itself).
+per-turn usage inside Selasar itself).
 
 ---
 
@@ -77,7 +77,7 @@ All times approximate, 2026-07-19.
 | ~T+6h+5m | Parse the transcript's `usage` objects. Find 123 unique turns with real billing data: `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. |
 | ~T+6h+10m | **Cross-reference with the screenshot:** the transcript's totals (in 563K / cache 13.5M / out 118K = 14.14M) match the monitor exactly. The transcript is the ground truth. |
 | ~T+6h+15m | **Revised diagnosis:** 94% of tokens are cache reads. The two round-one fixes addressed <1%. The dominant cost is context replay across long sessions. |
-| ~T+6h+30m | Find an adjacent UX bug that masks the issue: `runStartLoop` in `AgentPanel.tsx` doesn't clear the visible conversation when starting a new loop while already viewing `"active"`, so users see the old conversation persist (and the LoopDeck workflow implicitly encourages long, growing conversations). Fix the bug. |
+| ~T+6h+30m | Find an adjacent UX bug that masks the issue: `runStartLoop` in `AgentPanel.tsx` doesn't clear the visible conversation when starting a new loop while already viewing `"active"`, so users see the old conversation persist (and the Selasar workflow implicitly encourages long, growing conversations). Fix the bug. |
 
 ## Root Cause
 
@@ -155,8 +155,8 @@ every turn re-sent the entire growing conversation context — the model paid
 for that replay every time, even though caching discounted it 10×.
 
 **2. Why did the sessions run so many turns?**
-Because nothing in LoopDeck's workflow told the user (or the model) to compact
-or start fresh. LoopDeck's "Start next loop" appends to a growing transcript,
+Because nothing in Selasar's workflow told the user (or the model) to compact
+or start fresh. Selasar's "Start next loop" appends to a growing transcript,
 and a frontend bug (`runStartLoop` not clearing the view) made it look like
 the old conversation was still active, reinforcing the "keep going in one
 thread" behavior.
@@ -190,9 +190,9 @@ size at the point of each turn.
 | 4 | Split `commands.rs` (2954 lines) into a `commands/` module tree | ✅ Done *(real improvement; ~0.02% of cost)* | Fix |
 | 5 | Add "Context Discipline" convention to `CLAUDE.md`/`AGENTS.md` (don't re-read) | ✅ Done | Prevention |
 | 6 | **Fix `runStartLoop` to always reload turns after the backend archives** — so starting a new loop clears the visible conversation | ✅ Done | Fix |
-| 7 | **Add real per-turn usage telemetry to LoopDeck's agent runtime** (input / cache_read / output / running context size), surfaced in the UI — the user built an external monitor because LoopDeck didn't expose this | ⏳ Proposed | Tooling |
+| 7 | **Add real per-turn usage telemetry to Selasar's agent runtime** (input / cache_read / output / running context size), surfaced in the UI — the user built an external monitor because Selasar didn't expose this | ⏳ Proposed | Tooling |
 | 8 | **Auto-compact or prompt to start fresh when context crosses a threshold** (e.g. 80K tokens) — the single biggest token lever | ⏳ Proposed | Tooling |
-| 9 | **Surface "session length × context size" economics in the LoopDeck UI** so users see when a session is getting expensive before the bill arrives | ⏳ Proposed | Tooling |
+| 9 | **Surface "session length × context size" economics in the Selasar UI** so users see when a session is getting expensive before the bill arrives | ⏳ Proposed | Tooling |
 
 ## What We Got Wrong (Diagnostically)
 
@@ -259,7 +259,7 @@ size at the point of each turn.
    backend's actual fresh-start semantics — if the backend archives, the UI
    should clear.
 5. **Surface real usage in the product, not via an external tool.** The user
-   built a monitor because LoopDeck didn't expose per-turn `usage`. That data
+   built a monitor because Selasar didn't expose per-turn `usage`. That data
    is already in the transcript; surfacing it in-app (with a "context is at
    120K — consider starting fresh" nudge) is the highest-leverage tooling work
    here. Items 7–9 in Action Items are the real fix.

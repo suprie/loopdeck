@@ -134,7 +134,6 @@ fn worktree_diff_stats(path: &Path, head: Option<&str>) -> Result<DiffStats, Str
     let base = match head {
         Some(commit) => commit,
         None => {
-            // The empty tree ID depends on the repository's object format.
             let output = read_only_git_command(path)
                 .ok_or("Git is unavailable")?
                 .args(["hash-object", "-t", "tree", "--stdin"])
@@ -172,7 +171,7 @@ fn worktree_diff_stats(path: &Path, head: Option<&str>) -> Result<DiffStats, Str
 fn parse_diff_stats(files: usize, bytes: &[u8]) -> Result<DiffStats, String> {
     fn line_count(field: &[u8]) -> Option<u64> {
         if field == b"-" {
-            return Some(0); // Binary changes count as files without line totals.
+            return Some(0);
         }
         std::str::from_utf8(field).ok()?.parse().ok()
     }
@@ -190,7 +189,6 @@ fn parse_diff_stats(files: usize, bytes: &[u8]) -> Result<DiffStats, String> {
         let added = fields.next().and_then(line_count).ok_or(invalid)?;
         let deleted = fields.next().and_then(line_count).ok_or(invalid)?;
         if fields.next().ok_or(invalid)?.is_empty() {
-            // With -z Git emits separate old and new names after a rename's counts.
             records.next().ok_or(invalid)?;
             records.next().ok_or(invalid)?;
         }

@@ -1,3 +1,4 @@
+import { useOpenProjectWorkspace } from "../../hooks/useOpenProjectWorkspace";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { CircleAlert, LayoutGrid, Moon, Pin, PinOff, Settings, Sun } from "lucide-react";
 import { useState } from "react";
@@ -149,6 +150,7 @@ export function Rail() {
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const selectedProjectPath = useAppStore((s) => s.selectedProjectPath);
   const openDrawer = useAppStore((s) => s.openDrawer);
+  const openWorkspace = useOpenProjectWorkspace();
   // "Clear once opened" latch (Phase 3 open question): the sun badge hides
   // once the report has been opened for that plan id — appStore, so the
   // drawer rendering the report clears it here too.
@@ -163,13 +165,13 @@ export function Rail() {
           <Door
             key={project.path}
             project={project}
-            active={drawerOpen && selectedProjectPath === project.path}
+            active={(drawerOpen || pathname.startsWith("/project/")) && selectedProjectPath === project.path}
             nightRun={nightRunStatuses[project.path]?.night ?? false}
             morningReport={
               (nightRunStatuses[project.path]?.reportReady ?? false) &&
               morningReportSeen[project.path] !== nightRunStatuses[project.path]?.reportPlanId
             }
-            onSelect={(needsInput) => openDrawer(project.path, needsInput ? "agent" : undefined)}
+            onSelect={(needsInput) => needsInput ? openDrawer(project.path, "agent") : openWorkspace(project.path)}
           />
         ))}
         {overflow && (

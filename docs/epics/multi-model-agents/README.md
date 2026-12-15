@@ -10,7 +10,7 @@ description: >
   agent in a loop — for example Agent A on Claude Opus, Agent B on Codex, and
   Agent C on Claude against a different environment URL — and run them
   concurrently, so loops are no longer locked to the single global agent
-  config LoopDeck resolves today.
+  config Selasar resolves today.
 ---
 
 ## Motivation
@@ -20,7 +20,7 @@ exactly one global `AgentConfig` (harness, model, base URL, auth token,
 effort) for every loop, and every loop spawns exactly one `HarnessSession`.
 A user who wants to compare how Claude Opus, Codex, and a Claude session
 against a custom environment URL each handle the same task has no way to do
-that inside LoopDeck — they'd have to reconfigure the single global config
+that inside Selasar — they'd have to reconfigure the single global config
 and re-run the loop three times, serially, by hand.
 
 This epic turns the single global config into a reusable, named roster, lets

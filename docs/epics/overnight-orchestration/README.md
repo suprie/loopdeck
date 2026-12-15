@@ -7,7 +7,7 @@ started: 2026-07-27
 owner: Suprie
 description: >
   Let a user pick phases from a PRD, queue them as an unattended run, and go
-  to sleep while LoopDeck executes them sequentially in an isolated worktree
+  to sleep while Selasar executes them sequentially in an isolated worktree
   — verifying each phase against the spec, opening draft PRs on green
   verdicts, and killing runaway phases on hard token and wall-clock budgets —
   so the user wakes to reviewable draft PRs and a morning report instead of a
@@ -88,7 +88,7 @@ Out of scope (deferred or parked):
 ## Non-Goals
 
 - **No auto-merge, no auto-ready.** The morning human reviews and promotes
-  draft PRs. LoopDeck never runs `gh pr merge` or `gh pr ready`.
+  draft PRs. Selasar never runs `gh pr merge` or `gh pr ready`.
 - **No new permission tier.** Unattended runs use the project's existing
   configured tier; overnight autonomy comes from queue-time consent plus
   draft-only shipping, not from loosening permissions.
@@ -238,7 +238,7 @@ backlog lines are satisfied by this PRD when it completes.
   including agent-drafted ones.
 - Existing `config.yaml` and `execution.yaml` files with no run-plan data
   deserialize unchanged; `cargo test`, `cargo clippy -D warnings`, and
-  `npx tsc --noEmit` pass on LoopDeck itself.
+  `npx tsc --noEmit` pass on Selasar itself.
 
 ## Risks
 
