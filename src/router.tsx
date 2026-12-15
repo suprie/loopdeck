@@ -10,6 +10,8 @@ import {
   useRouterState,
   Link,
 } from "@tanstack/react-router";
+import { useLayoutEffect } from "react";
+import { ProjectWorkspace } from "./components/detail/ProjectDrawer";
 import { useAppStore } from "./store/appStore";
 import { AppShell } from "./components/layout/AppShell";
 
@@ -110,6 +112,18 @@ const dashboardRoute = createRoute({
   component: Dashboard,
 });
 
+const projectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/project/$projectPath",
+  component: function ProjectWorkspaceRoute() {
+    const { projectPath } = useParams({ from: "/project/$projectPath" });
+    useLayoutEffect(() => {
+      useAppStore.getState().enterProjectWorkspace(projectPath);
+    }, [projectPath]);
+    return <ProjectWorkspace projectPath={projectPath} />;
+  },
+});
+
 const activityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/activity",
@@ -162,14 +176,19 @@ const importRoute = createRoute({
 const specEditorRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/spec/$relPath",
+  validateSearch: (search: Record<string, unknown>) => ({
+    projectPath: typeof search.projectPath === "string" ? search.projectPath : undefined,
+  }),
   component: () => {
     const { relPath } = useParams({ from: "/spec/$relPath" });
-    return <SpecEditorPage relPath={decodeURIComponent(relPath)} />;
+    const { projectPath } = specEditorRoute.useSearch();
+    return <SpecEditorPage relPath={decodeURIComponent(relPath)} workspacePath={projectPath} />;
   },
 });
 
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
+  projectRoute,
   activityRoute,
   agentRoute,
   decisionsRoute,

@@ -19,8 +19,7 @@ export function useProjects() {
   const setDiscoveredRepos = useAppStore((s) => s.setDiscoveredRepos);
   const setError = useAppStore((s) => s.setError);
   const addProject = useAppStore((s) => s.addProject);
-  const setSelectedProjectPath = useAppStore((s) => s.setSelectedProjectPath);
-  const setDetailTab = useAppStore((s) => s.setDetailTab);
+  const openDrawer = useAppStore((s) => s.openDrawer);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
   const removeProjectByPath = useAppStore((s) => s.removeProjectByPath);
   const updateProjectInStore = useAppStore((s) => s.updateProject);
@@ -65,8 +64,6 @@ export function useProjects() {
     [setScanning, setError, setDiscoveredRepos, navigate],
   );
 
-  /** Create a brand-new project from scratch: fresh dir + .loopdeck/ bootstrap,
-   *  then open its drawer on the Epics tab so the first epic can be authored. */
   const createProject = useCallback(
     async (parent: string, name: string) => {
       setLoading(true);
@@ -74,9 +71,7 @@ export function useProjects() {
       try {
         const entry = await api.createProject(parent, name);
         addProject(entry);
-        setSelectedProjectPath(entry.path);
-        setDetailTab("epics");
-        setDrawerOpen(true);
+        openDrawer(entry.path);
         return entry;
       } catch (err) {
         const appErr = err as AppError;
@@ -86,7 +81,7 @@ export function useProjects() {
         setLoading(false);
       }
     },
-    [setLoading, setError, addProject, setSelectedProjectPath, setDetailTab, setDrawerOpen],
+    [setLoading, setError, addProject, openDrawer],
   );
 
   /** Import a discovered repository into the registry. */

@@ -98,4 +98,4 @@ export interface LoopStatus {
   history: Loop[];
 }
 
-export type DetailTab = "overview" | "decisions" | "loops" | "epics" | "agent" | "graph";
+export type DetailTab = "board" | "overview" | "decisions" | "loops" | "epics" | "agent" | "graph";
