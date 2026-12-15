@@ -11,7 +11,7 @@ use chrono::Utc;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::MutexGuard;
+use tokio::sync::MutexGuard;
 
 #[derive(Serialize)]
 pub struct RunRecoveryReview {
@@ -27,12 +27,9 @@ pub(crate) async fn inspect_run_recovery(
 ) -> Result<RunRecoveryReview, AppError> {
     let key = operational_store::project_root(root);
     let (plan, active) = {
-        let handles = state
-            .runs
-            .run_handles
-            .lock()
-            .map_err(|_| AppError::LockError)?;
-        let plan = runplan::load(root)?
+        let handles = state.runs.run_handles.lock().await;
+        let plan = runplan::load_async(root)
+            .await?
             .filter(|plan| plan.id == plan_id)
             .ok_or_else(|| {
                 AppError::Conflict("The run has changed. Refresh to review it.".into())
@@ -48,12 +45,8 @@ pub(crate) async fn inspect_run_recovery(
     let mut recovered = false;
     let mut reconciliation_error = None;
     if !drafts.is_empty() {
-        let handles = state
-            .runs
-            .run_handles
-            .lock()
-            .map_err(|_| AppError::LockError)?;
-        if !handles.contains_key(&key) && runplan::load(root)?.as_ref() == Some(&plan) {
+        let handles = state.runs.run_handles.lock().await;
+        if !handles.contains_key(&key) && runplan::load_async(root).await?.as_ref() == Some(&plan) {
             for (index, draft) in drafts {
                 match adopt_verified_delivery(root, &plan, index, draft) {
                     Ok(did_recover) => recovered |= did_recover,
@@ -61,8 +54,8 @@ pub(crate) async fn inspect_run_recovery(
                 }
             }
             if recovered {
-                if let Some(latest) = runplan::load(root)? {
-                    if let Err(error) = reconcile_inactive_execution(root, &latest) {
+                if let Some(latest) = runplan::load_async(root).await? {
+                    if let Err(error) = reconcile_inactive_execution(root, &latest).await {
                         reconciliation_error = Some(error.to_string());
                     }
                 }
@@ -230,21 +223,25 @@ pub(crate) fn adopt_verified_delivery(
     Ok(true)
 }
 
-pub(crate) fn get_run_worktree_diff(
+pub(crate) async fn get_run_worktree_diff(
     root: &Path,
     plan_id: String,
     worktree: &Path,
 ) -> Result<git::WorktreeDiff, AppError> {
-    let plan = runplan::load(root)?
+    let plan = runplan::load_async(root)
+        .await?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::Conflict("The run has changed. Refresh to review it.".into()))?;
     run_recovery::review_diff(root, &plan, worktree)
 }
 
-pub(crate) fn reconcile_inactive_execution(root: &Path, plan: &RunPlan) -> Result<(), AppError> {
-    let loaded = execution::load(root)?;
+pub(crate) async fn reconcile_inactive_execution(
+    root: &Path,
+    plan: &RunPlan,
+) -> Result<(), AppError> {
+    let loaded = execution::load_async(root).await?;
     if let Some(next) = reconcile_inactive_execution_state(&loaded.state, plan, Utc::now())? {
-        execution::save(root, &next, loaded.state.revision)?;
+        execution::save_async(root, &next, loaded.state.revision).await?;
     }
     Ok(())
 }
@@ -296,38 +293,35 @@ pub(crate) fn reconcile_inactive_execution_state(
     Ok(Some(next))
 }
 
-pub(crate) fn lock_inactive_run<'a>(
+pub(crate) async fn lock_inactive_run<'a>(
     state: &'a AppState,
     root: &Path,
     active_error: &str,
 ) -> Result<MutexGuard<'a, HashMap<PathBuf, RunHandle>>, AppError> {
     let key = operational_store::project_root(root);
-    let handles = state
-        .runs
-        .run_handles
-        .lock()
-        .map_err(|_| AppError::LockError)?;
+    let handles = state.runs.run_handles.lock().await;
     if handles.contains_key(&key) {
         return Err(AppError::RunPlan(active_error.into()));
     }
     Ok(handles)
 }
 
-pub(crate) fn edit_inactive_run_plan(
+pub(crate) async fn edit_inactive_run_plan(
     state: &AppState,
     root: &Path,
     active_error: &str,
     edit: impl FnOnce(&mut RunPlan) -> Result<(), AppError>,
 ) -> Result<RunPlan, AppError> {
-    let _handles = lock_inactive_run(state, root, active_error)?;
-    let mut plan = runplan::load(root)?
+    let _handles = lock_inactive_run(state, root, active_error).await?;
+    let mut plan = runplan::load_async(root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan exists for this project".into()))?;
     edit(&mut plan)?;
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
     Ok(plan)
 }
 
-pub(crate) fn update_run_budgets(
+pub(crate) async fn update_run_budgets(
     root: &Path,
     budgets: RunBudgets,
     state: &AppState,
@@ -341,9 +335,10 @@ pub(crate) fn update_run_budgets(
             Ok(())
         },
     )
+    .await
 }
 
-pub(crate) fn requeue_run_phase(
+pub(crate) async fn requeue_run_phase(
     root: &Path,
     execution_id: String,
     fresh_recovery_attempt: Option<u32>,
@@ -379,6 +374,7 @@ pub(crate) fn requeue_run_phase(
             }
         },
     )
+    .await
 }
 
 fn phase_index(plan: &RunPlan, execution_id: &str) -> Result<usize, AppError> {
@@ -452,25 +448,27 @@ pub(crate) fn saved_recovery(
     Ok(PhaseRecovery::SavedFiles)
 }
 
-pub(crate) fn get_phase_recovery(
+pub(crate) async fn get_phase_recovery(
     root: &Path,
     run_id: String,
     execution_id: String,
 ) -> Result<PhaseRecovery, AppError> {
-    let plan = runplan::load(root)?
+    let plan = runplan::load_async(root)
+        .await?
         .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     saved_recovery(root, &plan, phase_index(&plan, &execution_id)?)
 }
 
-pub(crate) fn get_phase_activity(
+pub(crate) async fn get_phase_activity(
     root: &Path,
     run_id: String,
     execution_id: String,
     attempt: u32,
     offset: u64,
 ) -> Result<crate::phase_activity::Page, AppError> {
-    let plan = runplan::load(root)?
+    let plan = runplan::load_async(root)
+        .await?
         .filter(|plan| plan.id == run_id)
         .ok_or_else(|| AppError::RunPlan("Run has changed".into()))?;
     let index = phase_index(&plan, &execution_id)?;
@@ -478,7 +476,7 @@ pub(crate) fn get_phase_activity(
     crate::phase_activity::read(path, offset)
 }
 
-pub(crate) fn relink_delivered_phase(
+pub(crate) async fn relink_delivered_phase(
     root: &Path,
     execution_id: String,
     replacement_id: String,
@@ -488,7 +486,8 @@ pub(crate) fn relink_delivered_phase(
         state,
         root,
         "cannot relink a phase while the run is still active",
-    )?;
+    )
+    .await?;
     if execution_id == replacement_id {
         return Err(AppError::RunPlan(
             "choose a different PRD item to relink".into(),
@@ -500,7 +499,8 @@ pub(crate) fn relink_delivered_phase(
         ))
     })?;
 
-    let mut plan = runplan::load(root)?
+    let mut plan = runplan::load_async(root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan exists for this project".into()))?;
     let phase_index = plan
         .phases
@@ -529,7 +529,7 @@ pub(crate) fn relink_delivered_phase(
         )));
     }
 
-    let loaded = execution::load(root)?;
+    let loaded = execution::load_async(root).await?;
     let revision = loaded.state.revision;
     let mut execution_state = loaded.state;
     if execution_state
@@ -606,13 +606,13 @@ pub(crate) fn relink_delivered_phase(
         }
     }
     if relinked_execution {
-        execution::save(root, &execution_state, revision)?;
+        execution::save_async(root, &execution_state, revision).await?;
     }
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
     Ok(plan)
 }
 
-pub(crate) fn requeue_failed_run_phases(
+pub(crate) async fn requeue_failed_run_phases(
     root: &Path,
     state: &AppState,
 ) -> Result<RunPlan, AppError> {
@@ -630,6 +630,7 @@ pub(crate) fn requeue_failed_run_phases(
             Ok(())
         },
     )
+    .await
 }
 
 pub(crate) fn requeue_terminal_phase(
@@ -706,6 +707,23 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
     let Some(mut plan) = runplan::load(repo_path)? else {
         return Ok(false);
     };
+    let changed = reconcile_running_plan(repo_path, &mut plan)?;
+    if changed {
+        runplan::save(repo_path, &plan)?;
+    }
+    Ok(changed)
+}
+
+pub async fn reconcile_running_phases_async(repo_path: &Path) -> Result<(), AppError> {
+    if let Some(mut plan) = runplan::load_async(repo_path).await? {
+        if reconcile_running_plan(repo_path, &mut plan)? {
+            runplan::save_async(repo_path, &plan).await?;
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_running_plan(repo_path: &Path, plan: &mut RunPlan) -> Result<bool, AppError> {
     if !plan.phases.iter().any(|phase| {
         matches!(
             phase.status,
@@ -777,9 +795,6 @@ pub fn reconcile_running_phases(repo_path: &Path) -> Result<bool, AppError> {
                 changed = true;
             }
         }
-    }
-    if changed {
-        runplan::save(repo_path, &plan)?;
     }
     Ok(changed)
 }

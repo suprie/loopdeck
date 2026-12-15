@@ -51,7 +51,8 @@ pub async fn run_phase_interview(
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
 
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let phase = plan
         .phases
@@ -96,12 +97,9 @@ pub async fn run_phase_interview(
     .await?;
     let answers = extract_interview_answers(&response.result);
 
-    let _handles = state
-        .runs
-        .run_handles
-        .lock()
-        .map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.runs.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
     let phase = plan
@@ -119,12 +117,12 @@ pub async fn run_phase_interview(
         let payload = preflight_question_payload(&unavailable_questions)?;
         phase.status = transition_phase(phase.status, RunPhaseStatus::Parked)?;
         phase.park_payload = Some(payload);
-        runplan::save(&root, &plan)?;
+        runplan::save_async(&root, &plan).await?;
         return Ok(plan);
     }
     phase.interview = answers;
     phase.interview_status = interview_status;
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
 
     info!(
         "interview answered for phase \"{execution_id}\" in {}",
@@ -146,7 +144,8 @@ pub async fn run_batch_phase_interviews(
     }
 
     let root = resolve_root(&state, &path)?;
-    let plan = runplan::load(&root)?
+    let plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let plan_id = plan.id.clone();
     let mut ids = Vec::with_capacity(execution_ids.len());
@@ -204,12 +203,9 @@ pub async fn run_batch_phase_interviews(
     .await?;
     let answers_by_phase = extract_batch_interview_answers(&response.result);
 
-    let _handles = state
-        .runs
-        .run_handles
-        .lock()
-        .map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.runs.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .filter(|plan| plan.id == plan_id)
         .ok_or_else(|| AppError::RunPlan("run plan changed during interview".into()))?;
     for execution_id in ids {
@@ -236,7 +232,7 @@ pub async fn run_batch_phase_interviews(
             phase.park_payload = Some(preflight_question_payload(&unavailable_questions)?);
         }
     }
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
     Ok(plan)
 }
 
@@ -278,12 +274,9 @@ pub async fn skip_phase_interview(
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
 
-    let _handles = state
-        .runs
-        .run_handles
-        .lock()
-        .map_err(|_| AppError::LockError)?;
-    let mut plan = runplan::load(&root)?
+    let _handles = state.runs.run_handles.lock().await;
+    let mut plan = runplan::load_async(&root)
+        .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
     let phase = plan
         .phases
@@ -294,7 +287,7 @@ pub async fn skip_phase_interview(
         })?;
 
     phase.interview_status = resolve_queued_interview(phase, InterviewStatus::Skipped)?;
-    runplan::save(&root, &plan)?;
+    runplan::save_async(&root, &plan).await?;
 
     info!(
         "interview skipped for phase \"{execution_id}\" in {}",
