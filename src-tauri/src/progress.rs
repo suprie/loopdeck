@@ -91,26 +91,45 @@ struct IndexedState {
     title: String,
 }
 
+#[cfg(test)]
 pub fn snapshot(repo_path: &Path) -> Result<ProgressSnapshot, AppError> {
     snapshot_with_provider(repo_path, None)
+}
+
+pub async fn snapshot_async(repo_path: &Path) -> Result<ProgressSnapshot, AppError> {
+    let epics = epic::parse_epics(repo_path);
+    let loaded = execution::load_async(repo_path).await?;
+    Ok(snapshot_from_execution(repo_path, &epics, &loaded, None))
 }
 
 /// Build the progress read model with optional remote delivery enrichment.
 ///
 /// `None` is the normal offline path. Provider failures are deliberately
 /// non-fatal: the strongest locally provable delivery state remains visible.
+#[cfg(test)]
 pub fn snapshot_with_provider(
     repo_path: &Path,
     provider: Option<&dyn DeliveryProvider>,
 ) -> Result<ProgressSnapshot, AppError> {
     let epics = epic::parse_epics(repo_path);
     let loaded = execution::load(repo_path)?;
-    let mut snapshot = derive(repo_path, &epics, &loaded.state, provider);
+    Ok(snapshot_from_execution(
+        repo_path, &epics, &loaded, provider,
+    ))
+}
+
+fn snapshot_from_execution(
+    repo_path: &Path,
+    epics: &[Epic],
+    loaded: &execution::LoadedExecution,
+    provider: Option<&dyn DeliveryProvider>,
+) -> ProgressSnapshot {
+    let mut snapshot = derive(repo_path, epics, &loaded.state, provider);
     snapshot.execution_file_present = loaded.file_present;
     if !loaded.file_present {
         snapshot.loops.clear();
     }
-    Ok(snapshot)
+    snapshot
 }
 
 fn derive(
@@ -295,9 +314,10 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
     index
 }
 
-pub fn export_markdown(repo_path: &Path) -> Result<PathBuf, AppError> {
+pub async fn export_markdown(repo_path: &Path) -> Result<PathBuf, AppError> {
     let epics = epic::parse_epics(repo_path);
-    let snapshot = snapshot(repo_path)?;
+    let loaded = execution::load_async(repo_path).await?;
+    let snapshot = snapshot_from_execution(repo_path, &epics, &loaded, None);
     if !snapshot.execution_file_present {
         return Err(AppError::ExecutionState(
             "execution.yaml does not exist; migrate this project before exporting".to_string(),

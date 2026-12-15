@@ -9,6 +9,8 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #140 against the split executor and preserve SQLite migrations, connection reuse, and run-status notifications. See [SQLite pool runtime](../docs/epics/ai-workflow-streamlining/sqlite-pool-runtime.md).
+
 - [x] Resolve PR #142 against the split run executor and IPC modules. See [run status notifications](../docs/epics/ai-workflow-streamlining/run-status-invalidation.md).
 
 - [x] Resolve PR #143 against the new executor module layout and preserve transition validation through dispatch and recovery.

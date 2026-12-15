@@ -92,6 +92,10 @@ pub fn run() {
         }
     };
 
+    if let Err(error) = operational_store::initialize() {
+        tracing::warn!("operational store initialization failed: {error}");
+    }
+
     // One-time migration: move any plaintext auth token out of config.yaml into
     // the local secrets file. Best-effort — if the secrets file write fails we
     // keep the token in memory and carry on; `save()` still applies the 0600
@@ -160,6 +164,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
+        .manage(&operational_store::STORE)
         .setup(|app| {
             run_status_events::install(app.handle().clone());
             Ok(())

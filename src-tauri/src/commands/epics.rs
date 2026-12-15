@@ -40,7 +40,7 @@ pub async fn get_epics(path: String, state: State<'_, AppState>) -> Result<Vec<E
 
     let root = resolve_root(&state, &path)?;
     let mut epics = epic::parse_epics(&root);
-    if let Ok(loaded) = crate::execution::load(&root) {
+    if let Ok(loaded) = crate::execution::load_async(&root).await {
         let completed = loaded
             .state
             .history

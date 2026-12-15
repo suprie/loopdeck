@@ -25,7 +25,7 @@ pub async fn get_run_worktree_diff(
     state: State<'_, AppState>,
 ) -> Result<git::WorktreeDiff, AppError> {
     let root = resolve_root(&state, &path)?;
-    recovery::get_run_worktree_diff(&root, plan_id, &worktree)
+    recovery::get_run_worktree_diff(&root, plan_id, &worktree).await
 }
 
 #[tauri::command]
@@ -36,7 +36,7 @@ pub async fn update_run_budgets(
 ) -> Result<RunPlan, AppError> {
     validate_budgets(&budgets)?;
     let root = resolve_root(&state, &path)?;
-    recovery::update_run_budgets(&root, budgets, &state)
+    recovery::update_run_budgets(&root, budgets, &state).await
 }
 
 #[tauri::command]
@@ -55,6 +55,7 @@ pub async fn requeue_run_phase(
         expected_run_id,
         &state,
     )
+    .await
 }
 
 #[tauri::command]
@@ -65,7 +66,7 @@ pub async fn get_phase_recovery(
     state: State<'_, AppState>,
 ) -> Result<PhaseRecovery, AppError> {
     let root = resolve_root(&state, &path)?;
-    recovery::get_phase_recovery(&root, run_id, execution_id)
+    recovery::get_phase_recovery(&root, run_id, execution_id).await
 }
 
 #[tauri::command]
@@ -78,7 +79,7 @@ pub async fn get_phase_activity(
     state: State<'_, AppState>,
 ) -> Result<crate::phase_activity::Page, AppError> {
     let root = resolve_root(&state, &path)?;
-    recovery::get_phase_activity(&root, run_id, execution_id, attempt, offset)
+    recovery::get_phase_activity(&root, run_id, execution_id, attempt, offset).await
 }
 
 #[tauri::command]
@@ -89,7 +90,7 @@ pub async fn relink_delivered_phase(
     state: State<'_, AppState>,
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
-    recovery::relink_delivered_phase(&root, execution_id, replacement_id, &state)
+    recovery::relink_delivered_phase(&root, execution_id, replacement_id, &state).await
 }
 
 #[tauri::command]
@@ -98,5 +99,5 @@ pub async fn requeue_failed_run_phases(
     state: State<'_, AppState>,
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
-    recovery::requeue_failed_run_phases(&root, &state)
+    recovery::requeue_failed_run_phases(&root, &state).await
 }
