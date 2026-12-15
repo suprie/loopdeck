@@ -384,11 +384,6 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
 }
 
 
-/**
- * Epics tab content (`EpicsPanel.tsx`, incl. `RunQueuePanel`) relocates here
- * as a nested sub-tab per the Phase 1 spike ADR — reused unchanged, not
- * redesigned.
- */
 function LoopsTabContent({
   projectPath,
   focusEpics,

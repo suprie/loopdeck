@@ -594,8 +594,6 @@ pub fn archive_conversation(repo_path: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-// ── Interruption recovery ───────────────────────────────────────────────────
-//
 // The user turn is appended *before* the send (crash-safety), so a turn killed
 // mid-flight — app restart/crash, force-quit, or a child/transport failure that
 // aborts the send before any `result` event — leaves a trailing `user` turn in

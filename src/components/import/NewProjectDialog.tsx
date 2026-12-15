@@ -17,11 +17,6 @@ interface NewProjectDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-/**
- * "Start a new project" — the non-import path to a project. Picks a parent
- * folder on disk and a fresh project name, then creates the directory (with
- * git init + .loopdeck/ bootstrap) and lands on the new project's Epics tab.
- */
 export function NewProjectDialog({ open, onOpenChange }: NewProjectDialogProps) {
   const { createProject } = useProjects();
   const [parent, setParent] = useState<string | null>(null);

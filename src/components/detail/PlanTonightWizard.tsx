@@ -173,7 +173,6 @@ export function PlanTonightWizard({
   const canSave = canPlan && selected.length > 0 && !creating && !unavailableSelection && !unlinkedDelivery
     && (!needsReplacement || approvedReplacement === existingPlan?.id);
 
-  // Load the roster once per open for the per-phase agent picker.
   useEffect(() => {
     if (!open) return;
     api
@@ -382,14 +381,6 @@ export function PlanTonightWizard({
   const hasPendingInterview =
     plan?.phases.some((p) => p.status === "queued" && p.interview_status === "pending") ?? false;
 
-  // The final action (prd-night-run-surfaces Phase 2, item 2): start the
-  // queued run via the same `queueRun` IPC RunQueuePanel's Start button and
-  // the executor (`run_executor.rs` via `queue_run`) already consume. No new
-  // payload crosses the boundary — the phase/budget/consent shape was fixed
-  // by `createRunPlan` on the 1→2 transition and persisted to
-  // `.loopdeck/run-plan.yaml`; `queue_run` takes only the project path and
-  // re-reads that file, refusing while any phase's interview is still
-  // `pending` (the same gate as `canStart` in RunQueuePanel).
   const handleStartRun = async () => {
     if (!plan || !consentConfirmed || hasPendingInterview || starting || activeLoop) return;
     setStarting(true);

@@ -105,9 +105,6 @@ export function useProjects() {
     [setLoading, setError, addProject, navigate],
   );
 
-  /** Remove a project from the registry. Closes the drawer — there's no
-   *  route to leave now that it's an overlay, and the removed project's
-   *  content would otherwise linger open. */
   const removeProject = useCallback(
     async (path: string) => {
       setLoading(true);

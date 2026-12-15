@@ -199,8 +199,6 @@ const routeTree = rootRoute.addChildren([
   specEditorRoute,
 ]);
 
-// ── Memory history (no browser URL bar in Tauri) ─────────────────────────────
-
 const memoryHistory = createMemoryHistory({
   initialEntries: ["/"],
 });

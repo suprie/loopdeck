@@ -10,6 +10,13 @@ left the choice of representation to the overnight surfaces work.
 
 ## Decision
 
+Project links in the dashboard, rail, and command palette open the routed
+workspace on the Board. A request for input opens Worker activity in the
+app-wide drawer so the user can answer without leaving the current page.
+New projects open on the drawer's Board. The drawer uses the modal Sheet
+for focus trapping, Escape dismissal, and scroll locking. Both surfaces
+share the project panels, with Epics under Loops.
+
 Use run-plan status for the rail's moon badge and the drawer's overnight
 variant. A running project or one with queued or running phases keeps that
 variant, including plans that parked a phase and still have work queued. This
