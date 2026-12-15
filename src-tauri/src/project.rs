@@ -45,7 +45,6 @@ pub fn bootstrap_project(
     let project_file = loopdeck_dir.join("project.yaml");
     let meta: ProjectMeta;
     if !project_file.exists() {
-        // Generate description
         create_files_and_directories(repo_path)?;
         let description = generate_description(repo_path, repo_name, markers, has_readme)?;
         setup_skills(repo_path, markers)?;
@@ -223,7 +222,6 @@ fn extract_readme_paragraph(repo_path: &Path) -> Result<Option<String>, AppError
     for line in readme_content.lines() {
         let trimmed = line.trim();
 
-        // Track code blocks (``` or ~~~)
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_code_block = !in_code_block;
             continue;
@@ -498,7 +496,6 @@ mod tests {
         let raw = fs::read_to_string(&settings_path).unwrap();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-        // Stop: 1 matcher group, 2 command hooks inside
         let stop_groups = root["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop_groups.len(), 1);
         let stop_hooks = stop_groups[0]["hooks"].as_array().unwrap();

@@ -49,9 +49,9 @@ tree, a `> **V1 note:**` callout marks the superseded claim.
 
 ## Overview
 
-LoopDeck is a local-first desktop application that helps developers maintain structured project memory alongside their source code repositories.
+Selasar is a local-first desktop application that helps developers maintain structured project memory alongside their source code repositories.
 
-Instead of storing project knowledge inside a proprietary database, LoopDeck stores all project context directly inside the repository using a standardized `.loopdeck` folder.
+Instead of storing project knowledge inside a proprietary database, Selasar stores all project context directly inside the repository using a standardized `.loopdeck` folder.
 
 The application acts as a repository scanner and project memory manager.
 
@@ -117,7 +117,7 @@ synchronization, and team collaboration — are still excluded.
 
 ### First Launch
 
-User opens LoopDeck.
+User opens Selasar.
 
 Application displays:
 
@@ -135,7 +135,7 @@ User clicks:
 
 User selects a directory.
 
-LoopDeck recursively searches for:
+Selasar recursively searches for:
 
 - `.git`
 - `Package.swift`
@@ -163,7 +163,7 @@ Scan depth is configurable via `settings.scan_depth` (default: 5).
 
 User selects a repository.
 
-LoopDeck checks:
+Selasar checks:
 
 > `repo/.loopdeck`
 
@@ -181,7 +181,7 @@ If folder does not exist:
 
 ### Bootstrap Project
 
-LoopDeck generates:
+Selasar generates:
 
 > `repo/.loopdeck/project.yaml`
 
@@ -199,7 +199,7 @@ status: active
 created_at: 2026-06-22
 ```
 
-LoopDeck then registers the project.
+Selasar then registers the project.
 
 ✅ Implemented in `project.rs` — `bootstrap_project()` creates `.loopdeck/`, generates description from README or stack, writes `project.yaml`.
 
@@ -227,7 +227,7 @@ repo/
 
 ## Global Configuration
 
-LoopDeck stores application configuration in:
+Selasar stores application configuration in:
 
 > `~/.config/loopdeck/config.yaml`
 
@@ -254,7 +254,7 @@ settings:
 
 ## Project Description Generation
 
-When importing a repository, LoopDeck attempts to generate a short project description.
+When importing a repository, Selasar attempts to generate a short project description.
 
 Sources:
 

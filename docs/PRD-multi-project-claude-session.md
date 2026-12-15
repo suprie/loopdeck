@@ -7,7 +7,7 @@
 ## Overview
 
 Wire the existing `ClaudeSession` (persistent `claude --input-format stream-json`
-process) into the LoopDeck UI so that pressing **Start** on a project card spawns
+process) into the Selasar UI so that pressing **Start** on a project card spawns
 the agent, prompts it for the **next loop** derived from `.loopdeck/loops.md`,
 and drives the work via the `loopdeck-orchestrator` skill conventions.
 
@@ -179,7 +179,7 @@ Scan `.loopdeck/loops.md` raw text for the first unchecked `- [ ]` under
 `## Next Steps` (the existing `memory::parse_loops` drops the checked/unchecked
 distinction, so read the raw file here). Prompt body:
 
-> You are working on this LoopDeck project. Use the `loopdeck-orchestrator`
+> You are working on this Selasar project. Use the `loopdeck-orchestrator`
 > skill conventions. Read `.loopdeck/loops.md` for full context. The next
 > unchecked step is: "<step>". Implement it. When done, update
 > `.loopdeck/loops.md` (mark the step `[x]`, refresh `## Current`) and append

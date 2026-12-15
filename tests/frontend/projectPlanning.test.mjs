@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { canMoveBoardCard, projectPlanning } from "../../src/lib/projectPlanning.ts";
+
+const loop = (id, checked = false) => ({ id, title: id, checked, done_in_history: false });
+const phase = (name, ...loops) => ({ name, loops });
+const prd = (slug, phases, order) => ({ slug, status: "accepted", phases, order });
+const epic = (...prds) => ({ slug: "epic", status: "proposed", milestone: "1.0.0", prds });
+const plan = (phases, active = false) => ({ plan: { phases }, active });
+const runPhase = (id, status, extra) => ({ execution_id: id, status, ...extra });
+const progress = (loops = {}, unmatched = [], active_loop_id = null) => ({ loops, unmatched, active_loop_id });
+const execution = (state, extra) => ({ execution: state, ...extra });
+
+function board(prds, overrides = {}) {
+  return projectPlanning({
+    epics: [epic(...prds)],
+    progress: progress(),
+    shortlist: [],
+    run: null,
+    recommendationsReady: true,
+    ...overrides,
+  });
+}
+
+test("use the user's shortlist order and focus the first phase with unfinished work", () => {
+  const finish = phase("Finish", loop("two/open"));
+  const first = prd("one", [phase("First", loop("one/open"))], 1);
+  const second = prd("two", [phase("Started", loop("two/closed", true)), finish], 2);
+  const { lanes, recommendation } = board([second, first], { shortlist: ["epic/two", "epic/one"] });
+  assert.deepEqual(lanes[0].cards.map(card => card.id), ["epic/one", "epic/two"]);
+  assert.equal(recommendation.kind, "next");
+  assert.equal(recommendation.card.id, "epic/two");
+  assert.equal(recommendation.card.nextPhase, finish);
+});
+
+test("never offer running, queued, or waiting work as a fresh recommendation", () => {
+  const item = prd("one", [phase("First", loop("one/open"))]);
+  for (const status of ["running", "queued", "waiting"]) {
+    const { lanes, recommendation } = board([item], {
+      shortlist: ["epic/one"],
+      run: plan([runPhase("one/open", status)], status === "running"),
+    });
+    assert.equal(lanes[0].cards[0].column, "active", status);
+    assert.notEqual(recommendation.kind, "next", status);
+  }
+});
+
+test("running work takes precedence over a review on another phase of the same PRD", () => {
+  const item = prd("one", [phase("Building", loop("one/running")), phase("Review", loop("one/delivered"))]);
+  const { lanes, recommendation } = board([item], {
+    run: plan([runPhase("one/running", "running"), runPhase("one/delivered", "delivered")], true),
+  });
+  assert.equal(lanes[0].cards[0].column, "active");
+  assert.equal(lanes[0].cards[0].activity, "Loop running");
+  assert.equal(recommendation.review.kind, "link");
+});
+
+test("show delivered and stopped phases as review with the matching checklist phase open", () => {
+  const needsReview = phase("Verification", loop("one/review"));
+  const item = prd("one", [phase("Other work", loop("one/other")), needsReview]);
+  for (const status of ["delivered", "killed", "parked", "failed", "interrupted"]) {
+    const { lanes, recommendation } = board([item], {
+      shortlist: ["epic/one"],
+      run: plan([runPhase("one/review", status)]),
+    });
+    assert.equal(lanes[0].cards[0].column, "attention", status);
+    assert.equal(recommendation.kind, "review", status);
+    assert.equal(recommendation.review.kind, status === "delivered" ? "link" : "recovery", status);
+    assert.equal(recommendation.review.phase, needsReview, status);
+  }
+});
+
+test("offer link delivery when the original checklist item no longer exists", () => {
+  const { recommendation } = board([], { run: plan([runPhase("deleted/item", "delivered")]) });
+  assert.equal(recommendation.kind, "review");
+  assert.equal(recommendation.review.kind, "link");
+  assert.equal(recommendation.card, undefined);
+});
+
+test("use the saved-session gate to distinguish resume from recovery review", () => {
+  const item = prd("one", [phase("First", loop("one/open"))]);
+  const recovered = runPhase("one/open", "queued", { resume_session_id: "codex:session", interview_status: "skipped" });
+  const waiting = runPhase("other/item", "waiting", { interview_status: "pending" });
+  assert.equal(board([item], { run: plan([recovered]) }).recommendation.review.kind, "resume");
+  assert.equal(board([item], { run: plan([recovered, waiting]) }).recommendation.review.kind, "recovery");
+  assert.equal(board([item], { run: plan([recovered], true) }).lanes[0].cards[0].column, "active");
+});
+
+test("direct the user to resolve an active loop before resuming a saved run", () => {
+  const item = prd("one", [phase("First", loop("one/open"))]);
+  const another = prd("two", [phase("Current", loop("two/current"))]);
+  const recovered = runPhase("one/open", "queued", { resume_session_id: "codex:session", interview_status: "skipped" });
+  const run = plan([recovered]);
+
+  const matched = progress({ "two/current": execution("in_progress") });
+  const unmatched = progress({}, [{ id: "removed/current", title: "Active manual loop", execution: "in_progress" }]);
+  const retryOfCompletedLoop = progress({ "one/open": execution("completed") }, [], "one/open");
+  for (const snapshot of [matched, unmatched, retryOfCompletedLoop]) {
+    const { recommendation } = board([item, another], { run, progress: snapshot });
+    assert.equal(recommendation.kind, "review");
+    assert.equal(recommendation.review.kind, "active-loop");
+    assert.equal(recommendation.review.reason, "Complete or abandon the active loop before resuming the saved run");
+  }
+
+  const queued = progress({ "two/current": execution("queued") });
+  assert.equal(board([item, another], { run, progress: queued }).recommendation.review.kind, "resume");
+  const retry = progress({ "two/current": execution("completed") }, [], "two/current");
+  assert.equal(board([item, another], { run, progress: retry }).lanes[0].cards[1].activity, "Loop running");
+});
+
+test("a stopped inactive plan does not mask structured activity or completion for the same loop", () => {
+  const item = prd("one", [phase("First", loop("one/old", true), loop("one/open"))]);
+  const run = plan([runPhase("one/old", "killed")]);
+  const shortlist = ["epic/one"];
+  for (const state of ["queued", "in_progress"]) {
+    const { lanes, recommendation } = board([item], { run, shortlist, progress: progress({ "one/old": execution(state) }) });
+    assert.equal(lanes[0].cards[0].column, "active", state);
+    assert.notEqual(recommendation.kind, "next", state);
+  }
+  const { recommendation } = board([item], { run, shortlist, progress: progress({ "one/old": execution("completed") }) });
+  assert.equal(recommendation.kind, "next");
+});
+
+test("suppress recommendations while a source is unavailable and preserve the checklist count", () => {
+  const item = prd("one", [phase("First", loop("one/closed", true), loop("one/open"))]);
+  const saved = progress({ "one/closed": execution("completed") });
+  for (const run of [undefined, plan([runPhase("one/open", "failed")])]) {
+    const { lanes, recommendation } = board([item], {
+      progress: saved, run, shortlist: ["epic/one"], recommendationsReady: false,
+    });
+    assert.equal(recommendation, null);
+    assert.equal(lanes[0].cards[0].completed, 1);
+  }
+});
+
+test("guide users to pick a priority when there is no eligible shortlist or review", () => {
+  const item = prd("one", [phase("First", loop("one/open"))]);
+  assert.equal(board([item]).recommendation.kind, "priority");
+});
+
+test("honor authored completion after a successful empty progress snapshot", () => {
+  const item = prd("one", [phase("First", loop("one/closed", true), loop("one/open"))]);
+  const { recommendation } = board([item], { shortlist: ["epic/one"] });
+  assert.equal(recommendation.kind, "next");
+  assert.equal(recommendation.card.completed, 1);
+});
+
+test("unchecking a historical loop reopens its phase without making it queueable", () => {
+  for (const snapshot of [progress(), progress({ "one/closed": execution("completed") })]) {
+    const checked = { ...loop("one/closed", true), done_in_history: true };
+    const closed = phase("Finish", checked);
+    const open = phase("Finish", { ...checked, checked: false });
+    const completeCard = board([prd("one", [closed])], { progress: snapshot }).lanes[0].cards[0];
+    const openCard = board([prd("one", [open])], { progress: snapshot }).lanes[0].cards[0];
+
+    assert.equal(completeCard.completed, 1);
+    assert.equal(completeCard.nextPhase, undefined);
+    assert.equal(canMoveBoardCard(completeCard, "done"), true);
+    assert.equal(openCard.completed, 0);
+    assert.equal(openCard.nextPhase, open);
+    assert.equal(canMoveBoardCard(openCard, "done"), false);
+    assert.equal(openCard.queueable(open.loops[0]), false);
+  }
+});
+
+test("limits the run picker to available, identifiable checklist work", () => {
+  const remaining = phase("Build", loop("one/ready"), loop("one/checked", true),
+    loop("one/done"), loop("one/queued"), loop("one/delivered"), loop("one/active"), loop(undefined));
+  const { lanes } = board([prd("one", [remaining])], {
+    progress: progress({ "one/done": execution("completed") }, [], "one/active"),
+    run: plan([runPhase("one/queued", "queued"), runPhase("one/delivered", "delivered")]),
+  });
+
+  assert.deepEqual(remaining.loops.filter(lanes[0].cards[0].queueable).map(item => item.id), ["one/ready"]);
+});

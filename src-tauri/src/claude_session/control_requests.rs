@@ -1,21 +1,142 @@
+use super::parking::{park_until, turn_deadline_expired_error, ParkOutcome};
+use super::stream::{read_bounded_line, BoundedRead};
 use super::{
-    park_until, turn_deadline_expired_error, ClaudeSession, ParkOutcome, ParkSlots,
-    PendingPermission, PendingPlan, PendingQuestion, PermissionSlot, PlanSlot, QuestionAnswers,
-    QuestionSlot, ASK_USER_QUESTION_TOOL, EXIT_PLAN_MODE_TOOL,
+    ClaudeSession, ParkSlots, PendingPermission, PendingPlan, PendingQuestion, PermissionSlot,
+    PlanSlot, QuestionAnswers, QuestionSlot, ASK_USER_QUESTION_TOOL, EXIT_PLAN_MODE_TOOL,
 };
 use crate::agents::{
-    parse_ask_user_questions, parse_exit_plan, ClaudeEvent, ControlRequestBody,
-    ControlResponsePayload,
+    parse_ask_user_questions, parse_exit_plan, parse_stream_line, ClaudeEvent, ControlRequestBody,
+    ControlResponsePayload, StreamEvent,
 };
 use crate::error::AppError;
 use crate::permission::Decision;
 use crate::provider_event::DecisionState;
 use std::collections::HashMap;
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+const SET_PERMISSION_MODE_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl ClaudeSession {
+    pub(super) async fn write_interrupt_control_request(&mut self) -> std::io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "Claude session stdin is closed",
+            )
+        })?;
+        let line = b"{\"type\":\"control_request\",\"request\":{\"subtype\":\"interrupt\"}}\n";
+        tracing::debug!(target: "loopdeck::claude_wire", "sending interrupt control request");
+        let write = async {
+            stdin.write_all(line).await?;
+            stdin.flush().await
+        };
+        write
+            .await
+            .inspect_err(|error| tracing::warn!("Claude interrupt failed: {error}"))
+    }
+
+    pub(super) async fn ensure_permission_mode(&mut self, plan_mode: bool) -> Result<(), AppError> {
+        if self.plan_mode_active == Some(plan_mode) {
+            return Ok(());
+        }
+        self.plan_mode_active = None;
+        self.write_set_permission_mode(if plan_mode { "plan" } else { "default" })
+            .await?;
+        self.plan_mode_active = Some(plan_mode);
+        Ok(())
+    }
+
+    async fn write_set_permission_mode(&mut self, mode: &str) -> Result<(), AppError> {
+        let request_id = format!("set-mode-{}", uuid::Uuid::new_v4());
+        {
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| AppError::Agent("session stdin already closed".into()))?;
+            let line = serde_json::json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": { "subtype": "set_permission_mode", "mode": mode },
+            });
+            let mut full = line.to_string();
+            full.push('\n');
+            tracing::info!(target: "loopdeck::claude_wire", "→ set_permission_mode control_request: {full}");
+            stdin
+                .write_all(full.as_bytes())
+                .await
+                .map_err(|e| AppError::Agent(format!("set_permission_mode write failed: {e}")))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| AppError::Agent(format!("set_permission_mode flush failed: {e}")))?;
+        }
+
+        let deadline = tokio::time::Instant::now() + SET_PERMISSION_MODE_TIMEOUT;
+        let mut line_bytes: Vec<u8> = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(AppError::Agent(format!(
+                    "set_permission_mode({mode}): no control_response from claude within {}s",
+                    SET_PERMISSION_MODE_TIMEOUT.as_secs()
+                )));
+            }
+            let read = tokio::time::timeout(
+                remaining,
+                read_bounded_line(
+                    &mut self.stdout,
+                    &mut line_bytes,
+                    crate::limits::STREAM_LINE_MAX_BYTES,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                AppError::Agent(format!(
+                    "set_permission_mode({mode}): no control_response from claude within {}s",
+                    SET_PERMISSION_MODE_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| {
+                AppError::Agent(format!("set_permission_mode({mode}): read failed: {e}"))
+            })?;
+
+            match read {
+                BoundedRead::Eof => {
+                    return Err(AppError::Agent(format!(
+                        "claude closed stdout while waiting for the set_permission_mode({mode}) response"
+                    )));
+                }
+                BoundedRead::Oversized => continue,
+                BoundedRead::Line => {}
+            }
+
+            let line = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tracing::debug!(target: "loopdeck::claude_wire", "← claude: {trimmed}");
+            match parse_stream_line(trimmed) {
+                Some(StreamEvent::ControlResponse { response })
+                    if response.request_id == request_id =>
+                {
+                    return if response.subtype == "success" {
+                        Ok(())
+                    } else {
+                        Err(AppError::Agent(format!(
+                            "claude rejected set_permission_mode({mode}): {}",
+                            response.error.unwrap_or_else(|| "no reason given".into())
+                        )))
+                    };
+                }
+                _ => continue,
+            }
+        }
+    }
+
     pub(super) async fn answer_control_request(
         &mut self,
         request_id: &str,

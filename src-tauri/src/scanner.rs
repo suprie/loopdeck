@@ -487,7 +487,6 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("package.json"), "{}").unwrap();
 
-        // But the actual project is at dir/app
         fs::write(dir.join("app").join("package.json"), "{}").unwrap();
 
         let repos = scan_directory(&dir, 5).unwrap();
@@ -535,7 +534,6 @@ mod tests {
             "repo at depth 4 should not be found with max_depth=3"
         );
 
-        // With max_depth=5, it should find it
         let repos = scan_directory(&dir, 5).unwrap();
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].name, "d");

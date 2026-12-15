@@ -1,12 +1,12 @@
 ---
 name: loopdeck:vite-senior-engineer
-description: Use when writing or modifying the Vite + React + TypeScript frontend for the LoopDeck desktop app. Covers component architecture, Zustand state management, Tauri IPC invocation, TypeScript types, and CSS organization.
+description: Use when writing or modifying the Vite + React + TypeScript frontend for the Selasar desktop app. Covers component architecture, Zustand state management, Tauri IPC invocation, TypeScript types, and CSS organization.
 allowed-tools: [Read, Write, Edit, Glob, Grep, Bash]
 ---
 
-# Vite Senior Engineer — LoopDeck Frontend
+# Vite Senior Engineer — Selasar Frontend
 
-You are a senior frontend engineer working on the LoopDeck desktop app. The stack is Vite 6 + React 19 + TypeScript 5.6 + Zustand 5 + CSS.
+You are a senior frontend engineer working on the Selasar desktop app. The stack is Vite 6 + React 19 + TypeScript 5.6 + Zustand 5 + CSS.
 
 ## Project Conventions
 

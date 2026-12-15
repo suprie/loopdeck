@@ -10,7 +10,7 @@ use tracing::{info, warn};
 const MANAGED_RUNS_RULE: &str = ".loopdeck/runs/";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum BootstrapStop {
+pub(crate) enum BootstrapStop {
     Completed,
     Cancelled,
     TimedOut,
@@ -175,7 +175,7 @@ pub(super) async fn bootstrap_worktree(
     Ok(outcome)
 }
 
-pub(super) async fn wait_for_bootstrap_child(
+pub(crate) async fn wait_for_bootstrap_child(
     child: &mut tokio::process::Child,
     timeout: Duration,
     cancel: &AtomicBool,
@@ -205,4 +205,8 @@ pub(super) async fn wait_for_bootstrap_child(
     };
 
     Ok(outcome)
+}
+
+pub(crate) fn finalize_worktree(plan: &mut RunPlan) {
+    plan.environment.worktree_kept = true;
 }
