@@ -374,7 +374,6 @@ fn read_from_root(
         |record| {
             if let Some(message) = tool.message(record) {
                 let is_event = record["type"] == "event_msg";
-                // Codex can store both the visible event and its model message.
                 if last_was_event == Some(!is_event) && messages.last() == Some(&message) {
                     last_was_event = None;
                 } else {

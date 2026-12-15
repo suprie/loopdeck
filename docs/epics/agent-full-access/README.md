@@ -6,12 +6,12 @@ status: completed
 started: 2026-07-21
 owner: Suprie
 description: >
-  Add a per-project "full access" permission tier for LoopDeck-spawned agents
+  Add a per-project "full access" permission tier for Selasar-spawned agents
   (auto-approve control requests while keeping the destructive-command floor
   and audit trail), then close the orchestrator loop with two focused skills:
   PRD-acceptance verification and gh-based pull request creation. Delivers the
   "the agent runs autonomously, verifies itself against the spec, and ships"
-  workflow without giving up the safety floor that distinguishes LoopDeck from
+  workflow without giving up the safety floor that distinguishes Selasar from
   a raw bypassPermissions spawn.
 ---
 
@@ -19,7 +19,7 @@ description: >
 
 ## Motivation
 
-LoopDeck today runs every agent under `ConfirmChanges` — mutating/executing
+Selasar today runs every agent under `ConfirmChanges` — mutating/executing
 tool calls park on a manual-approval card. That posture is correct for a
 brand-new install and for untrusted repos, but it stalls the agent on every
 `git add`, `cargo build`, and `npm test` once the user has decided they trust
@@ -41,7 +41,7 @@ This epic closes both gaps together, deliberately:
 - **PRD verification** makes that autonomy accountable — before the agent is
   allowed to ship, it must show its work against the spec.
 - **Open PR** turns the verified work into a reviewable artifact, carrying the
-  PRD link and LoopDeck memory into the PR body.
+  PRD link and Selasar memory into the PR body.
 
 Shipping all three in one milestone is what makes full access safe enough to
 ship: autonomy without verification is reckless, verification without a ship
@@ -56,7 +56,7 @@ In scope:
   control_request that clears the destructive floor is answered `allow`, but
   the floor (rm -rf, force-push, pipe-to-shell, …) still hard-denies and every
   decision still logs. This is explicitly NOT `claude --permission-mode
-  bypassPermissions` — LoopDeck keeps the audit trail and the safety net.
+  bypassPermissions` — Selasar keeps the audit trail and the safety net.
 - A persisted per-project `permission_mode` field on `ProjectEntry`
   (`config.rs`), with serde `default` for backward compatibility. Opt-in per
   project, not global.
@@ -120,11 +120,11 @@ Out of scope (deferred to later milestones or parked):
 CLI spawn site (`claude_session.rs:358`):
 
 1. **CLI bypass.** Flip `--permission-mode default` to `bypassPermissions`.
-   Claude itself auto-approves every tool call; LoopDeck's
+   Claude itself auto-approves every tool call; Selasar's
    `MANUAL_APPROVAL_TOOLS` interception, destructive floor, and audit trail
    are all bypassed.
 2. **Policy auto-allow.** Keep `--permission-mode default` so Claude still
-   routes every tool call over stdio as a `control_request`; LoopDeck's policy
+   routes every tool call over stdio as a `control_request`; Selasar's policy
    answers `allow` to every request that clears the destructive floor.
 
 The historical PRD `PRD-agent-permission-stall.md` weighed these as Options A
@@ -223,14 +223,14 @@ to a remote. The user always sees the PR body before it ships.
   confirmation of the body.
 - Running the orchestrator end-to-end on a small PRD produces, in order: a
   verify report, then a draft PR body, then a created PR URL.
-- The skills operate **stack-agnostically** on any project LoopDeck has
+- The skills operate **stack-agnostically** on any project Selasar has
   imported — Go, Android (Gradle), PHP (Composer), iOS (Xcode/Swift),
   Ruby, Python, Node, Rust, etc. The `open-pr` "Test plan" section is
   inferred from detected markers, never hardcoded to one stack.
-- LoopDeck's own implementation of the tier (the Rust + TypeScript changes
+- Selasar's own implementation of the tier (the Rust + TypeScript changes
   in `prd-full-access-tier.md`) passes `cargo test`,
   `cargo clippy -D warnings`, and `npx tsc --noEmit`. (This criterion scopes
-  to LoopDeck itself, which is Rust + Tauri + React — not to managed
+  to Selasar itself, which is Rust + Tauri + React — not to managed
   projects.)
 
 ## Risks

@@ -13,7 +13,7 @@ description: >
 
 ## Overview
 
-LoopDeck should close the gap between an implementation branch and the
+Selasar should close the gap between an implementation branch and the
 project's declared plan. A successful delivery run verifies the branch against
 the active PRD, records the rubric in the delivery message, commits and pushes
 the branch, opens a PR, and records completion for the matching checklist item.
@@ -83,7 +83,7 @@ or explicitly relocate them when safe.
 ### Checklist ownership
 
 PRD Markdown supplies scope, acceptance criteria, and stable checklist IDs.
-Structured execution records supply completion. LoopDeck derives the
+Structured execution records supply completion. Selasar derives the
 checklist display and PRD and epic progress from those records, with authored
 checkboxes and legacy history as fallbacks. A verified PR with local
 bookkeeping still pending remains in the delivery report until completion

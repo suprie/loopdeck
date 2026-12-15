@@ -218,7 +218,6 @@ mod tests {
             Some("sk-with-newline")
         );
 
-        // Idempotent delete.
         delete_at(&path).unwrap();
         delete_at(&path).unwrap();
         assert_eq!(load_from(&path).unwrap(), None);

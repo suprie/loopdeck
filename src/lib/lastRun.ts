@@ -1,5 +1,11 @@
 import { isRunnablePhase } from "./nightRun.ts";
-import type { DeliveryRetryRecord, RunPhase, RunPlan, RunQueueStatus } from "../types";
+import type { DeliveryRetryRecord, RunPhase, RunPhaseStatus, RunPlan, RunQueueStatus } from "../types";
+
+const stoppedStatuses = new Set<RunPhaseStatus>(["parked", "failed", "interrupted", "killed"]);
+
+export function isStoppedPhase(phase: Pick<RunPhase, "status">): boolean {
+  return stoppedStatuses.has(phase.status);
+}
 
 export function isRecoveredPhase(phase: RunPhase): boolean {
   return phase.status === "queued" && Boolean(phase.resume_session_id);

@@ -28,7 +28,7 @@ pub fn registered() -> Result<Vec<Project>, String> {
     let config_dir = ProjectDirs::from("com", "loopdeck", "LoopDeck")
         .map(|dirs| dirs.config_dir().to_path_buf())
         .or_else(|| BaseDirs::new().map(|dirs| dirs.home_dir().join(".config/loopdeck")))
-        .ok_or("Could not locate the LoopDeck project registry.")?;
+        .ok_or("Could not locate the Selasar project registry.")?;
 
     let registry = match fs::read_to_string(config_dir.join("config.yaml")) {
         Ok(contents) => serde_yaml::from_str::<Registry>(&contents)
@@ -38,11 +38,11 @@ pub fn registered() -> Result<Vec<Project>, String> {
                     .and_then(|backup| serde_yaml::from_str(&backup).ok())
                     .ok_or(primary)
             })
-            .map_err(|error| format!("Could not read the LoopDeck project registry: {error}"))?,
+            .map_err(|error| format!("Could not read the Selasar project registry: {error}"))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Registry::default(),
         Err(error) => {
             return Err(format!(
-                "Could not open the LoopDeck project registry: {error}"
+                "Could not open the Selasar project registry: {error}"
             ));
         }
     };

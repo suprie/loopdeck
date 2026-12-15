@@ -1,10 +1,10 @@
 # PRD — Pixel Perfect Clone Redesign
 
 > **Source of truth:** `design/Pixel Perfect Clone/` (a Lovable-exported TanStack Start web mock)
-> **Target:** `src/` of the LoopDeck Tauri desktop app
+> **Target:** `src/` of the Selasar Tauri desktop app
 > **Status:** Proposed (2026-07-05)
 
-Redesign every page in the desktop app to match the **Pixel Perfect Clone** — the Lovable mockup that establishes the visual language for LoopDeck going forward. The clone is a *visual and structural* reference; the desktop app keeps its richer Tauri-backed functionality but adopts the clone's layout, design tokens, component primitives, and per-page anatomy.
+Redesign every page in the desktop app to match the **Pixel Perfect Clone** — the Lovable mockup that establishes the visual language for Selasar going forward. The clone is a *visual and structural* reference; the desktop app keeps its richer Tauri-backed functionality but adopts the clone's layout, design tokens, component primitives, and per-page anatomy.
 
 This PRD inventories what exists today, what the clone specifies, the gap between them, and the work to close it — page by page.
 
@@ -88,7 +88,7 @@ Copy the `shadcn/ui` primitive set from `design/Pixel Perfect Clone/src/componen
 
 Add `class-variance-authority`, `@radix-ui/*` packages, and `sonner` to `package.json` (the clone's `package.json` is the reference for versions). Wire the existing `cn()` helper (`src/lib/utils.ts` doesn't exist yet — port `design/Pixel Perfect Clone/src/lib/utils.ts`).
 
-Then add two LoopDeck-specific components the clone defines:
+Then add two Selasar-specific components the clone defines:
 
 - `src/components/status-badge.tsx` — the shared `StatusBadge` used by `ProjectCard` and `ProjectDetail`.
 - `src/components/project-card.tsx` — see §4.2.
