@@ -8,6 +8,7 @@ import { PermissionModeBadge } from "../shared/PermissionModeBadge";
 import { MultiAgentRuns } from "./MultiAgentRuns";
 
 interface AgentPanelProps {
+  composerDraft?: { text: string; setText: (text: string) => void };
   projectPath: string;
 }
 import { useAgentSession } from "./useAgentSession";
@@ -39,7 +40,7 @@ function fmtWhen(iso: string): string {
   });
 }
 
-export function AgentPanel({ projectPath }: AgentPanelProps) {
+export function AgentPanel({ projectPath, composerDraft }: AgentPanelProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const autonomous = useAppStore(
     (s) => s.projects.find((p) => p.path === projectPath)?.autonomous ?? false,
@@ -224,6 +225,7 @@ export function AgentPanel({ projectPath }: AgentPanelProps) {
       <MultiAgentRuns projectPath={projectPath} />
 
       <Chat
+        composerDraft={isActiveView ? composerDraft : undefined}
         projectPath={projectPath}
         turns={turns}
         streamingBlocks={isActiveView ? streamingBlocks : null}

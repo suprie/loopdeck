@@ -124,3 +124,7 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: proposed
 - **Context**: AI session active on Selasar development.
 
+## 2026-12-15 — Track Board tasks in Git
+- **Status**: accepted
+- **Context**: Quick tasks need to travel with a project.
+- **Consequences**: Store stable IDs and checklists in `docs/tasks.md`. Users mark tasks done explicitly.

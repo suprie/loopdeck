@@ -11,10 +11,12 @@ export interface Epic {
   prds: Prd[];
 }
 
+export type PrdStatus = "proposed" | "accepted" | "backlog" | "shortlisted" | "in_progress" | "needs_attention" | "completed";
+
 export interface Prd {
   slug: string;
   epic: string;
-  status: "proposed" | "accepted" | "completed";
+  status: PrdStatus;
   description: string;
   milestone?: string;
   file: string;
@@ -71,5 +73,21 @@ export interface ProgressSnapshot {
   prds: Record<string, ProgressCount>;
   epics: Record<string, ProgressCount>;
   unmatched: UnmatchedExecution[];
+  active_loop_id: string | null;
   execution_file_present: boolean;
 }
+
+export type ProjectTaskStatus = "backlog" | "in_progress" | "done";
+
+export interface ProjectTask {
+  id: string;
+  title: string;
+  status: ProjectTaskStatus;
+  checklist: { title: string; checked: boolean }[];
+}
+
+export type ProjectTaskEdit =
+  | { kind: "create"; title: string }
+  | { kind: "set_status"; id: string; status: ProjectTaskStatus }
+  | { kind: "add_check"; id: string; title: string }
+  | { kind: "set_check"; id: string; index: number; title: string; checked: boolean };

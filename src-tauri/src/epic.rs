@@ -18,13 +18,37 @@ use crate::{limits, memory, paths, persist};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+fn read_prd_for_edit(path: &Path) -> Result<String, AppError> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(limits::SPEC_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    check_prd_size(path, bytes.len())?;
+    String::from_utf8(bytes)
+        .map_err(|_| AppError::Conflict(format!("PRD is not valid UTF-8: {}", path.display())))
+}
+
+fn check_prd_size(path: &Path, size: usize) -> Result<(), AppError> {
+    if size as u64 > limits::SPEC_MAX_BYTES {
+        return Err(AppError::Conflict(format!(
+            "PRD exceeds the {} byte editing limit: {}",
+            limits::SPEC_MAX_BYTES,
+            path.display()
+        )));
+    }
+
+    Ok(())
+}
 
 mod checklist;
 mod frontmatter;
 mod prd_markdown;
 mod validation;
 
+pub(crate) use checklist::edit_prd_checkbox;
 pub use checklist::{assign_loop_id, toggle_prd_loop};
 pub use frontmatter::{migrate_prd_order, set_prd_order, set_prd_status};
 pub use validation::validate_loop_ids;

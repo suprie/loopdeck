@@ -53,6 +53,28 @@ zero added or changed comments.
 
 The unchanged per-file ratchet rejected 1,339 comment occurrences in 34 files. Of those, 1,283 matched comment text in files from the target revision. The cleanup removed 1,343 comment-only lines. A syntax-token comparison confirmed that the source edits only removed comments and whitespace. The [module boundaries ADR](decisions/agent-session-and-queue-boundaries.md) records the invariants that span the extracted modules.
 
+## Workspace and planner audit — 2026-12-15
+
+On the Board branch, the tracked inventory fell from 6,044 to 6,002 comments
+and from 6,722 to 6,670 unique comment-only lines. The pass touched 22 source
+and test files. JSX braces and whitespace are excluded from the line count.
+
+| Classification | Comment tokens removed | Comment-only lines removed |
+| --- | ---: | ---: |
+| Tautology | 30 | 30 |
+| Stale | 2 | 8 |
+| Decision Record | 10 | 14 |
+| Excuse | 0 | 0 |
+| **Total** | **42** | **52** |
+
+The [navigation decision](decisions/rail-and-drawer-run-status.md) covers the
+Board route and modal drawer. The [queue decision](decisions/agent-session-and-queue-boundaries.md#scheduled-phases)
+records how startup checks the reviewed plan ID.
+
+Both event topics still have emitters, so the compatibility note in
+`src/hooks/useRunQueueEvents.ts` remains. The GUI PATH limitation in
+`src-tauri/src/binary.rs` remains documented pending a tracked follow-up.
+
 ## Decision records and tracked follow-ups
 
 - CI coverage, release signing, the smoke test contract, and generated bindings.

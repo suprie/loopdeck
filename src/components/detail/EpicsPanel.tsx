@@ -121,11 +121,19 @@ function fraction(count: ProgressCount | undefined): string | null {
 }
 
 interface EpicsPanelProps {
+  workspace?: boolean;
   projectPath: string;
 }
 
-export function EpicsPanel({ projectPath }: EpicsPanelProps) {
+export function EpicsPanel({ projectPath, workspace }: EpicsPanelProps) {
   const navigate = useNavigate();
+  const openSpec = (relPath: string) => {
+    void navigate({
+      to: "/spec/$relPath",
+      params: { relPath: encodeURIComponent(relPath) },
+      search: { projectPath: workspace ? projectPath : undefined },
+    });
+  };
   const [epics, setEpics] = useState<Epic[]>([]);
   const [loopStatus, setLoopStatus] = useState<LoopStatus | null>(null);
   const [progress, setProgress] = useState<ProgressSnapshot | null>(null);
@@ -342,7 +350,7 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
   const handleCreated = (relPath: string) => {
     setCreateMode(null);
     void load();
-    navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(relPath) } });
+    openSpec(relPath);
   };
 
   if (loading) {
@@ -511,7 +519,7 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                 )}
                 <button
                 onClick={() =>
-                  navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(`${epic.slug}/README.md`) } })
+                  openSpec(`${epic.slug}/README.md`)
                 }
                   title="Edit epic README"
                   className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -588,7 +596,7 @@ export function EpicsPanel({ projectPath }: EpicsPanelProps) {
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() =>
-                          navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(prdKey) } })
+                          openSpec(prdKey)
                         }
                         title={`Edit ${prd.file}`}
                         className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

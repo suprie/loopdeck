@@ -341,8 +341,6 @@ pub(crate) fn parse_exit_plan(input: &serde_json::Value) -> Option<String> {
     Some(plan.to_string())
 }
 
-// ── NDJSON stream event types (internal) ───────────────────────────────────
-//
 // The `--output-format stream-json` flag produces one JSON object per line.
 // We only model the fields we care about; serde ignores the rest.
 

@@ -155,8 +155,6 @@ pub fn determine_skills(repo_path: &Path, markers: &[String]) -> Vec<String> {
     result
 }
 
-// ── App version + managed-skills manifest ──
-//
 // The `loopdeck-` prefix is the skills ownership boundary (ADR-4 of the
 // `support-project-management` epic): app-managed skills may be overwritten
 // when the app version advances; user-owned skills (no prefix) are never
@@ -486,8 +484,6 @@ pub fn setup_hooks(repo_path: &Path) -> Result<(), AppError> {
         }
     }
 
-    // ── permissions.allow list (curated safe-command allowlist) ──
-    //
     // Under `--permission-mode default`, a tool call only emits a
     // `control_request` if it doesn't match an allow rule. Seeding a curated
     // list of known-safe read commands means the common dev-loop traffic
@@ -774,7 +770,6 @@ mod tests {
         // copied2 should be the same skill names (all skipped by exists-check)
         assert_eq!(copied1, copied2);
 
-        // Files should still exist and be unchanged
         let rust_path = dir.join(".claude/skills/loopdeck-rust-expert/SKILL.md");
         assert!(rust_path.exists());
         let codex_rust_path = dir.join(".agents/skills/loopdeck-rust-expert/SKILL.md");

@@ -9,6 +9,10 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Audit workspace navigation and planner comments and record the [results](../docs/comment-audit.md#workspace-and-planner-audit--2026-12-15).
+
+- [x] Open projects on the Board and support manual task and PRD progress, explicit AI selection, and project conversation drafts.
+
 - [x] Resolve PR #142 against the split run executor and IPC modules. See [run status notifications](../docs/epics/ai-workflow-streamlining/run-status-invalidation.md).
 
 - [x] Resolve PR #143 against the new executor module layout and preserve transition validation through dispatch and recovery.
