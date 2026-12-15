@@ -18,6 +18,30 @@ static GH_LOCK: Mutex<()> = Mutex::new(());
 const LOOP_ID: &str = "test-epic/loop-1";
 const BRANCH: &str = "run/loop-1-abc";
 
+#[test]
+fn verified_checkpoint_rejects_a_second_resolution() {
+    let mut checkpoint = DeliveryCheckpoint {
+        run_id: "run-1".into(),
+        head: "head".into(),
+        tree: "tree".into(),
+        base: "base".into(),
+        commit: Some("head".into()),
+        pr_url: None,
+    };
+    let original_url = "https://github.com/sample/project/pull/1";
+    checkpoint.record_verified_pr(original_url.into()).unwrap();
+
+    let error = checkpoint
+        .record_verified_pr("https://github.com/sample/project/pull/2".into())
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AppError::InvalidTransition { entity, from, to, .. }
+            if entity == "delivery" && from == "Verified" && to == "Verified"
+    ));
+    assert_eq!(checkpoint.pr_url.as_deref(), Some(original_url));
+}
+
 fn git(root: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args(["-C"])
@@ -404,6 +428,7 @@ fn verified_commit_failure_retries_delivery_without_requeuing_the_phase() {
         checkpoint(&f.root, &mut record, &run_id).unwrap();
         assert!(publish(&f.root, &mut record, || false)
             .unwrap_err()
+            .to_string()
             .contains("simulated commit failure"));
         assert_eq!(
             git::head_commit(&f.worktree).as_deref(),
@@ -723,6 +748,24 @@ fn retry_requeues_phases_when_nothing_was_mutated() {
     assert_eq!(f.phase_status(), RunPhaseStatus::Queued);
     assert!(load_all(&f.root).unwrap().is_empty(), "record consumed");
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::NothingMutated);
+
+    std::fs::remove_dir_all(f.root.parent().unwrap()).ok();
+}
+
+#[test]
+fn retry_rejects_requeue_of_a_completed_phase_and_retains_delivery_record() {
+    let f = fixture("reject-completed-requeue");
+    let record = f.record_failure(DeliveryStage::NothingMutated, false);
+    std::fs::write(f.worktree.join("wip.md"), "uncommitted\n").unwrap();
+    let mut plan = runplan::load(&f.root).unwrap().unwrap();
+    plan.phases[0].status = RunPhaseStatus::Completed;
+    runplan::save(&f.root, &plan).unwrap();
+
+    let error = run_retry(&f.root, None).unwrap_err();
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Completed" && to == "Queued"));
+    assert_eq!(runplan::load(&f.root).unwrap(), Some(plan));
+    assert_eq!(load_all(&f.root).unwrap(), vec![record]);
 
     std::fs::remove_dir_all(f.root.parent().unwrap()).ok();
 }

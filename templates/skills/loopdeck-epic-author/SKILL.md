@@ -253,6 +253,6 @@ pass.
   architectural decisions before the human has made them.
 - **ADRs:** no — leave a single placeholder ADR so the user knows the shape.
   ADRs capture decisions; the skill hasn't made any yet.
-- **PRD index:** For a new epic, list PRD links and descriptions. LoopDeck
+- **PRD index:** For a new epic, list PRD links and descriptions. Selasar
   derives progress from checklist and execution state. When adding to an
   existing index, preserve its ordering and human-authored columns.

@@ -4,7 +4,7 @@ status: proposed
 priority: P1
 target: 0.2.0
 description: >
-  Make LoopDeck's real token cost visible and controllable. Surface per-turn
+  Make Selasar's real token cost visible and controllable. Surface per-turn
   usage (including cache reads — the 94% of tokens currently invisible in the
   UI), warn before sessions get expensive, and offer one-click compaction /
   fresh-start so the workflow that caused a 142M-token day can't recur
@@ -15,18 +15,18 @@ description: >
 
 ## Overview
 
-LoopDeck already records per-turn usage data — `input_tokens`,
+Selasar already records per-turn usage data — `input_tokens`,
 `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`,
 and `total_cost_usd` arrive on every assistant turn from the `claude` CLI.
 The backend persists most of it to the transcript; the frontend renders a
 slice of it (non-cached input + output + dollar total) under each assistant
 bubble.
 
-That slice hides the dominant cost. A real LoopDeck development session
+That slice hides the dominant cost. A real Selasar development session
 consumed **14.1M tokens in 123 turns**, of which **95% were cache reads** —
 the same growing conversation context replayed on every turn. Across nine
 sessions in one day the total reached **142,208,631 tokens**. The user
-discovered this only by building an external monitor; LoopDeck's own UI
+discovered this only by building an external monitor; Selasar's own UI
 showed `$0.0008 total` per turn while the actual billed-equivalent context
 replay was orders of magnitude larger. (Full forensic in
 `docs/postmortem-runaway-token-usage.md`.)
@@ -90,7 +90,7 @@ and nothing reminds them.
 
 - **No billing, invoicing, or payment integration.** This is local-only cost
   awareness computed from `usage` data the CLI already returns.
-- **No quotas or hard limits enforced by LoopDeck.** The user is free to
+- **No quotas or hard limits enforced by Selasar.** The user is free to
   ignore every nudge. This PRD adds visibility and affordances, not caps.
 - **No cloud-side accounting or sync.** Everything is in-process and
   on-disk.
@@ -109,9 +109,9 @@ and nothing reminds them.
 
 ## Product Contract
 
-### What "cost" means in LoopDeck
+### What "cost" means in Selasar
 
-For each assistant turn, LoopDeck records (or will record) five numbers from
+For each assistant turn, Selasar records (or will record) five numbers from
 the CLI's `usage` object:
 
 | Field | Meaning | Billed at |
@@ -157,7 +157,7 @@ Two escape valves, both already supported by the existing runtime:
    (loses in-process context) but a hard reset on context size. Appropriate
    when moving to an unrelated task.
 
-LoopDeck **suggests** one or the other when context crosses a threshold but
+Selasar **suggests** one or the other when context crosses a threshold but
 **does not perform either automatically** in 0.2.0.
 
 ## Functional Requirements
@@ -229,7 +229,7 @@ non-blocking banner: "Context is at *N* tokens — consider compacting or
 starting fresh." The banner offers two buttons:
 
 - **Compact** → sends `compact` as a control request to the running claude
-  process (the same mechanism LoopDeck already uses for permission and
+  process (the same mechanism Selasar already uses for permission and
   AskUserQuestion parking). On success the next turn's context drops to the
   summary size; the trend indicator reflects it.
 - **Start fresh** → invokes the existing `agent_reset_session` flow

@@ -305,7 +305,6 @@ export function useFileMention({
     const mode = filter ? "search" : "browse";
     const cacheKey = mode === "search" ? `search:${filter}` : `browse:${subdir}`;
 
-    // Cache hit — show immediately, no loading state.
     const cached = cacheRef.current.get(cacheKey);
     if (cached) {
       setAllEntries(cached);

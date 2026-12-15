@@ -18,13 +18,13 @@ description: >
 Loop completion currently leaves manual bookkeeping behind: a PR can be
 created or merged while its loop remains incomplete in the todo/checklist.
 The resulting drift makes it unclear whether a branch, PRD, and checklist
-describe the same work. LoopDeck should reconcile that evidence, report any
+describe the same work. Selasar should reconcile that evidence, report any
 conflict, and leave the user on a clean worktree for the next loop.
 
 ## Scope
 
 - Link authored PRD checklist items to delivery and execution by stable loop ID.
-- Store LoopDeck worktrees beneath the project at `.loopdeck/runs/` rather than
+- Store Selasar worktrees beneath the project at `.loopdeck/runs/` rather than
   a sibling `../.loopdeck-runs` directory.
 - Verify the current branch against its PRD using the rubric and report the
   verdict to the user before delivery actions.
@@ -55,7 +55,7 @@ See [checklist ownership](prd-verified-delivery-reconciliation.md#checklist-owne
 - After delivery, the user has a clean branch ready for the next loop.
 - The app derives loop, PRD, and epic progress from structured completion and legacy checklist evidence.
 - A verification report explains the branch's rubric result before it is committed, pushed, or proposed for review.
-- When the branch, PRD, and checklist disagree, LoopDeck reports the conflict and does not falsely record the loop as complete.
+- When the branch, PRD, and checklist disagree, Selasar reports the conflict and does not falsely record the loop as complete.
 
 ## Risks
 

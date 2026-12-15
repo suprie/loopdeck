@@ -692,7 +692,6 @@ mod tests {
 
         let result = list_skills_at(&dir, AgentHarness::Claude).unwrap();
 
-        // Sorted by name → orchestrator before rust-expert.
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].name, "loopdeck:orchestrator");
         assert_eq!(result[0].directory, "loopdeck-orchestrator");

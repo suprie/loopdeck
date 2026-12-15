@@ -944,8 +944,6 @@ mod tests {
         );
     }
 
-    // ── apply (I/O) ───────────────────────────────────────────────────
-    //
     // Matching→valid-state is covered by the pure tests + the dogfood test
     // above. These exercise `apply`'s file mechanics: atomic write, rename,
     // idempotency, no-write-on-preview. They run with no `docs/epics/` spec, so

@@ -28,9 +28,8 @@ use crate::commands::agent::{spawn_fresh, spawn_fresh_with_config};
 use crate::commands::state::with_session;
 use crate::commands::state::AppState;
 use crate::config::{AgentConfig, AgentHarness, GlobalConfig, NamedAgentConfig, RoleCharter};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The charter every injection test asserts against. Distinctive strings so a
@@ -143,17 +142,7 @@ pub(crate) fn fresh_project_dir(label: &str) -> PathBuf {
 }
 
 pub(crate) fn empty_state() -> AppState {
-    AppState {
-        config: Mutex::new(GlobalConfig::default()),
-        claude_sessions: Mutex::new(HashMap::new()),
-        pending_answers: Mutex::new(HashMap::new()),
-        pending_permissions: Mutex::new(HashMap::new()),
-        pending_plans: Mutex::new(HashMap::new()),
-        interrupt_slots: Mutex::new(HashMap::new()),
-        run_handles: Mutex::new(HashMap::new()),
-        multi_agent_active_runs: Mutex::new(HashSet::new()),
-        multi_agent_manifest_locks: Mutex::new(HashMap::new()),
-    }
+    AppState::new(GlobalConfig::default())
 }
 
 /// An `AppState` whose default roster entry carries the QA charter — the

@@ -143,8 +143,6 @@ pub const TRANSCRIPT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// 4 MiB is well above any legitimate single stream-json line.
 pub const STREAM_LINE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-// ── Composer image attachments ─────────────────────────────────────────────
-//
 // Attachments are stored inline as base64 in the transcript AND written inline
 // into the single NDJSON line that carries the user turn to the CLI's stdin.
 // Both of those are why these are bounded here rather than left to the
