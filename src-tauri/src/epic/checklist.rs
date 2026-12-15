@@ -10,6 +10,17 @@ pub fn toggle_prd_loop(
     prd_filename: &str,
     loop_title: &str,
 ) -> Result<bool, AppError> {
+    edit_prd_checkbox(repo_path, epic_slug, prd_filename, loop_title, None, None)
+}
+
+pub(crate) fn edit_prd_checkbox(
+    repo_path: &Path,
+    epic_slug: &str,
+    prd_filename: &str,
+    loop_title: &str,
+    loop_id: Option<&str>,
+    requested_check: Option<bool>,
+) -> Result<bool, AppError> {
     let epics_root = repo_path
         .join("docs")
         .join("epics")
@@ -24,7 +35,7 @@ pub fn toggle_prd_loop(
         )));
     }
 
-    let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
+    let content = super::read_prd_for_edit(&prd_path)?;
     let needle = loop_title.trim();
     let mut found: Option<(usize, bool)> = None;
 
@@ -40,9 +51,17 @@ pub fn toggle_prd_loop(
         } else {
             continue;
         };
-        if split_loop_id(rest).1 == needle {
+        let (id, title) = split_loop_id(rest);
+        if loop_id.map_or(title == needle, |target| id.as_deref() == Some(target)) {
+            if found.is_some() {
+                return Err(AppError::Conflict(format!(
+                    "More than one checklist item matches {loop_title}"
+                )));
+            }
             found = Some((i, checked));
-            break;
+            if loop_id.is_none() && requested_check.is_none() {
+                break;
+            }
         }
     }
 
@@ -53,16 +72,20 @@ pub fn toggle_prd_loop(
         ))
     })?;
 
-    let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
-    let old_line = &lines[line_idx];
-    let indent = old_line.len() - old_line.trim_start().len();
-    let new_box = if currently_checked { "- [ ]" } else { "- [x]" };
-    let item_text = old_line.trim()[6..].trim_start();
-    lines[line_idx] = format!("{}{} {}", " ".repeat(indent), new_box, item_text);
+    let next = requested_check.unwrap_or(!currently_checked);
+    if next == currently_checked {
+        return Ok(next);
+    }
+    let mut lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let old_line = lines[line_idx];
+    let marker = old_line.len() - old_line.trim_start().len() + 3;
+    let mut updated = old_line.to_owned();
+    updated.replace_range(marker..marker + 1, if next { "x" } else { " " });
+    lines[line_idx] = &updated;
 
-    let new_content = lines.join("\n");
+    let new_content = lines.concat();
     persist::atomic_write(&prd_path, &new_content)?;
-    Ok(!currently_checked)
+    Ok(next)
 }
 
 #[cfg(test)]
