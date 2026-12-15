@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ProjectGitActivity,
   DirEntry,
   DiscoveredRepo,
   ProjectEntry,
@@ -100,4 +101,8 @@ export async function searchProjectFiles(
     query,
     maxResults,
   });
+}
+
+export async function getProjectGitActivity(path: string): Promise<ProjectGitActivity> {
+  return invoke<ProjectGitActivity>("get_project_git_activity", { path });
 }

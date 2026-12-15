@@ -27,7 +27,7 @@ pub(crate) async fn execute_run(
     root: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), AppError> {
-    let Some(mut plan) = runplan::load(root)? else {
+    let Some(mut plan) = runplan::load_async(root).await? else {
         return Ok(());
     };
     let _keep_awake = KeepAwake::acquire();
@@ -38,7 +38,7 @@ pub(crate) async fn execute_run(
     scheduler::validate_dependency_graph(&plan.phases)?;
     scheduler::mark_waiting(&mut plan)?;
     scheduler::reconcile_gates(&mut plan)?;
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
 
     let mut tasks: tokio::task::JoinSet<PhaseTurnOutcome> = tokio::task::JoinSet::new();
     let mut running: HashMap<tokio::task::Id, (usize, PathBuf)> = HashMap::new();
@@ -54,7 +54,7 @@ pub(crate) async fn execute_run(
                 let _ = fire_interrupt(state, worktree);
             }
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
             for (_, worktree) in running.values() {
@@ -70,7 +70,7 @@ pub(crate) async fn execute_run(
                 let _ = terminate_session(state, worktree);
             }
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
             for (_, worktree) in running.values() {
@@ -87,7 +87,7 @@ pub(crate) async fn execute_run(
 
         let (released, failed) = scheduler::reconcile_gates(&mut plan)?;
         if released + failed > 0 {
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
         }
 
         let max = if plan.environment.worktree_path.is_some() {
@@ -116,7 +116,9 @@ pub(crate) async fn execute_run(
             let started = session_started.clone();
             match prepare_phase(app, state, root, &mut plan, index, &clock, move |id| {
                 let _ = started.send((index, id));
-            }) {
+            })
+            .await
+            {
                 Ok(task) => {
                     let workdir = task.workdir.clone();
                     let app_handle = app.clone();
@@ -134,7 +136,7 @@ pub(crate) async fn execute_run(
                             .map(crate::provider_normalize::redact_text);
                     }
                     phase.park_payload = None;
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                     let task = tasks.spawn(async move {
                         let state = app_handle.state::<AppState>();
                         run_phase_turn(&state, &run_root, &cancel_flag, task).await
@@ -155,7 +157,7 @@ pub(crate) async fn execute_run(
                     phase.park_payload = Some(reason.clone());
                     plan.environment.worktree_kept = true;
                     scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                 }
             }
         }
@@ -183,7 +185,7 @@ pub(crate) async fn execute_run(
                 }
             }
             plan.environment.worktree_kept = true;
-            runplan::save(root, &plan)?;
+            runplan::save_async(root, &plan).await?;
             break;
         }
 
@@ -193,7 +195,7 @@ pub(crate) async fn execute_run(
                 let phase = &mut plan.phases[index];
                 if phase.status == RunPhaseStatus::Running && phase.session_id.as_ref() != Some(&id) {
                     phase.session_id = Some(id);
-                    runplan::save(root, &plan)?;
+                    runplan::save_async(root, &plan).await?;
                 }
             }
             joined = tasks.join_next_with_id() => {
@@ -224,8 +226,8 @@ pub(crate) async fn execute_run(
                             let execution_id = phase.execution_id.clone();
                             scheduler::fail_dependents(&mut plan, &execution_id, &reason)?;
                             plan.environment.worktree_kept = true;
-                            runplan::save(root, &plan)?;
-                            end_phase_execution(root, &execution_id, reason)?;
+                            runplan::save_async(root, &plan).await?;
+                            end_phase_execution(root, &execution_id, reason).await?;
                         }
                     }
                     None => {}
@@ -238,7 +240,7 @@ pub(crate) async fn execute_run(
     park_waiting_at_run_end(&mut plan, "run ended with an unmet handoff dependency")?;
     plan.wall_clock_secs = clock.elapsed().as_secs();
     finalize_worktree(&mut plan);
-    runplan::save(root, &plan)?;
+    runplan::save_async(root, &plan).await?;
 
     let all_completed = plan.phases.iter().all(|p| {
         matches!(

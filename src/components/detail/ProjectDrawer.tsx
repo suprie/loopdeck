@@ -8,8 +8,6 @@ import {
   FolderOpen,
   Terminal,
   Trash2,
-  GitCommitHorizontal,
-  Clock,
   LayoutDashboard,
   Lightbulb,
   Repeat,
@@ -34,6 +32,7 @@ import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
 import { LocalTasks } from "./LocalTasks";
+import { RepositoryActivity } from "./RepositoryActivity";
 import { EditDescription } from "./EditDescription";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { LoopsPanel } from "./LoopsPanel";
@@ -685,7 +684,6 @@ function OverviewTab({
 }) {
   const [showAutonomousConfirm, setShowAutonomousConfirm] = useState(false);
   if (!project) return null;
-  const hasChanges = project.uncommitted.files > 0;
   const autonomous = project.autonomous ?? false;
 
   return (
@@ -751,40 +749,11 @@ function OverviewTab({
           </dl>
         </Section>
 
-        <Section label="Repository Activity">
-          <div className="space-y-2 text-xs">
-            <div className="flex items-start gap-2">
-              <GitCommitHorizontal className="mt-0.5 size-3.5 text-muted-foreground" />
-              <div>
-                <span className="text-muted-foreground">Last commit · </span>
-                <span>
-                  {project.last_commit_date ? relativeTime(project.last_commit_date) : "none"}
-                </span>
-                {project.last_commit_message && (
-                  <div className="font-mono text-[11px] text-muted-foreground">
-                    {project.last_commit_message}
-                  </div>
-                )}
-              </div>
-            </div>
-            {project.last_modified && (
-              <div className="flex items-center gap-2">
-                <Clock className="size-3.5 text-muted-foreground" />
-                <span className="text-muted-foreground">Last modified · </span>
-                <span>{relativeTime(project.last_modified)}</span>
-              </div>
-            )}
-            <div className="flex items-center gap-2">
-              <Clock className="size-3.5 text-muted-foreground" />
-              <span className="text-muted-foreground">Uncommitted · </span>
-              <span>
-                {hasChanges
-                  ? `${project.uncommitted.files} ${project.uncommitted.files === 1 ? "file" : "files"} · +${project.uncommitted.added} −${project.uncommitted.deleted}`
-                  : "clean"}
-              </span>
-            </div>
-          </div>
-        </Section>
+        <RepositoryActivity
+          key={project.path}
+          projectPath={project.path}
+          lastModified={project.last_modified}
+        />
 
         <Section label="Agent mode">
           <div className="flex items-center justify-between gap-3">

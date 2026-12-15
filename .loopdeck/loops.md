@@ -9,6 +9,7 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Resolve PR #140 against the split executor and preserve SQLite migrations, connection reuse, and run-status notifications. See [SQLite pool runtime](../docs/epics/ai-workflow-streamlining/sqlite-pool-runtime.md).
 - [x] Audit workspace navigation and planner comments and record the [results](../docs/comment-audit.md#workspace-and-planner-audit--2026-12-15).
 
 - [x] Open projects on the Board and support manual task and PRD progress, explicit AI selection, and project conversation drafts.

@@ -69,7 +69,7 @@ pub(crate) struct RunRegistry {
     /// truth for *what happened*; this map only tracks *whether a live task
     /// is driving it right now*, so a restart (no entry, ever) is
     /// distinguishable from a still-running process.
-    pub(crate) run_handles: Mutex<HashMap<PathBuf, RunHandle>>,
+    pub(crate) run_handles: tokio::sync::Mutex<HashMap<PathBuf, RunHandle>>,
     /// Roots currently owned by a live multi-agent worker. This is an
     /// in-memory admission lock, deliberately separate from the durable
     /// manifest: a fresh app reconciles stale manifest state before accepting

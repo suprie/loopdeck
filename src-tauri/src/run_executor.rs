@@ -21,7 +21,7 @@ pub(crate) mod worktree;
 pub(crate) use executor::execute_run;
 #[cfg(test)]
 pub(crate) use executor::terminate_session;
-pub use recovery::reconcile_running_phases;
+pub use recovery::{reconcile_running_phases, reconcile_running_phases_async};
 
 pub(crate) use prompts::{
     build_artifact_phase_prompt, build_batch_interview_prompt, build_codex_batch_interview_prompt,

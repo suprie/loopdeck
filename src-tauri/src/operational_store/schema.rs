@@ -24,14 +24,12 @@ pub(super) async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {
     let version = schema_version(&mut transaction).await?;
 
     if version == 1 {
-        sqlx::raw_sql(LEGACY_SCHEMA)
-            .execute(&mut *transaction)
+        sqlx::Executor::execute(&mut *transaction, sqlx::raw_sql(LEGACY_SCHEMA))
             .await
             .map_err(store_error)?;
     }
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        sqlx::raw_sql(migration)
-            .execute(&mut *transaction)
+        sqlx::Executor::execute(&mut *transaction, sqlx::raw_sql(migration))
             .await
             .map_err(store_error)?;
         sqlx::query("UPDATE schema_meta SET version = ? WHERE id = 1")

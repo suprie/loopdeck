@@ -10,7 +10,7 @@ impl Drop for Repo {
 }
 
 impl Repo {
-    fn new(check: Option<Vec<String>>) -> (Self, LocalTask, LiveAttempt) {
+    async fn new(check: Option<Vec<String>>) -> (Self, LocalTask, LiveAttempt) {
         let root = std::env::temp_dir().join(format!("loopdeck-task-test-{}", Uuid::new_v4()));
         let repo = Self(root);
         let checkout = repo.0.join("repo");
@@ -44,6 +44,7 @@ impl Repo {
             tasks.push(saved);
             Ok(())
         })
+        .await
         .unwrap();
         let live = LiveAttempt {
             stop: Mutex::new(None),
@@ -91,7 +92,8 @@ async fn a_diff_is_ready_without_a_model_verdict_and_includes_new_files() {
         "-qx".into(),
         "Hello".into(),
         "greeting.txt".into(),
-    ]));
+    ]))
+    .await;
     let fixture = repo.fixture(r#"printf '%s\n' '{"method":"turn/completed","params":{"threadId":"fixture","turn":{"id":"turn-1","status":"completed"}}}'"#);
     let root = repo.checkout();
     tokio::time::timeout(
@@ -121,7 +123,7 @@ async fn a_diff_is_ready_without_a_model_verdict_and_includes_new_files() {
 
 #[tokio::test]
 async fn provider_exit_preserves_work_and_saves_a_cause() {
-    let (repo, mut task, live) = Repo::new(None);
+    let (repo, mut task, live) = Repo::new(None).await;
     let fixture = repo.fixture("exit 23");
     let root = repo.checkout();
     let result = tokio::time::timeout(
@@ -132,8 +134,8 @@ async fn provider_exit_preserves_work_and_saves_a_cause() {
     .unwrap();
     assert!(result.is_err());
     finish(&mut task, &live, result);
-    save(&root, &task).unwrap();
-    let saved = get(&root, &task.id).unwrap();
+    save(&root, &task).await.unwrap();
+    let saved = get(&root, &task.id).await.unwrap();
     assert_eq!(saved.last().status, Status::Stopped);
     assert!(saved
         .last()
@@ -146,10 +148,10 @@ async fn provider_exit_preserves_work_and_saves_a_cause() {
 
 #[tokio::test]
 async fn reconcile_respects_the_worker_lock_and_records_an_abandoned_attempt() {
-    let (repo, mut task, _) = Repo::new(None);
+    let (repo, mut task, _) = Repo::new(None).await;
     let root = repo.checkout();
     let guard = lease(task.directory()).unwrap().unwrap();
-    reconcile(&root, &mut task).unwrap();
+    reconcile(&root, &mut task).await.unwrap();
     assert_eq!(task.last().status, Status::Running);
     let progress = vec![activity("Codex used apply_patch")];
     crate::persist::atomic_write(
@@ -158,15 +160,18 @@ async fn reconcile_respects_the_worker_lock_and_records_an_abandoned_attempt() {
     )
     .unwrap();
     drop(guard);
-    reconcile(&root, &mut task).unwrap();
-    assert_eq!(get(&root, &task.id).unwrap().last().status, Status::Stopped);
+    reconcile(&root, &mut task).await.unwrap();
+    assert_eq!(
+        get(&root, &task.id).await.unwrap().last().status,
+        Status::Stopped
+    );
     assert!(task.last().reason.as_deref().unwrap().contains("closed"));
     assert_eq!(task.last().activity[0].message, "Codex used apply_patch");
 }
 
 #[tokio::test]
 async fn empty_work_and_failed_or_mutating_checks_do_not_pass() {
-    let (repo, mut task, live) = Repo::new(Some(vec!["/usr/bin/false".into()]));
+    let (repo, mut task, live) = Repo::new(Some(vec!["/usr/bin/false".into()])).await;
     let root = repo.checkout();
     verify(&root, &mut task, &live).await.unwrap();
     assert_eq!(task.last().status, Status::NoChanges);
@@ -204,7 +209,8 @@ async fn live_codex_task_reaches_one_local_review() {
         "-qx".into(),
         "Hello".into(),
         "greeting.txt".into(),
-    ]));
+    ]))
+    .await;
     let root = repo.checkout();
     tokio::time::timeout(
         Duration::from_secs(90),
