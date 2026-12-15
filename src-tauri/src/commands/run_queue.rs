@@ -12,7 +12,7 @@ use crate::transition::transition_phase;
 use crate::{epic, handoff, limits, operational_store, scheduler};
 use crate::{execution, run_executor, runplan};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -32,6 +32,31 @@ pub(crate) use crate::run_executor::worktree::ensure_phase_worktree;
 pub struct RunQueueStatus {
     plan: Option<RunPlan>,
     active: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ExpectedRunPlan {
+    id: Option<String>,
+}
+
+impl ExpectedRunPlan {
+    fn validate_replacement(&self, existing: Option<&RunPlan>) -> Result<(), AppError> {
+        if existing.map(|plan| plan.id.as_str()) != self.id.as_deref() {
+            return Err(AppError::Conflict(
+                "The saved run plan changed. Reopen the planner and review it again.".into(),
+            ));
+        }
+        if existing.is_some_and(|plan| {
+            plan.phases
+                .iter()
+                .any(|phase| phase.status == RunPhaseStatus::Delivered)
+        }) {
+            return Err(AppError::Conflict(
+                "Link the delivered work in the Run Queue before replacing this plan.".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Apply queue-time handoff topics to a freshly built plan
@@ -128,6 +153,7 @@ pub async fn create_run_plan(
     // value in 1..=MAX_RUN_MAX_CONCURRENCY.
     max_concurrency: Option<u32>,
     dependencies: Option<HashMap<String, Vec<String>>>,
+    expected_plan: Option<ExpectedRunPlan>,
     state: State<'_, AppState>,
 ) -> Result<RunPlan, AppError> {
     let root = resolve_root(&state, &path)?;
@@ -203,7 +229,11 @@ pub async fn create_run_plan(
         "a run is already in progress for this project — cancel it before queuing a new plan",
     )
     .await?;
-    if let Some(existing) = runplan::load_async(&root).await? {
+    let existing = runplan::load_async(&root).await?;
+    if let Some(expected) = expected_plan {
+        expected.validate_replacement(existing.as_ref())?;
+    }
+    if let Some(existing) = existing {
         for phase in &existing.phases {
             let has_draft_pr = phase
                 .park_payload
@@ -267,6 +297,7 @@ pub async fn create_run_plan(
 #[tauri::command]
 pub async fn queue_run(
     path: String,
+    expected_plan_id: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
@@ -287,6 +318,11 @@ pub async fn queue_run(
     let plan = runplan::load_async(&root)
         .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is queued for this project".into()))?;
+    if expected_plan_id.as_deref().is_some_and(|id| id != plan.id) {
+        return Err(AppError::Conflict(
+            "The saved run plan changed. Open the Run Queue and review it before starting.".into(),
+        ));
+    }
     validate_phase_pipelines(&plan)?;
     reconcile_inactive_execution(&root, &plan).await?;
 

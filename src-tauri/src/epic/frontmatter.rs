@@ -161,7 +161,16 @@ pub fn set_prd_status(
     prd_filename: &str,
     status: &str,
 ) -> Result<(), AppError> {
-    if !matches!(status, "proposed" | "accepted" | "completed") {
+    if !matches!(
+        status,
+        "proposed"
+            | "accepted"
+            | "backlog"
+            | "shortlisted"
+            | "in_progress"
+            | "needs_attention"
+            | "completed"
+    ) {
         return Err(AppError::Config(format!("invalid PRD status: {status}")));
     }
 
@@ -179,7 +188,7 @@ pub fn set_prd_status(
         )));
     }
 
-    let content = limits::read_bounded_to_string(&prd_path, limits::SPEC_MAX_BYTES)?;
+    let content = super::read_prd_for_edit(&prd_path)?;
     let mut lines: Vec<String> = content.split('\n').map(String::from).collect();
 
     let mut fence_count = 0;
@@ -193,7 +202,8 @@ pub fn set_prd_status(
             continue;
         }
         if fence_count == 1 && line.starts_with("status:") {
-            *line = format!("status: {status}");
+            let carriage_return = if line.ends_with('\r') { "\r" } else { "" };
+            *line = format!("status: {status}{carriage_return}");
             found = true;
             break;
         }
@@ -206,7 +216,9 @@ pub fn set_prd_status(
         )));
     }
 
-    persist::atomic_write(&prd_path, &lines.join("\n"))?;
+    let updated = lines.join("\n");
+    super::check_prd_size(&prd_path, updated.len())?;
+    persist::atomic_write(&prd_path, &updated)?;
     Ok(())
 }
 

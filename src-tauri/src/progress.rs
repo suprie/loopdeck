@@ -80,6 +80,7 @@ pub struct ProgressSnapshot {
     /// Keyed by epic slug.
     pub epics: BTreeMap<String, ProgressCount>,
     pub unmatched: Vec<UnmatchedExecution>,
+    pub active_loop_id: Option<String>,
     pub execution_file_present: bool,
 }
 
@@ -211,13 +212,18 @@ fn derive(
         epic_counts.insert(epic.slug.clone(), epic_progress);
     }
 
+    let active_loop_id = state.current.as_ref().map(|item| item.id.clone());
     let mut unmatched: Vec<_> = index
         .into_iter()
         .filter(|(id, _)| !spec_ids.contains(id))
         .map(|(id, value)| UnmatchedExecution {
+            execution: if active_loop_id.as_ref() == Some(&id) {
+                ExecutionStatus::InProgress
+            } else {
+                ExecutionStatus::Unmatched
+            },
             id,
             title: value.title,
-            execution: ExecutionStatus::Unmatched,
         })
         .collect();
     unmatched.sort_by(|a, b| a.id.cmp(&b.id));
@@ -227,6 +233,7 @@ fn derive(
         prds,
         epics: epic_counts,
         unmatched,
+        active_loop_id,
         execution_file_present: true,
     }
 }
@@ -472,6 +479,8 @@ mod tests {
         let result = derive(Path::new("."), &epics, &state, None);
         assert_eq!(result.unmatched.len(), 1);
         assert_eq!(result.unmatched[0].id, "prd/missing");
+        assert_eq!(result.unmatched[0].execution, ExecutionStatus::InProgress);
+        assert_eq!(result.active_loop_id.as_deref(), Some("prd/missing"));
     }
 
     struct StaticDeliveryProvider(DeliveryEvidence);

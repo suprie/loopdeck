@@ -26,6 +26,7 @@ mod persist;
 mod phase_activity;
 mod progress;
 mod project;
+mod project_tasks;
 mod provider_event;
 mod provider_normalize;
 #[cfg(test)]
@@ -205,6 +206,8 @@ pub fn run() {
             commands::epics::toggle_prd_loop,
             commands::epics::assign_loop_id,
             commands::epics::set_prd_status,
+            commands::epics::list_project_tasks,
+            commands::epics::edit_project_task,
             commands::epics::migrate_prd_order,
             commands::epics::set_prd_order,
             commands::epics::read_spec_file,

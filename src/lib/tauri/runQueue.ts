@@ -68,6 +68,7 @@ export async function createRunPlan(
   dependencies?: Record<string, string[]>,
   phasePipelines?: PhasePipeline[],
   outputTypes?: Record<string, OutputType>,
+  expectedPlan?: { id: string | null },
 ): Promise<RunPlan> {
   return invoke<RunPlan>("create_run_plan", {
     path,
@@ -81,11 +82,12 @@ export async function createRunPlan(
     dependencies,
     phasePipelines,
     outputTypes,
+    expectedPlan,
   });
 }
 
-export async function queueRun(path: string): Promise<void> {
-  return invoke<void>("queue_run", { path });
+export async function queueRun(path: string, expectedPlanId?: string): Promise<void> {
+  return invoke<void>("queue_run", { path, expectedPlanId });
 }
 
 export async function cancelRun(path: string): Promise<void> {

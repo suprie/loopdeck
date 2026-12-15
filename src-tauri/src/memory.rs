@@ -763,7 +763,6 @@ _No active loop._
         assert!(decisions_file.exists());
         assert!(loops_file.exists());
 
-        // Should be idempotent — doesn't overwrite
         std::fs::write(&decisions_file, "custom content").unwrap();
         ensure_memory_files(&dir).unwrap();
         let content = std::fs::read_to_string(&decisions_file).unwrap();

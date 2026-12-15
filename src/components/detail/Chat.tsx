@@ -26,6 +26,7 @@ export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsP
   /** Canonical project root path — used to resolve `@`-mention file paths in
    *  the composer's autocomplete (relative to this directory). */
   projectPath: string;
+  composerDraft?: { text: string; setText: (text: string) => void };
   error: string | null;
   /**
    * Called when the user sends a message from the composer.
@@ -54,6 +55,7 @@ export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsP
 }
 
 export function Chat({
+  composerDraft,
   projectPath,
   turns,
   streamingBlocks,
@@ -78,7 +80,9 @@ export function Chat({
   planMode,
   onTogglePlanMode,
 }: ChatProps) {
-  const [draft, setDraft] = useState("");
+  const [localDraft, setLocalDraft] = useState("");
+  const draft = composerDraft?.text ?? localDraft;
+  const setDraft = composerDraft?.setText ?? setLocalDraft;
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Staged alongside the draft and cleared together with it on send, so the
@@ -438,6 +442,7 @@ export function Chat({
                 <Paperclip className="size-4" />
               </button>
               <textarea
+                aria-label="Message the project agent"
                 ref={inputRef}
                 value={draft}
                 onChange={(e) => {

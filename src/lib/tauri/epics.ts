@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Epic, ProgressSnapshot } from "../../types/epics";
+import type { Epic, PrdStatus, ProgressSnapshot, ProjectTask, ProjectTaskEdit } from "../../types/epics";
 
 export async function getProgressSnapshot(path: string): Promise<ProgressSnapshot> {
   return invoke<ProgressSnapshot>("get_progress_snapshot", { path });
@@ -41,12 +41,14 @@ export async function togglePrdLoop(
   epicSlug: string,
   prdFilename: string,
   loopTitle: string,
+  options?: { loopId?: string; checked: boolean },
 ): Promise<boolean> {
   return invoke<boolean>("toggle_prd_loop", {
     path,
     epicSlug,
     prdFilename,
     loopTitle,
+    ...options,
   });
 }
 
@@ -68,7 +70,7 @@ export async function setPrdStatus(
   path: string,
   epicSlug: string,
   prdFilename: string,
-  status: string,
+  status: PrdStatus,
 ): Promise<void> {
   return invoke<void>("set_prd_status", {
     path,
@@ -106,4 +108,12 @@ export async function writeSpecFile(
   content: string,
 ): Promise<void> {
   return invoke<void>("write_spec_file", { path, relPath, content });
+}
+
+export function listProjectTasks(path: string): Promise<ProjectTask[]> {
+  return invoke("list_project_tasks", { path });
+}
+
+export function editProjectTask(path: string, edit: ProjectTaskEdit): Promise<ProjectTask[]> {
+  return invoke("edit_project_task", { path, edit });
 }
