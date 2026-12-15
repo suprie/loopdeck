@@ -401,7 +401,7 @@ pub async fn list_external_sessions(
                 sessions.extend(list_from_root(&root, tool, &project, now));
             }
         }
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         sessions
     })
     .await
