@@ -77,6 +77,37 @@ service around the existing `execution.yaml` revision guard.
    the files. The database is retained for diagnosis and is never used by the
    old path.
 
+### Run the legacy import
+
+Use `loopdeck store import --path <project> --dry-run` to see the planned
+record counts and source differences. The JSON report includes the app database
+path. Dry-run does not apply the import.
+
+For queued and execution snapshots, the importer selects the current SQLite
+document when it exists. It reads the legacy YAML as the source when the
+SQLite document is absent. The run-plan compatibility snapshot preserves all
+values emitted by the current `RunPlan` serializer.
+
+1. Close LoopDeck and stop its workers before making the backup.
+2. Copy the legacy import inputs to a dated directory outside the checkout.
+   Record their SHA-256 hashes. Include `project.yaml`, `execution.yaml`,
+   `execution.yaml.bak`, `run-plan.yaml`, `handoff.yaml`, `delivery-retry.yaml`,
+   `sessions/`, and `agent-runs/` from `.loopdeck` when present.
+3. If the app database exists, run
+   `sqlite3 "<database>" "VACUUM INTO '<backup-db>';"`.
+   Run `sqlite3 <backup-db> 'PRAGMA integrity_check;'` and confirm it prints `ok`.
+   If there is no database, record that fact in the backup directory.
+4. Review the dry-run report. Run `loopdeck store import --path <project>`.
+   Repeat the command with the same inputs. The report must show zero inserts
+   and zero updates on the repeat.
+
+To restore, stop LoopDeck and its workers. Move the current database and any
+`-wal` and `-shm` files to a staging directory. If a backup database exists,
+restore it to the app database path and run `PRAGMA integrity_check;` again.
+If the import created the first database, leave the original path empty.
+The import leaves the checkout files intact. The backup restores the entire
+app database, so keep the app closed between backup and import.
+
 ## Gate for the next PRD
 
 The operational-store PRD may begin its schema/import phase after this

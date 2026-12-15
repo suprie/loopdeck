@@ -1,4 +1,5 @@
-use super::{mark_turn_terminal, send_streaming_with_retry, send_with_retry, truncate_prompt};
+use super::send::{mark_turn_terminal, send_streaming_with_retry, send_with_retry};
+use super::truncate_prompt;
 use crate::agents::{AgentResponse, ClaudeEvent, TokenBudget};
 use crate::claude_session::ParkSlots;
 use crate::commands::state::{
@@ -24,6 +25,7 @@ pub(crate) async fn spawn_fresh(
 ) -> Result<Arc<tokio::sync::Mutex<HarnessSession>>, AppError> {
     {
         let map_guard = state
+            .sessions
             .claude_sessions
             .lock()
             .map_err(|_| AppError::LockError)?;
@@ -37,6 +39,7 @@ pub(crate) async fn spawn_fresh(
     }
 
     let dropped = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?
@@ -103,6 +106,7 @@ pub(crate) fn spawn_fresh_with_config_resume(
     }
     let arc = Arc::new(tokio::sync::Mutex::new(session));
     state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?

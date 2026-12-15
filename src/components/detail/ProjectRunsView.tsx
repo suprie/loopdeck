@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "../../lib/tauri";
-import { hasActiveOrQueuedRun } from "../../lib/rail";
+import { hasQueueablePhases } from "../../lib/nightRun";
 import type { Epic, RunQueueStatus, RunsSection } from "../../types";
 import { LoadingSpinner } from "../shared/LoadingSpinner";
 import { Button } from "../ui/button";
@@ -33,6 +33,7 @@ export function ProjectRunsView({
   onSelectionChange,
   onOpenWorker,
 }: ProjectRunsViewProps) {
+  const [open, setOpen] = useState(true);
   const [epics, setEpics] = useState<Epic[] | null>(null);
   const [epicsFailed, setEpicsFailed] = useState(false);
   const [epicsRevision, setEpicsRevision] = useState(0);
@@ -81,17 +82,22 @@ export function ProjectRunsView({
     } else if (!epics || !status) {
       planning = <LoadingSpinner label="Loading run planning…" />;
     } else {
-      planning = (
+      planning = !hasQueueablePhases(epics) ? (
+        <p className="text-sm text-muted-foreground">No phases are available to queue.</p>
+      ) : open ? (
         <PlanTonightWizard
           projectPath={projectPath}
           epics={epics}
-          selectedIds={selectedIds}
-          onSelectionChange={onSelectionChange}
-          currentPlanId={status.plan?.id}
-          hasQueuedPlan={hasActiveOrQueuedRun(status)}
-          onPlanSaved={onRefresh}
-          onOpenQueue={openLive}
+          open
+          onOpenChange={setOpen}
+          defaultSelection={selectedIds}
+          savedPlan={status.plan}
+          onPlanCreated={() => { onSelectionChange([]); onRefresh(); }}
+          onSaved={openLive}
+          onStarted={() => { onRefresh(); openLive(); }}
         />
+      ) : (
+        <Button onClick={() => setOpen(true)}>Plan tonight</Button>
       );
     }
   }

@@ -64,7 +64,6 @@ const DELIVERY_STATUS_LABEL: Record<DeliveryStatus, string> = {
   shipped: "shipped",
 };
 
-/** Stable execution ID to the loop title shown in Runs. */
 export function buildIdToTitle(epics: Epic[]): Record<string, string> {
   const map: Record<string, string> = {};
   for (const epic of epics) {
@@ -118,6 +117,7 @@ function fraction(count: ProgressCount | undefined): string | null {
 }
 
 interface EpicsPanelProps {
+  workspace?: boolean;
   projectPath: string;
   selectedForRun: string[];
   onSelectionChange: (ids: string[]) => void;
@@ -125,12 +125,20 @@ interface EpicsPanelProps {
 }
 
 export function EpicsPanel({
+  workspace,
   projectPath,
   selectedForRun,
   onSelectionChange,
   onOpenRunQueue,
 }: EpicsPanelProps) {
   const navigate = useNavigate();
+  const openSpec = (relPath: string) => {
+    void navigate({
+      to: "/spec/$relPath",
+      params: { relPath: encodeURIComponent(relPath) },
+      search: { projectPath: workspace ? projectPath : undefined },
+    });
+  };
   const [epics, setEpics] = useState<Epic[]>([]);
   const [loopStatus, setLoopStatus] = useState<LoopStatus | null>(null);
   const [progress, setProgress] = useState<ProgressSnapshot | null>(null);
@@ -344,7 +352,7 @@ export function EpicsPanel({
   const handleCreated = (relPath: string) => {
     setCreateMode(null);
     void load();
-    navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(relPath) } });
+    openSpec(relPath);
   };
 
   if (loading) {
@@ -516,7 +524,7 @@ export function EpicsPanel({
                 )}
                 <button
                 onClick={() =>
-                  navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(`${epic.slug}/README.md`) } })
+                  openSpec(`${epic.slug}/README.md`)
                 }
                   title="Edit epic README"
                   className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -593,7 +601,7 @@ export function EpicsPanel({
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() =>
-                          navigate({ to: "/spec/$relPath", params: { relPath: encodeURIComponent(prdKey) } })
+                          openSpec(prdKey)
                         }
                         title={`Edit ${prd.file}`}
                         className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

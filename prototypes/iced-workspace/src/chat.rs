@@ -188,7 +188,7 @@ impl AppServer {
             "params": {
                 "clientInfo": {
                     "name": "loopdeck_iced",
-                    "title": "LoopDeck Iced",
+                    "title": "Selasar Iced",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }

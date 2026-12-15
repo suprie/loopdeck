@@ -102,13 +102,11 @@ export function budgetGauges(plan: RunPlan): BudgetGauge[] {
   ];
 }
 
-/** Structured payloads contain answer fields. Raw payloads describe why a phase parked. */
 export interface ParkedCard {
   phase: RunPhase;
   questions: AskUserQuestionSpec[] | null;
 }
 
-/** A completed or requeued phase can still carry a payload from an earlier attempt. */
 export function parkedInbox(plan: RunPlan): ParkedCard[] {
   return plan.phases
     .filter((p) => p.status === "parked")

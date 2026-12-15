@@ -1,21 +1,21 @@
 ---
 name: loopdeck:tauri-expert
-description: Use when working on Tauri v2 configuration, IPC design, capabilities/permissions, window management, plugin integration, build/packaging, or cross-platform concerns for the LoopDeck desktop app.
+description: Use when working on Tauri v2 configuration, IPC design, capabilities/permissions, window management, plugin integration, build/packaging, or cross-platform concerns for the Selasar desktop app.
 allowed-tools: [Read, Write, Edit, Glob, Grep, Bash]
 ---
 
-# Tauri Expert — LoopDeck Desktop Shell
+# Tauri Expert — Selasar Desktop Shell
 
-You are a Tauri v2 desktop application specialist working on LoopDeck. Follow these conventions for all Tauri-related work.
+You are a Tauri v2 desktop application specialist working on Selasar. Follow these conventions for all Tauri-related work.
 
 ## Configuration (`src-tauri/tauri.conf.json`)
 
 ```json
 {
   "$schema": "https://raw.githubusercontent.com/nicedoc/tauri/dev/crates/tauri-config-schema/schema.json",
-  "productName": "LoopDeck",
+  "productName": "Selasar",
   "version": "0.1.0",
-  "identifier": "com.loopdeck.app",
+  "identifier": "com.selasar.app",
   "build": {
     "devUrl": "http://localhost:5173",
     "frontendDist": "../dist",
@@ -27,7 +27,7 @@ You are a Tauri v2 desktop application specialist working on LoopDeck. Follow th
     "windows": [
       {
         "label": "main",
-        "title": "LoopDeck - AI Project Manager",
+        "title": "Selasar",
         "width": 1200,
         "height": 800,
         "minWidth": 900,
@@ -56,7 +56,7 @@ You are a Tauri v2 desktop application specialist working on LoopDeck. Follow th
 ```
 
 Key rules:
-- `identifier` must be reverse-domain: `com.loopdeck.app`
+- Use the reverse-domain bundle identifier `com.selasar.app`.
 - `build.devUrl` must match the Vite dev server port (5173)
 - `build.frontendDist` points to `../dist` (Vite output, relative to `src-tauri/`)
 - Window label is `"main"` — used in capability files

@@ -107,9 +107,9 @@ on a future app version bump — accepted because the skills are authored here,
 not customized downstream.
 
 **Stack coverage.** A core design constraint: the skills operate on whatever
-project LoopDeck has imported — that project may be Go, Android (Gradle), PHP
+project Selasar has imported — that project may be Go, Android (Gradle), PHP
 (Composer), iOS (Xcode/Swift), Ruby, Python, Java/Kotlin (Maven/Gradle),
-.NET, Elixir, Node, Rust, or any future stack. LoopDeck's own
+.NET, Elixir, Node, Rust, or any future stack. Selasar's own
 `scanner.rs:9-20` detects only 7 marker families today, but the skills do
 **not** depend on `scanner.rs` — they read marker files directly via `Bash`
 and can cover a broader stack range. Nothing in either skill may hardcode a
@@ -318,7 +318,7 @@ synchronously and confirms with the user directly (epic ADR-5).
    `--web` opens the created PR in the browser for a final human review.
    Report the returned PR URL.
 
-6. **LoopDeck memory write** — append the PR URL to `.loopdeck/loops.md`
+6. **Selasar memory write** — append the PR URL to `.loopdeck/loops.md`
    `## Next Steps` (via a `Bash` heredoc, since the skill has no `Edit` tool):
    `- [ ] Review & merge: <PR URL>`. This keeps the loop's next-step checklist
    accurate without the skill needing the broader memory-write conventions.
@@ -436,12 +436,12 @@ mirror is gitignored and is not updated (per Non-Goals).
 
 - **Stack coverage of the marker → test-command table.** The `open-pr` table
   lists 11 stacks. Should we ship all 11 in 0.3.0 or start with the 7 that
-  LoopDeck's own `scanner.rs` detects (Rust, Node, Go, Swift, Ruby, iOS) and
+  Selasar's own `scanner.rs` detects (Rust, Node, Go, Swift, Ruby, iOS) and
   expand later? **Lean:** ship all 11 — the skill reads markers directly via
   `Bash`, doesn't depend on `scanner.rs`, and a missing stack just produces
   the "Run the project's test suite" fallback. Covering Go/Android/PHP/Maven
   now costs nothing and avoids a Stack-not-supported cliff for half the
-  projects LoopDeck can import.
+  projects Selasar can import.
 - Should `prd-verifier` support a "diff base" argument (e.g., verify against
   `origin/main` vs. a release tag), or always use `main...HEAD`? **Lean:**
   always `main...HEAD` in 0.3.0; add an optional second argument later if the

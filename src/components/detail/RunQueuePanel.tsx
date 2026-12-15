@@ -68,7 +68,7 @@ export function RunQueuePanel({
   const handleStartRun = async () => {
     setStarting(true);
     try {
-      await startQueuedRun(projectPath);
+      await startQueuedRun(projectPath, plan?.id);
       toast.success("Overnight run started");
       onRefresh();
     } catch (err) {
@@ -83,7 +83,7 @@ export function RunQueuePanel({
     setRetryingId(executionId);
     try {
       await api.requeueRunPhase(projectPath, executionId, runId, freshRecoveryAttempt);
-      await startQueuedRun(projectPath);
+      await startQueuedRun(projectPath, runId);
       toast.success("Phase retry queued");
     } catch (err) {
       const appErr = err as AppError;
@@ -124,7 +124,7 @@ export function RunQueuePanel({
     setRetryingAll(true);
     try {
       await api.requeueFailedRunPhases(projectPath);
-      await startQueuedRun(projectPath);
+      await startQueuedRun(projectPath, plan?.id);
       toast.success("Unfinished phases queued");
     } catch (err) {
       const appErr = err as AppError;
@@ -167,7 +167,7 @@ export function RunQueuePanel({
     try {
       await api.answerParkedQuestion(projectPath, executionId, answers);
       saved = true;
-      if (!isRunning) await startQueuedRun(projectPath);
+      if (!isRunning) await startQueuedRun(projectPath, plan?.id);
       toast.success("Answers saved. Phase requeued.");
     } catch (err) {
       const appErr = err as AppError;
