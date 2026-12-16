@@ -40,6 +40,7 @@ import { ProjectBoard } from "./ProjectBoard";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 import { AgentPanel, describeError } from "./AgentPanel";
+import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
 import { NightRunTab } from "./NightRunTab";
 import { DeliveryReportTab } from "./DeliveryReportTab";
 import { PlanTonightWizard } from "./PlanTonightWizard";
@@ -234,6 +235,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
             />
           )}
           <AgentPanel
+            activityAction={<ExternalSessionsDialog projectPath={project.path} />}
             key={JSON.stringify([project.path, chatRevision])}
             projectPath={project.path}
             composerDraft={{ text: workspaceDraft, setText: setWorkspaceDraft }}

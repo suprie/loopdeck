@@ -230,3 +230,17 @@ export interface ConversationTurn {
   blocks?: ContentBlock[];
   tasks?: TaskRecord[];
 }
+
+export type ExternalSessionTool = "claude" | "codex";
+
+export interface ExternalSession {
+  id: string;
+  tool: ExternalSessionTool;
+  updated_at: string;
+  title: string;
+}
+
+export interface ExternalSessionMessage {
+  role: "user" | "assistant";
+  text: string;
+}
