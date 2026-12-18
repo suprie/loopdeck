@@ -1,3 +1,4 @@
+import { useOpenProjectWorkspace } from "../../hooks/useOpenProjectWorkspace";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { CircleAlert, LayoutGrid, Moon, Pin, PinOff, Settings, Sun } from "lucide-react";
 import { useState } from "react";
@@ -7,7 +8,7 @@ import { pendingInteractionLabel, usePendingInteractions } from "@/store/pending
 import { useProjects } from "@/hooks/useProjects";
 import { useNightRunStatuses } from "@/hooks/useNightRunStatuses";
 import { doorInitials, selectRailDoors } from "@/lib/rail";
-import type { ProjectEntry, RunState } from "@/types";
+import type { DetailTab, ProjectEntry, RunState } from "@/types";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,15 +50,20 @@ function Door({
   project: ProjectEntry;
   active: boolean;
   nightRun: boolean;
-  /** "Morning report ready" — true only while the finished plan's report is
-   *  still unopened (`morningReportSeen` latch in appStore: clears once the
-   *  report drawer has rendered it once, re-arms for a new plan id). */
   morningReport: boolean;
-  onSelect: (needsInput: boolean) => void;
+  onSelect: (tab: DetailTab) => void;
 }) {
   const { setPinned } = useProjects();
   const [menuOpen, setMenuOpen] = useState(false);
   const inputLabel = usePendingInteractions((s) => pendingInteractionLabel(s, project.path));
+  const destination: { tab: DetailTab; label: string | null } = inputLabel
+    ? { tab: "agent", label: inputLabel }
+    : nightRun
+      ? { tab: "runs-live", label: "Open run queue" }
+      : morningReport
+        ? { tab: "runs-report", label: "Open morning report" }
+        : { tab: "overview", label: null };
+  const doorLabel = destination.label ? `${project.name}, ${destination.label}` : project.name;
   const tone = RUN_STATE_TONE[project.run_state];
 
   return (
@@ -72,9 +78,9 @@ function Door({
         </DropdownMenuTrigger>
         <button
           type="button"
-          title={inputLabel ? `${project.name} · ${inputLabel}` : project.name}
-          aria-label={inputLabel ? `${project.name}, ${inputLabel}` : project.name}
-          onClick={() => onSelect(inputLabel !== null)}
+          title={doorLabel}
+          aria-label={doorLabel}
+          onClick={() => onSelect(destination.tab)}
           onContextMenu={(e) => {
             e.preventDefault();
             setMenuOpen(true);
@@ -105,16 +111,11 @@ function Door({
               <Moon className="size-2.5 text-white" />
             </span>
           )}
-          {/* prd-night-run-surfaces Phase 3 item 2: the distinct "morning
-           *  report ready" indicator. Clicking the door opens the drawer,
-           *  which auto-selects the Agent tab — the slot the report renders
-           *  in — so the badge IS the "opens the report drawer" affordance.
-           *  Mutually exclusive with the moon badge by derivation. */}
           {morningReport && (
             <span
               className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full border border-surface"
               style={{ background: "var(--primary)" }}
-              title="Morning report ready — click to read it"
+              title="Morning report ready"
             >
               <Sun className="size-2.5 text-white" />
             </span>
@@ -149,6 +150,7 @@ export function Rail() {
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const selectedProjectPath = useAppStore((s) => s.selectedProjectPath);
   const openDrawer = useAppStore((s) => s.openDrawer);
+  const openWorkspace = useOpenProjectWorkspace();
   // "Clear once opened" latch (Phase 3 open question): the sun badge hides
   // once the report has been opened for that plan id — appStore, so the
   // drawer rendering the report clears it here too.
@@ -163,13 +165,13 @@ export function Rail() {
           <Door
             key={project.path}
             project={project}
-            active={drawerOpen && selectedProjectPath === project.path}
+            active={(drawerOpen || pathname.startsWith("/project/")) && selectedProjectPath === project.path}
             nightRun={nightRunStatuses[project.path]?.night ?? false}
             morningReport={
               (nightRunStatuses[project.path]?.reportReady ?? false) &&
               morningReportSeen[project.path] !== nightRunStatuses[project.path]?.reportPlanId
             }
-            onSelect={(needsInput) => openDrawer(project.path, needsInput ? "agent" : undefined)}
+            onSelect={(tab) => tab === "overview" ? openWorkspace(project.path) : openDrawer(project.path, tab)}
           />
         ))}
         {overflow && (

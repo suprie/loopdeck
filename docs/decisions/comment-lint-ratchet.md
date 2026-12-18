@@ -4,7 +4,7 @@
 
 ## Context
 
-LoopDeck has existing source comments that need review before deletion.
+Selasar has existing source comments that need review before deletion.
 A count-only lint can hide a newly added comment behind an unrelated removal.
 
 ## Decision

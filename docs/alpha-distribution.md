@@ -1,4 +1,4 @@
-# LoopDeck — Private Alpha Distribution Contract
+# Selasar — Private Alpha Distribution Contract
 
 > **Status:** Alpha (Gate A). This is the authoritative contract for the private
 > alpha build. It intentionally names **one** supported OS and makes **no**
@@ -8,7 +8,7 @@
 |---|---|
 | **Supported OS** | **macOS on Apple Silicon (arm64)** |
 | **Build/run OS of record** | macOS (matches the developer's machine and the single-OS CI in `.github/workflows/ci.yml`) |
-| **Artifact** | Unsigned `.dmg` (Disk Image) → `LoopDeck.app` |
+| **Artifact** | Unsigned `.dmg` (Disk Image) → `Selasar.app` |
 | **Code signing / notarization** | **None.** Deferred for recurring-cost reasons (see decision 2026-07-20). The install path below includes the Gatekeeper bypass this requires. |
 
 Everything in this document applies **only** to the macOS/Apple-Silicon alpha
@@ -35,7 +35,7 @@ not installation-tested, not signed, and not covered here.
 
 ## 2. Distribution artifact
 
-The alpha ships as an **unsigned `.dmg`** containing `LoopDeck.app`.
+The alpha ships as an **unsigned `.dmg`** containing `Selasar.app`.
 
 - **Build it locally:**
   ```bash
@@ -54,16 +54,16 @@ next two sections deal with that.
 Before installing, the target Mac must have:
 
 1. **macOS on Apple Silicon** (see §1).
-2. **The `claude` CLI, installed and on `PATH`.** LoopDeck spawns `claude` as a
+2. **The `claude` CLI, installed and on `PATH`.** Selasar spawns `claude` as a
    subprocess per project; the agent runtime does not function without it.
-   LoopDeck resolves `claude` to an **absolute, vetted path** at spawn (it
+   Selasar resolves `claude` to an **absolute, vetted path** at spawn (it
    skips non-absolute `PATH` entries to defeat cwd hijack — see decision
    2026-07-10).
    - ⚠️ **GUI-launch caveat (known alpha limitation):** apps launched from
      Finder/Spotlight/Dock receive a *minimal* `PATH` that typically omits
      Homebrew (`/opt/homebrew/bin`) and npm-global / version-manager bin
-     directories. If LoopDeck can't find `claude` after a GUI launch, launch
-     once from a terminal (`open -a LoopDeck`, after ensuring the terminal's
+     directories. If Selasar can't find `claude` after a GUI launch, launch
+     once from a terminal (`open -a Selasar`, after ensuring the terminal's
      `PATH` is exported) or ensure `claude` is in `/usr/local/bin`. A
      discover-common-install-dirs fallback is a tracked follow-up, not an
      alpha deliverable.
@@ -80,16 +80,16 @@ Before installing, the target Mac must have:
 
 ## 4. Installation
 
-1. Obtain the `LoopDeck_*_aarch64.dmg` (local build output or the GitHub
+1. Obtain the `Selasar_*_aarch64.dmg` (local build output or the GitHub
    Release asset).
-2. Double-click the `.dmg` to mount it, then drag **LoopDeck.app** into
+2. Double-click the `.dmg` to mount it, then drag **Selasar.app** into
    **/Applications**.
 3. **Bypass Gatekeeper** (required because the build is unsigned). Do **one** of:
    - Terminal (fastest, recommended for the alpha):
      ```bash
-     xattr -dr com.apple.quarantine /Applications/LoopDeck.app
+     xattr -dr com.apple.quarantine /Applications/Selasar.app
      ```
-   - Or in Finder: right-click `LoopDeck.app` → **Open** → confirm **Open** at
+   - Or in Finder: right-click `Selasar.app` → **Open** → confirm **Open** at
      the "unidentified developer" prompt. (The plain double-click path will
      only offer "Move to Trash" until this is done once.)
 4. Launch from **/Applications** or Spotlight.
@@ -99,14 +99,14 @@ Before installing, the target Mac must have:
 
 ## 5. Upgrade / reinstall
 
-LoopDeck is stateless as an application — the `.app` bundle carries no user
+Selasar is stateless as an application — the `.app` bundle carries no user
 data, so upgrading is just replacing the bundle.
 
-1. **Quit LoopDeck fully** (⌘Q from the app, or the menu → Quit; do not just
+1. **Quit Selasar fully** (⌘Q from the app, or the menu → Quit; do not just
    close the window — a lingering process can hold the per-project session
    lock).
-2. Replace `/Applications/LoopDeck.app` with the new build:
-   - Re-mount the new `.dmg` and drag **LoopDeck.app** into **/Applications**,
+2. Replace `/Applications/Selasar.app` with the new build:
+   - Re-mount the new `.dmg` and drag **Selasar.app** into **/Applications**,
      choosing **Replace** when macOS prompts.
 3. If the new build is also unsigned, re-run the Gatekeeper strip from §4
    step 3 (`xattr -dr …`). (Repeating it is harmless.)
@@ -131,19 +131,19 @@ a build misbehaves.
 
 ## 6. Rollback
 
-1. **Quit LoopDeck fully** (⌘Q).
-2. Replace `/Applications/LoopDeck.app` with the **previous build** you kept
+1. **Quit Selasar fully** (⌘Q).
+2. Replace `/Applications/Selasar.app` with the **previous build** you kept
    (drag the old `.app` back from the old `.dmg`, choosing **Replace**).
 3. Re-strip quarantine if needed (§4 step 3).
 4. Launch.
 
 **If the newer alpha corrupted the global registry** (refuses to launch, or
-shows an empty project list): LoopDeck never silently overwrites a malformed
+shows an empty project list): Selasar never silently overwrites a malformed
 registry — on a malformed primary it logs a structured error and exits rather
 than wiping your data (decision 2026-07-19). Recover by hand:
 
 - The last-known-good copy lives beside it as **`config.yaml.bak`** (same
-  directory — see §7). Quit LoopDeck, then:
+  directory — see §7). Quit Selasar, then:
   ```bash
   cd "$HOME/Library/Application Support/com.loopdeck.LoopDeck"
   cp config.yaml.bak config.yaml     # restore last good registry
@@ -153,13 +153,13 @@ than wiping your data (decision 2026-07-19). Recover by hand:
 
 Per-repo `.loopdeck/` data is never touched by an app rollback; the worst case
 is a transcript `active.jsonl` whose last line is an orphaned `user` turn from
-an interrupted run — LoopDeck reconciles that into a truthful "interrupted"
+an interrupted run — Selasar reconciles that into a truthful "interrupted"
 marker on next launch (decision 2026-07-19), so no manual cleanup is needed.
 
 ## 7. Where your data lives
 
 Knowing these paths is what makes backup, rollback, and manual recovery
-possible. LoopDeck is local-first and offline-first — there is **no cloud
+possible. Selasar is local-first and offline-first — there is **no cloud
 copy** of any of this.
 
 | What | Where (macOS) | Notes |
@@ -172,11 +172,11 @@ copy** of any of this.
 | Agent auth token | `~/Library/Application Support/com.loopdeck.LoopDeck/agent_token` | Owner-only (`0600`), atomic-written. Separate from the registry. Use **Settings → Clear token** to revoke. |
 | Diagnostic logs | `~/Library/Logs/LoopDeck/loopdeck.log.YYYY-MM-DD` | See §8. |
 
-**To fully back up** your LoopDeck state: back up each imported repo (the
+**To fully back up** your Selasar state: back up each imported repo (the
 `.loopdeck/` dirs), plus the global registry directory above (which includes
 `agent_token`).
 
-**To fully uninstall:** remove `/Applications/LoopDeck.app`, delete the global
+**To fully uninstall:** remove `/Applications/Selasar.app`, delete the global
 registry directory above (which removes `agent_token`), and remove `.loopdeck/`
 from each repo. (If you used an **older** build that stored the token in the
 macOS Keychain, that Keychain item is left behind by this version — remove it
@@ -184,7 +184,7 @@ manually via **Keychain Access** if you wish.)
 
 ## 8. Diagnostic logs
 
-LoopDeck writes one rolling log file per day:
+Selasar writes one rolling log file per day:
 
 - **Location:** `~/Library/Logs/LoopDeck/loopdeck.log.YYYY-MM-DD`
 - **Override the directory:** set `LOOPDECK_LOG_DIR=/some/path` before launch.
@@ -192,7 +192,7 @@ LoopDeck writes one rolling log file per day:
   the raw NDJSON wire traffic to/from the `claude` process while debugging a
   stalled turn or control-protocol issue:
   ```bash
-  RUST_LOG=loopdeck=debug open -a LoopDeck
+  RUST_LOG=loopdeck=debug open -a Selasar
   ```
 - **Retention:** logs are rolled daily and **bounded to the last 14 daily
   files** (`logging::MAX_LOG_FILES`). Older files are pruned automatically —

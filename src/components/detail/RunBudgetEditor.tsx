@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import type { RunBudgets, RunPlan } from "../../types";
+import type { RunBudgets } from "../../types";
 import { updateRunBudgets } from "../../lib/tauri";
 
 const fields = [
@@ -12,7 +12,7 @@ const fields = [
 export function RunBudgetEditor({ projectPath, budgets, onSaved }: {
   projectPath: string;
   budgets: RunBudgets;
-  onSaved: (plan: RunPlan) => void;
+  onSaved: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -24,7 +24,8 @@ export function RunBudgetEditor({ projectPath, budgets, onSaved }: {
     }
     setSaving(true);
     try {
-      onSaved(await updateRunBudgets(projectPath, values));
+      await updateRunBudgets(projectPath, values);
+      onSaved();
       setEditing(false);
       toast.success("Budgets saved", { description: "Select Continue unfinished to resume the run." });
     } catch (error) {

@@ -72,6 +72,7 @@ interface AppState {
    *  rail doors, corridor cards, the attention panel, and the command
    *  palette. Callers can request a specific starting tab. */
   openDrawer: (path: string, tab?: DetailTab) => void;
+  enterProjectWorkspace: (path: string) => void;
   addProject: (project: ProjectEntry) => void;
   removeProjectByPath: (path: string) => void;
   updateProject: (project: ProjectEntry) => void;
@@ -103,7 +104,7 @@ export const useAppStore = create<AppState>()(
       isScanning: false,
       isLoading: false,
       error: null,
-      detailTab: "overview",
+      detailTab: "board",
       drawerExpanded: false,
       pendingAgentStart: null,
       drawerOpen: false,
@@ -122,7 +123,8 @@ export const useAppStore = create<AppState>()(
       setDrawerOpen: (open) => set({ drawerOpen: open }),
       markMorningReportSeen: (path, planId) =>
         set((state) => ({ morningReportSeen: { ...state.morningReportSeen, [path]: planId } })),
-      openDrawer: (path, detailTab = "overview") => set({ selectedProjectPath: path, drawerOpen: true, detailTab }),
+      enterProjectWorkspace: (path) => set({ selectedProjectPath: path, drawerOpen: false }),
+      openDrawer: (path, detailTab = "board") => set({ selectedProjectPath: path, drawerOpen: true, detailTab }),
 
       // Mutations — only ever touch `projects`; the selected project is derived.
       addProject: (project) =>
@@ -181,7 +183,7 @@ export const useAppStore = create<AppState>()(
             : (p.selectedProjectPath ?? null);
         return {
           selectedProjectPath: path,
-          detailTab: p.detailTab ?? "overview",
+          detailTab: p.detailTab ?? "board",
         };
       },
     },

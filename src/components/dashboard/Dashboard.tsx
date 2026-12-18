@@ -1,3 +1,4 @@
+import { useOpenProjectWorkspace } from "../../hooks/useOpenProjectWorkspace";
 import { useEffect, useState } from "react";
 import { Plus, FolderOpen, FolderPlus } from "lucide-react";
 import { useAppStore } from "../../store/appStore";
@@ -26,7 +27,7 @@ function greeting(): string {
 export function Dashboard() {
   const projects = useAppStore((s) => s.projects);
   const isLoading = useAppStore((s) => s.isLoading);
-  const openDrawer = useAppStore((s) => s.openDrawer);
+  const openWorkspace = useOpenProjectWorkspace();
   const { scanFolder, loadProjects } = useProjects();
   const attentionCount = useAttentionItems().length;
   const [showNewProject, setShowNewProject] = useState(false);
@@ -41,10 +42,8 @@ export function Dashboard() {
     loadProjects();
   }, [loadProjects]);
 
-  /** Open a project's detail drawer. The full entry is derived from
-   *  `projects` in ProjectDrawer, so only the path identifier is stored. */
   const handleSelect = (path: string) => {
-    openDrawer(path);
+    openWorkspace(path);
   };
 
   const handleScan = async () => {
@@ -138,7 +137,7 @@ export function Dashboard() {
           </div>
 
           <footer className="mt-7 flex items-center text-[11px] text-muted-foreground/70">
-            <span>All project data stays on this Mac</span>
+            <span>All project data stays on this device</span>
             <span className="ml-auto flex items-center gap-1.5">
               <span className="size-1.5 rounded-full bg-success" />
               {runningCount} agent{runningCount === 1 ? "" : "s"} running

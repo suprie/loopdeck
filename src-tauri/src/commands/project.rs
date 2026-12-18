@@ -321,6 +321,18 @@ pub async fn get_project(
         .ok_or(AppError::ProjectNotFound(path))
 }
 
+#[tauri::command]
+pub async fn get_project_git_activity(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<git::ProjectGitActivity, AppError> {
+    let root = resolve_root(&state, &path)?;
+    tokio::task::spawn_blocking(move || git::project_git_activity(&root))
+        .await
+        .map_err(blocking_task_failed)?
+        .map_err(AppError::Scan)
+}
+
 /// Update the project description (both in `.loopdeck/project.yaml` and config registry).
 #[tauri::command]
 pub async fn update_description(
@@ -524,7 +536,6 @@ pub async fn open_in_terminal(path: String, state: State<'_, AppState>) -> Resul
         }
 
         if !spawned {
-            // Last resort: just open the directory in Finder.
             std::process::Command::new("open")
                 .arg(&resolved)
                 .spawn()

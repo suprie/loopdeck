@@ -6,6 +6,7 @@ use super::state::{resolve_root, AppState};
 use crate::epic::{self, Epic};
 use crate::error::AppError;
 use crate::memory::{self, Decision, LoopStatus};
+use crate::project_tasks::{self, ProjectTask, TaskEdit};
 use tauri::State;
 use tracing::debug;
 
@@ -32,6 +33,23 @@ pub async fn get_loops(path: String, state: State<'_, AppState>) -> Result<LoopS
     Ok(memory::parse_loops(&root))
 }
 
+#[tauri::command]
+pub async fn list_project_tasks(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProjectTask>, AppError> {
+    project_tasks::list(&resolve_root(&state, &path)?)
+}
+
+#[tauri::command]
+pub async fn edit_project_task(
+    path: String,
+    edit: TaskEdit,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProjectTask>, AppError> {
+    project_tasks::edit(&resolve_root(&state, &path)?, edit)
+}
+
 /// Get all epics from `docs/epics/`, each with its PRDs and phase checklists.
 /// Returns an empty list if `docs/epics/` does not exist.
 #[tauri::command]
@@ -40,7 +58,7 @@ pub async fn get_epics(path: String, state: State<'_, AppState>) -> Result<Vec<E
 
     let root = resolve_root(&state, &path)?;
     let mut epics = epic::parse_epics(&root);
-    if let Ok(loaded) = crate::execution::load(&root) {
+    if let Ok(loaded) = crate::execution::load_async(&root).await {
         let completed = loaded
             .state
             .history
@@ -118,6 +136,8 @@ pub async fn toggle_prd_loop(
     epic_slug: String,
     prd_filename: String,
     loop_title: String,
+    loop_id: Option<String>,
+    checked: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     debug!("toggle_prd_loop called for path: {path}, epic: {epic_slug}, prd: {prd_filename}");
@@ -126,8 +146,17 @@ pub async fn toggle_prd_loop(
     // `prd_filename` are additionally sandboxed to `docs/epics/` inside
     // `epic::toggle_prd_loop` via the shared `paths::resolve_within` helper.
     let root = resolve_root(&state, &path)?;
-    let now_checked = epic::toggle_prd_loop(&root, &epic_slug, &prd_filename, &loop_title)?;
-    Ok(now_checked)
+    if loop_id.is_none() && checked.is_none() {
+        return epic::toggle_prd_loop(&root, &epic_slug, &prd_filename, &loop_title);
+    }
+    epic::edit_prd_checkbox(
+        &root,
+        &epic_slug,
+        &prd_filename,
+        &loop_title,
+        loop_id.as_deref(),
+        checked,
+    )
 }
 
 /// Assign a fresh stable ID to an id-less PRD checklist item, rewriting only

@@ -14,8 +14,11 @@ import { useStreamingState } from "../../store/streamingState";
  * stays visible without scrolling — same "the important thing should float"
  * principle as the AskUserQuestion / approval cards.
  *
- * The project streaming store keeps the latest task record per ID.
- * `useAgentSession` updates those records even after the session view unmounts.
+ * Source of truth is `streamingState.tasks[path]`, a latest-wins-by-id map fed
+ * by the `task_update` channel events (see `AgentPanel.runStreamingTurn`).
+ * Because it lives in the navigation-stable Zustand store, the panel survives
+ * `AgentPanel` unmount — navigate away and back mid-turn and the task list is
+ * still there.
  *
  * Visibility:
  * - Hidden entirely when there are no tasks (no in-flight turn, or a turn with

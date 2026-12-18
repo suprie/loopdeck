@@ -32,7 +32,9 @@ export function selectRailDoors(projects: ProjectEntry[]): {
 export function hasActiveOrQueuedRun(status: RunQueueStatus | undefined): boolean {
   if (!status) return false;
   if (status.active) return true;
-  return status.plan?.phases.some((p) => p.status === "queued" || p.status === "running") ?? false;
+  return status.plan?.phases.some(({ status }) =>
+    status === "queued" || status === "waiting" || status === "running",
+  ) ?? false;
 }
 
 export function morningReportReady(status: RunQueueStatus | undefined): boolean {

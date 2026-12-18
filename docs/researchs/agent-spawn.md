@@ -1,7 +1,7 @@
 # Research: Persistent stdin for Claude CLI (`--input-format stream-json`)
 
 **Date:** 2026-06-30
-**Context:** LoopDeck agentic chat — investigating session continuity via persistent process instead of per-turn `--resume <session_id>`
+**Context:** Selasar agentic chat — investigating session continuity via persistent process instead of per-turn `--resume <session_id>`
 
 ---
 

@@ -15,6 +15,7 @@ use crate::epic;
 use crate::error::AppError;
 use crate::execution;
 use crate::git::{self, WorktreeEntry};
+use crate::run_status_events::{self, ChangeKind};
 use chrono::Utc;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -181,7 +182,7 @@ pub async fn retry_delivery(
     let root = resolve_root(&state, &path)?;
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+        let handles = state.runs.run_handles.blocking_lock();
         if handles.contains_key(&root) {
             return Err(AppError::Conflict(
                 "wait for the run to finish before retrying delivery".into(),
@@ -221,7 +222,7 @@ pub async fn run_delivery_rubric(
     state: State<'_, AppState>,
 ) -> Result<RubricResult, AppError> {
     let root = resolve_root(&state, &path)?;
-    let loaded = execution::load(&root)?;
+    let loaded = execution::load_async(&root).await?;
     let active = loaded.state.current.clone().ok_or_else(|| {
         AppError::Conflict(
             "no loop is in progress; nothing to run a delivery rubric against".into(),
@@ -273,7 +274,7 @@ pub async fn run_delivery_rubric(
 
     // Persist onto the active loop's in-flight links; reload first — the
     // (possibly long) turn may have touched the file.
-    let reloaded = execution::load(&root)?;
+    let reloaded = execution::load_async(&root).await?;
     let revision = reloaded.state.revision;
     let mut next = reloaded.state;
     let current = next
@@ -297,7 +298,8 @@ pub async fn run_delivery_rubric(
     let links = current.delivery.get_or_insert_with(DeliveryLinks::default);
     links.branch = Some(branch);
     links.rubric = Some(rubric.clone());
-    execution::save(&root, &next, revision)?;
+    execution::save_async(&root, &next, revision).await?;
+    run_status_events::notify(&root, ChangeKind::Delivery);
     Ok(rubric)
 }
 
@@ -356,7 +358,7 @@ fn classify_worktree(root: &Path, entry: &WorktreeEntry) -> Option<WorktreeClass
         .branch
         .as_deref()
         .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
-    if path.starts_with(root.join(".loopdeck").join("runs")) {
+    if git::is_managed_worktree(root, path) {
         return Some(WorktreeClass::Managed);
     }
     if path.starts_with(root.join(".claude").join("worktrees")) {
@@ -415,29 +417,44 @@ pub fn detect_external_worktrees(
 }
 
 #[tauri::command]
-pub fn relocate_legacy_run_worktree(
+pub async fn relocate_legacy_run_worktree(
     path: String,
     worktree: PathBuf,
     branch: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
-    let handles = state.run_handles.lock().map_err(|_| AppError::LockError)?;
+    tokio::task::spawn_blocking(move || {
+        relocate_legacy_worktree(&app.state::<AppState>(), &root, &worktree, &branch)
+    })
+    .await
+    .map_err(|error| AppError::RunPlan(format!("worktree relocation task failed: {error}")))?
+}
+
+fn relocate_legacy_worktree(
+    state: &AppState,
+    root: &Path,
+    worktree: &Path,
+    branch: &str,
+) -> Result<(), AppError> {
+    let handles = state.runs.run_handles.blocking_lock();
     let sessions = state
+        .sessions
         .claude_sessions
         .lock()
         .map_err(|_| AppError::LockError)?;
-    if handles.contains_key(&root) || sessions.contains_key(&worktree) {
+    if handles.contains_key(root) || sessions.contains_key(worktree) {
         return Err(AppError::Conflict(
             "Finish the active run or close the worktree session before relocating.".into(),
         ));
     }
-    let plan_uses_branch = crate::runplan::load(&root)?.is_some_and(|plan| {
-        plan.environment.worktree_branch.as_ref() == Some(&branch)
-            || plan.environment.worktree_path.as_ref() == Some(&worktree)
+    let plan_uses_branch = crate::runplan::load(root)?.is_some_and(|plan| {
+        plan.environment.worktree_branch.as_deref() == Some(branch)
+            || plan.environment.worktree_path.as_deref() == Some(worktree)
             || plan.phases.iter().any(|phase| {
-                phase.worktree_branch.as_ref() == Some(&branch)
-                    || phase.worktree_path.as_ref() == Some(&worktree)
+                phase.worktree_branch.as_deref() == Some(branch)
+                    || phase.worktree_path.as_deref() == Some(worktree)
             })
     });
     if plan_uses_branch {
@@ -445,17 +462,17 @@ pub fn relocate_legacy_run_worktree(
             "The saved run still references this worktree. Continue it from Run Queue or use a different worktree.".into(),
         ));
     }
-    if crate::delivery_retry::load_all(&root)?
+    if crate::delivery_retry::load_all(root)?
         .iter()
         .any(|retry| retry.branch == branch || retry.worktree == worktree)
-        || crate::handoff::load(&root)?.is_some_and(|handoff| handoff.worktree == worktree)
+        || crate::handoff::load(root)?.is_some_and(|handoff| handoff.worktree == worktree)
     {
         return Err(AppError::Conflict(
             "The delivery report still references this worktree. Keep it at its recorded location."
                 .into(),
         ));
     }
-    move_legacy_run_worktree(&root, &worktree, &branch)
+    move_legacy_run_worktree(root, worktree, branch)
 }
 
 fn move_legacy_run_worktree(root: &Path, worktree: &Path, branch: &str) -> Result<(), AppError> {
@@ -526,6 +543,8 @@ mod tests {
             branch: branch.map(|b| format!("refs/heads/{b}")),
             detached: branch.is_none(),
             bare: false,
+            head: None,
+            prunable: false,
         }
     }
 

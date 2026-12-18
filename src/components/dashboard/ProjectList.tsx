@@ -8,7 +8,6 @@ interface ProjectListProps {
   onSelect: (project: ProjectEntry) => void;
 }
 
-// ── Per-project gradient accents ────────────────────────────────────────────
 // Deterministic hash of the project name → one of six gradient pairs, so each
 // project gets a stable monogram colour identity.
 const ACCENT_PAIRS: ReadonlyArray<[string, string]> = [

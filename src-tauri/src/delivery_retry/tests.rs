@@ -18,6 +18,30 @@ static GH_LOCK: Mutex<()> = Mutex::new(());
 const LOOP_ID: &str = "test-epic/loop-1";
 const BRANCH: &str = "run/loop-1-abc";
 
+#[test]
+fn verified_checkpoint_rejects_a_second_resolution() {
+    let mut checkpoint = DeliveryCheckpoint {
+        run_id: "run-1".into(),
+        head: "head".into(),
+        tree: "tree".into(),
+        base: "base".into(),
+        commit: Some("head".into()),
+        pr_url: None,
+    };
+    let original_url = "https://github.com/sample/project/pull/1";
+    checkpoint.record_verified_pr(original_url.into()).unwrap();
+
+    let error = checkpoint
+        .record_verified_pr("https://github.com/sample/project/pull/2".into())
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AppError::InvalidTransition { entity, from, to, .. }
+            if entity == "delivery" && from == "Verified" && to == "Verified"
+    ));
+    assert_eq!(checkpoint.pr_url.as_deref(), Some(original_url));
+}
+
 fn git(root: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args(["-C"])
@@ -161,6 +185,7 @@ impl Fixture {
             recorded_at: Utc::now(),
             checkpoint: None,
             prd_file: None,
+            quick_task: false,
             budget_summary: None,
         };
         save(&self.root, &record).unwrap();
@@ -289,6 +314,7 @@ fn retry_record_roundtrips_through_yaml() {
         recorded_at: Utc::now(),
         checkpoint: None,
         prd_file: None,
+        quick_task: false,
         budget_summary: None,
     };
     crate::persist::atomic_write(
@@ -404,6 +430,7 @@ fn verified_commit_failure_retries_delivery_without_requeuing_the_phase() {
         checkpoint(&f.root, &mut record, &run_id).unwrap();
         assert!(publish(&f.root, &mut record, || false)
             .unwrap_err()
+            .to_string()
             .contains("simulated commit failure"));
         assert_eq!(
             git::head_commit(&f.worktree).as_deref(),
@@ -458,6 +485,62 @@ fn verified_commit_failure_retries_delivery_without_requeuing_the_phase() {
             progress.loops[LOOP_ID].delivery,
             crate::progress::DeliveryStatus::InReview
         );
+        assert!(load_all(&f.root).unwrap().is_empty());
+        std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
+    });
+}
+
+#[test]
+fn quick_task_delivery_requires_consent_and_finishes_without_a_prd_loop() {
+    with_stub_gh(|| {
+        let f = fixture("quick-task");
+        let mut record = f.record_failure(DeliveryStage::ReadyToCommit, false);
+        let mut plan = runplan::load(&f.root).unwrap().unwrap();
+        let task_id = format!("quick-task/{}", uuid::Uuid::new_v4());
+        let phase = &mut plan.phases[0];
+        phase.execution_id.clone_from(&task_id);
+        phase.quick_task_prompt = Some("Update the README".into());
+        phase.worktree_branch = Some(BRANCH.into());
+        phase.worktree_path = Some(f.worktree.clone());
+        record.execution_ids = vec![task_id];
+        record.quick_task = true;
+        let original_head = git::head_commit(&f.worktree).unwrap();
+        std::fs::write(f.worktree.join("README.md"), "# verified quick task\n").unwrap();
+        plan.consent.draft_pr_authorized = false;
+        runplan::save(&f.root, &plan).unwrap();
+        assert!(checkpoint(&f.root, &mut record, &plan.id)
+            .unwrap_err()
+            .to_string()
+            .contains("requires consent"));
+        assert!(record.checkpoint.is_none());
+        assert!(
+            git::checked(&f.worktree, &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .is_empty()
+        );
+
+        let prior_execution = execution::load(&f.root).unwrap().state;
+        plan.consent.draft_pr_authorized = true;
+        runplan::save(&f.root, &plan).unwrap();
+        checkpoint(&f.root, &mut record, &plan.id).unwrap();
+        let url = "https://github.com/o/r/pull/65";
+        std::env::set_var("GH_STUB_CREATE_URL", url);
+        assert!(matches!(
+            run_retry(&f.root, Some(BRANCH)).unwrap(),
+            RetryOutcome::DeliveryCompleted { pr_url, .. } if pr_url == url
+        ));
+        let phase = &runplan::load(&f.root).unwrap().unwrap().phases[0];
+        assert_eq!(phase.status, RunPhaseStatus::Completed);
+        assert_eq!(phase.park_payload, Some(format!("draft PR: {url}")));
+        assert_eq!(
+            git::checked(&f.worktree, &["rev-parse", "HEAD^"])
+                .unwrap()
+                .trim(),
+            original_head
+        );
+        let execution = execution::load(&f.root).unwrap().state;
+        assert_eq!(execution.revision, prior_execution.revision);
+        assert_eq!(execution.history.len(), prior_execution.history.len());
         assert!(load_all(&f.root).unwrap().is_empty());
         std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
     });
@@ -723,6 +806,24 @@ fn retry_requeues_phases_when_nothing_was_mutated() {
     assert_eq!(f.phase_status(), RunPhaseStatus::Queued);
     assert!(load_all(&f.root).unwrap().is_empty(), "record consumed");
     assert_eq!(detect_stage(&f.worktree), DeliveryStage::NothingMutated);
+
+    std::fs::remove_dir_all(f.root.parent().unwrap()).ok();
+}
+
+#[test]
+fn retry_rejects_requeue_of_a_completed_phase_and_retains_delivery_record() {
+    let f = fixture("reject-completed-requeue");
+    let record = f.record_failure(DeliveryStage::NothingMutated, false);
+    std::fs::write(f.worktree.join("wip.md"), "uncommitted\n").unwrap();
+    let mut plan = runplan::load(&f.root).unwrap().unwrap();
+    plan.phases[0].status = RunPhaseStatus::Completed;
+    runplan::save(&f.root, &plan).unwrap();
+
+    let error = run_retry(&f.root, None).unwrap_err();
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Completed" && to == "Queued"));
+    assert_eq!(runplan::load(&f.root).unwrap(), Some(plan));
+    assert_eq!(load_all(&f.root).unwrap(), vec![record]);
 
     std::fs::remove_dir_all(f.root.parent().unwrap()).ok();
 }

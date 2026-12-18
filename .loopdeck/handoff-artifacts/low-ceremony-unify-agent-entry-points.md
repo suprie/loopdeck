@@ -10,11 +10,11 @@ summary: Agent Runner and Worker activity share one session view and one project
 
 ## Summary
 
-Both entry points mount `AgentSession` with the registered project path as the component key. `useAgentSession` handles the session lifecycle and typed Tauri calls. `SessionApprovals` renders user questions, tool approvals, and plan approvals.
+Both entry points mount `AgentPanel` with the registered project path as the component key. `useAgentSession` handles the session lifecycle and typed Tauri calls. `SessionApprovals` renders user questions, tool approvals, and plan approvals.
 
 ## Requirements
 
-- R1. Mount `AgentSession` from both `AgentRunner` and the project drawer's Worker activity tab.
+- R1. Mount `AgentPanel` from both `AgentRunner` and the project drawer's Worker activity tab.
 - R2. Store live turns and pending interactions under the registered project path so they survive navigation.
 - R3. Load completed turns and conversation history from the persisted transcript. Keep history selection and composer options local to each mounted view.
 - R4. Use `SessionApprovals` and `useSessionApprovals` for cards and replies in both entry points. Reuse them on other drawer tabs.

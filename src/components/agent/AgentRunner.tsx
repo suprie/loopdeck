@@ -4,7 +4,7 @@ import { useAppStore } from "../../store/appStore";
 import { useShallow } from "zustand/react/shallow";
 import { pendingInteractionLabel, usePendingInteractions } from "../../store/pendingInteractions";
 import { useProjects } from "../../hooks/useProjects";
-import { AgentSession } from "./AgentSession";
+import { AgentPanel } from "../detail/AgentPanel";
 import { PageHeader } from "../layout/AppShell";
 import { relativeTime } from "../../lib/time";
 import { cn } from "../../lib/utils";
@@ -149,7 +149,7 @@ export function AgentRunner() {
 
           <main className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
             {selected ? (
-              <AgentSession key={selected.path} projectPath={selected.path} />
+              <AgentPanel key={selected.path} projectPath={selected.path} />
             ) : (
               <EmptyProjects onScan={handleScan} embedded />
             )}

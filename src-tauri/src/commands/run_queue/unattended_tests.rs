@@ -1,19 +1,25 @@
-use super::executor::{
-    append_approved_artifacts, assess_artifact_phase, build_phase_prompt, finalize_worktree,
-    handoff_injections, race_with_watchdog, record_handoff_citations, resolved_phase_timeout,
-    resolved_phase_token_cap, resolved_run_timeout, terminate_session, ReviewInput, RunClock,
-    WatchdogOutcome,
-};
 use super::interview::{preflight_question_payload, unavailable_codex_questions};
-use super::recovery::{
-    adopt_verified_delivery, edit_inactive_run_plan, reconcile_inactive_execution_state,
-    requeue_all_terminal_phases, requeue_terminal_phase, saved_recovery, PhaseRecovery,
-};
-use super::worktree::{ensure_phase_worktree, wait_for_bootstrap_child, BootstrapStop};
-use super::{apply_handoff_topics, apply_output_types, validate_budgets};
+use super::{apply_handoff_topics, apply_output_types};
 use crate::commands::state::AppState;
 use crate::error::AppError;
 use crate::execution::{ExecutionState, LoopOrigin};
+use crate::run_executor::budget::{
+    resolved_phase_timeout, resolved_phase_token_cap, resolved_run_timeout, validate_budgets,
+    RunClock,
+};
+use crate::run_executor::phase_dispatch::{
+    append_approved_artifacts, assess_artifact_phase, build_phase_prompt, handoff_injections,
+    prepare_code_worktree, race_with_watchdog, record_handoff_citations, resolve_phase_source,
+    PhaseSource, ReviewInput, WatchdogOutcome,
+};
+use crate::run_executor::recovery::{
+    adopt_verified_delivery, edit_inactive_run_plan, reconcile_inactive_execution_state,
+    requeue_all_terminal_phases, requeue_terminal_phase, saved_recovery, PhaseRecovery,
+};
+use crate::run_executor::terminate_session;
+use crate::run_executor::worktree::{
+    ensure_phase_worktree, finalize_worktree, wait_for_bootstrap_child, BootstrapStop,
+};
 use crate::runplan::non_code::{apply_phase_pipelines, create_phase_artifact_dir, read_artifact};
 use crate::runplan::{InterviewStatus, RunBudgets, RunPhaseStatus, RunPlan, StallPolicy};
 use crate::{delivery, delivery_retry, epic, git, handoff, limits, run_recovery};
@@ -297,9 +303,12 @@ fn retrying_a_parked_phase_preserves_independent_parks() {
 #[test]
 fn retry_rejects_a_phase_that_is_not_retryable() {
     let mut plan = parked_chain();
+    let before = plan.clone();
     let error = requeue_terminal_phase(&mut plan, "phase-a")
         .expect_err("queued phase must not be silently restarted");
-    assert!(error.to_string().contains("is not retryable"));
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Queued" && to == "Queued"));
+    assert_eq!(plan, before);
 }
 
 #[test]
@@ -329,9 +338,10 @@ fn delivered_phase_is_never_retryable() {
 
     let error = requeue_terminal_phase(&mut plan, "phase-a")
         .expect_err("delivered work must be relinked, never rerun");
-    assert!(error.to_string().contains("not retryable"));
+    assert!(matches!(error, AppError::InvalidTransition { from, to, .. }
+        if from == "Delivered" && to == "Queued"));
     assert_eq!(plan.phases[0].status, RunPhaseStatus::Delivered);
-    assert_eq!(requeue_all_terminal_phases(&mut plan), 0);
+    assert_eq!(requeue_all_terminal_phases(&mut plan).unwrap(), 0);
 }
 
 #[test]
@@ -344,7 +354,7 @@ fn requeue_all_terminal_phases_requeues_every_retryable_status() {
     plan.phases[2].status = RunPhaseStatus::Parked;
     plan.phases[2].park_payload = Some("verify verdict: BLOCK".into());
 
-    let requeued = requeue_all_terminal_phases(&mut plan);
+    let requeued = requeue_all_terminal_phases(&mut plan).unwrap();
 
     assert_eq!(requeued, 3);
     assert!(plan
@@ -373,7 +383,7 @@ fn requeue_all_terminal_phases_leaves_active_and_completed_phases_alone() {
     plan.phases[2].status = RunPhaseStatus::Interrupted;
     plan.phases[2].park_payload = Some("turn interrupted".into());
 
-    let requeued = requeue_all_terminal_phases(&mut plan);
+    let requeued = requeue_all_terminal_phases(&mut plan).unwrap();
 
     assert_eq!(requeued, 1);
     assert_eq!(plan.phases[0].status, RunPhaseStatus::Completed);
@@ -393,7 +403,7 @@ fn requeue_all_terminal_phases_counts_zero_when_nothing_is_retryable() {
         phase.status = RunPhaseStatus::Completed;
     }
 
-    assert_eq!(requeue_all_terminal_phases(&mut plan), 0);
+    assert_eq!(requeue_all_terminal_phases(&mut plan).unwrap(), 0);
 }
 
 #[test]
@@ -418,15 +428,8 @@ fn handoff_injections_preserve_the_publishers_snapshot_for_attribution() {
     };
     handoff::save_artifact(&dir, &upstream).unwrap();
 
-    let loc = epic::LoopLocation {
-        epic: "e".into(),
-        prd: "p".into(),
-        phase: "ph".into(),
-        title: "t".into(),
-    };
-    let locs = vec![("phase-b".into(), loc, vec![])];
     let injections =
-        handoff_injections(&dir, &plan, &locs).expect("consumer receives its publisher artifact");
+        handoff_injections(&dir, &plan, 1).expect("consumer receives its publisher artifact");
 
     let artifacts = &injections["phase-b"];
     assert_eq!(artifacts.len(), 1);
@@ -438,7 +441,7 @@ fn handoff_injections_preserve_the_publishers_snapshot_for_attribution() {
 
     std::fs::remove_file(dir.join(handoff::store_relative_path("phase-a-plan"))).unwrap();
     plan.phases[1].assigned_agent_name = Some("reviewer".into());
-    record_handoff_citations(&dir, &plan, &locs, &injections, "No citations.");
+    record_handoff_citations(&dir, &plan, 1, &injections, "No citations.");
     let entries = handoff::handoffs_for_run(&dir, &plan.id).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].from_role, "planner");
@@ -447,7 +450,7 @@ fn handoff_injections_preserve_the_publishers_snapshot_for_attribution() {
     assert!(handoff::handoffs_for_run(&dir, "another-run")
         .unwrap()
         .is_empty());
-    assert!(handoff_injections(&dir, &plan, &locs).is_err());
+    assert!(handoff_injections(&dir, &plan, 1).is_err());
 
     std::fs::remove_dir_all(dir).ok();
 }
@@ -521,17 +524,17 @@ fn phase_prompt_uses_the_configured_output_contract() {
     )
     .unwrap();
 
-    let loc = epic::LoopLocation {
+    let source = PhaseSource::Structured(epic::LoopLocation {
         epic: "test-epic".into(),
         prd: "test-prd".into(),
         phase: "Phase 1".into(),
         title: "Test phase".into(),
-    };
+    });
     for (index, topic, output_type, section) in [
         (0, "project-brief", "doc", "Document"),
         (1, "project-draft", "content", "Draft"),
     ] {
-        let prompt = build_phase_prompt(&plan, index, &loc, "test-branch");
+        let prompt = build_phase_prompt(&plan, index, &source, "test-branch");
         assert!(prompt.contains(&format!(".loopdeck/handoff-artifacts/{topic}.md")));
         assert!(prompt.contains(&format!("`output_type: {output_type}`")));
         assert!(prompt.contains(&format!("a nonempty `## {section}` section")));
@@ -539,7 +542,7 @@ fn phase_prompt_uses_the_configured_output_contract() {
     }
 
     assert_eq!(plan.phases[2].output_type, OutputType::CodeBranch);
-    let legacy = build_phase_prompt(&plan, 2, &loc, "test-branch");
+    let legacy = build_phase_prompt(&plan, 2, &source, "test-branch");
     assert!(legacy.contains(".loopdeck/handoff-artifacts/delivery-report.md"));
     assert!(!legacy.contains("output_type:"));
 }
@@ -627,24 +630,21 @@ fn requeue_and_budget_edits_preserve_both_updates() {
     let state = &state;
     std::thread::scope(|threads| {
         let requeue = threads.spawn(move || {
-            edit_inactive_run_plan(state, root, "active", |plan| {
+            tauri::async_runtime::block_on(edit_inactive_run_plan(state, root, "active", |plan| {
                 requeue_loaded.send(()).unwrap();
                 wait_for_budget.recv().unwrap();
-                assert!(matches!(
-                    state.run_handles.try_lock(),
-                    Err(std::sync::TryLockError::WouldBlock)
-                ));
+                assert!(state.runs.run_handles.try_lock().is_err());
                 requeue_terminal_phase(plan, execution_id)
-            })
+            }))
             .unwrap();
         });
         wait_for_requeue.recv().unwrap();
         let budget = threads.spawn(move || {
             budget_started.send(()).unwrap();
-            edit_inactive_run_plan(state, root, "active", |plan| {
+            tauri::async_runtime::block_on(edit_inactive_run_plan(state, root, "active", |plan| {
                 plan.budgets.total_run_wall_clock_secs = Some(3600);
                 Ok(())
-            })
+            }))
             .unwrap();
         });
         requeue.join().unwrap();
@@ -735,17 +735,7 @@ async fn turn_error_within_budget_is_not_mistaken_for_a_timeout() {
 }
 
 fn empty_app_state() -> AppState {
-    AppState {
-        config: std::sync::Mutex::new(crate::config::GlobalConfig::default()),
-        claude_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_answers: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_permissions: std::sync::Mutex::new(std::collections::HashMap::new()),
-        pending_plans: std::sync::Mutex::new(std::collections::HashMap::new()),
-        interrupt_slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-        run_handles: std::sync::Mutex::new(std::collections::HashMap::new()),
-        multi_agent_active_runs: std::sync::Mutex::new(std::collections::HashSet::new()),
-        multi_agent_manifest_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
-    }
+    AppState::new(crate::config::GlobalConfig::default())
 }
 
 fn init_test_repo(dir: &Path) {
@@ -789,6 +779,60 @@ fn plan_with_phases(project: &Path, phases: Vec<runplan::RunPhase>) -> RunPlan {
     p.project = project.to_path_buf();
     p.phases = phases;
     p
+}
+
+#[test]
+fn quick_task_prepares_an_isolated_worktree_without_epics() {
+    let dir = temp_git_repo("quick-task").canonicalize().unwrap();
+    let request = "Update the README.\n\n- Explain installation.\n- Include an example.";
+    let phase = runplan::RunPhase {
+        execution_id: format!("quick-task/{}", Uuid::new_v4()),
+        interview_status: InterviewStatus::Skipped,
+        quick_task_prompt: Some(request.into()),
+        ..Default::default()
+    };
+    let plan = plan_with_phases(&dir, vec![phase]);
+    let snapshot = serde_yaml::to_string(&plan).unwrap();
+    let mut plan: RunPlan = serde_yaml::from_str(&snapshot).unwrap();
+
+    let source = resolve_phase_source(&dir, &plan.phases[0]).unwrap();
+    let (worktree, branch, prompt) = prepare_code_worktree(&dir, &mut plan, 0, &source).unwrap();
+    assert!(prompt.contains(request));
+    assert!(prompt.contains("**Verdict:** PASS"));
+    assert!(prompt.contains(&branch));
+    assert!(!prompt.contains("docs/epics/"));
+    assert!(!dir.join("docs/epics").exists());
+    assert_eq!(git::linked_main_checkout(&worktree), Some(dir.clone()));
+    assert_eq!(git::current_branch(&worktree), Some(branch.clone()));
+    assert_eq!(
+        plan.phases[0].worktree_branch.as_deref(),
+        Some(branch.as_str())
+    );
+    assert_eq!(
+        plan.phases[0].worktree_path.as_deref(),
+        Some(worktree.as_path())
+    );
+
+    let draft = run_recovery::VerifiedDelivery {
+        url: "https://github.com/sample/project/pull/42".into(),
+        commit: git::head_commit(&worktree).unwrap(),
+        rubric: delivery::extract_rubric_result(
+            "| 1 | README | PASS | README.md |\n**Verdict:** PASS",
+            Utc::now(),
+        )
+        .unwrap(),
+    };
+    assert!(!adopt_verified_delivery(&dir, &plan, 0, draft).unwrap());
+    std::fs::write(worktree.join("README.md"), "quick task change\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("README.md")).unwrap(),
+        "# test\n"
+    );
+    assert!(git::checked(&dir, &["status", "--short"])
+        .unwrap()
+        .is_empty());
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -838,6 +882,7 @@ fn verified_existing_delivery_closes_run_once_and_preserves_worktree_edits() {
         pr_title: "Recovered".into(),
         recorded_at: Utc::now(),
         prd_file: None,
+        quick_task: false,
         budget_summary: None,
         checkpoint: None,
     };
@@ -876,7 +921,10 @@ fn verified_existing_delivery_closes_run_once_and_preserves_worktree_edits() {
     let history = execution::load(&dir).unwrap().state.history;
     let links = history.last().unwrap().delivery.as_ref().unwrap();
     assert_eq!(links.commit.as_ref(), Some(&commit));
+    assert!(!adopt_verified_delivery(&dir, &completed, 0, make_evidence(commit.clone())).unwrap());
+    std::fs::remove_file(prd_dir.join("prd-recovered.md")).unwrap();
     assert!(!adopt_verified_delivery(&dir, &completed, 0, make_evidence(commit)).unwrap());
+    assert_eq!(runplan::load(&dir).unwrap().unwrap(), completed);
     assert_eq!(
         std::fs::read_to_string(worktree.join("local.txt")).unwrap(),
         "keep me"

@@ -120,7 +120,16 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: An agent can need input while its chat is out of view.
 - **Consequences**: Rust owns each live request. The picker, rail, and drawer use the same frontend projection. Interactive waits end on a response or Stop, while unattended runs retain their budgets.
 
-## 2026-12-13 — Session heartbeat
+## 2026-12-10 — Session heartbeat
 - **Status**: proposed
 - **Context**: AI session active on Selasar development.
 
+## 2026-12-15 — Track Board tasks in Git
+- **Status**: accepted
+- **Context**: Quick tasks need to travel with a project.
+- **Consequences**: Store stable IDs and checklists in `docs/tasks.md`. Users mark tasks done explicitly.
+
+## 2026-12-19 — Share agent approvals across views
+- **Status**: accepted
+- **Context**: The drawer and Agent Runner can display the same backend request.
+- **Consequences**: Both use AgentPanel and share a reply guard keyed by kind, control path and request ID. A successful reply clears only the matching request.

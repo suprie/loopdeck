@@ -97,7 +97,8 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
         return;
       }
       await startQueuedRun(projectPath);
-      setFeedback("Run resumed.");
+      onReconciled();
+      onNavigate("runs-live");
     } catch (error) {
       const message = (error as { message?: string })?.message ?? String(error);
       setFeedback(`Couldn’t resume run. ${message}`);
@@ -124,7 +125,7 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
       await api.requeueRunPhase(projectPath, phase.execution_id);
       requeued = true;
       await startQueuedRun(projectPath);
-      setFeedback("Phase retry started.");
+      onNavigate("runs-live");
     } catch (error) {
       const detail = (error as { message?: string })?.message ?? String(error);
       setFeedback(requeued
@@ -172,8 +173,14 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
             const prUrl = links?.pr_url ?? draftUrl;
             const failure = getRunFailure(phase);
             const hasDeliveryRetry = retries.some(({ record }) => record.execution_ids.includes(phase.execution_id));
+            const title = phase.quick_task_prompt ? "Quick task" : loop?.title || phase.execution_id;
             return <li key={phase.execution_id} className="space-y-1 py-2 text-xs">
-              <p className="break-words font-medium">{loop?.title || phase.execution_id} · {!status?.active && isRecoveredPhase(phase) ? "interrupted" : STATUS_LABEL[phase.status]}</p>
+              <p className="break-words font-medium">{title} · {!status?.active && isRecoveredPhase(phase) ? "interrupted" : STATUS_LABEL[phase.status]}</p>
+              {phase.quick_task_prompt && (
+                <p className="line-clamp-2 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">
+                  {phase.quick_task_prompt}
+                </p>
+              )}
               {failure && (
                 <RunFailureGuidance
                   failure={failure}
@@ -236,11 +243,11 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
               {resuming ? "Resuming…" : "Resume"}
             </button>
           )}
-          <button type="button" className={buttonClass} onClick={() => onNavigate(status?.active ? "agent" : "epics")}>
-            {status?.active ? "View worker activity" : needsLink ? "Link delivered work in run queue" : stopped ? "Review recovery options in run queue" : "View run queue"}
+          <button type="button" className={buttonClass} onClick={() => onNavigate("runs-live")}>
+            {status?.active ? "View live run" : needsLink ? "Link delivered work in run queue" : stopped ? "Review recovery options in run queue" : "View run queue"}
             <ArrowRight aria-hidden className="ml-1 inline size-3" />
           </button>
-          {!status?.active && <button type="button" className={buttonClass} onClick={() => onNavigate("loops")}>View delivery report</button>}
+          {!status?.active && <button type="button" className={buttonClass} onClick={() => onNavigate("runs-report")}>View delivery report</button>}
         </div>
       </>}
     </section>

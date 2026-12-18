@@ -15,7 +15,7 @@ description: >
 
 ## Motivation
 
-LoopDeck has grown from a V1 repository scanner into an 80+ command multi-provider
+Selasar has grown from a V1 repository scanner into an 80+ command multi-provider
 orchestrator supporting Claude Code, Codex, DAG phase scheduling, worktree
 isolation, and overnight runs. That rapid growth left three compounding
 friction points:
@@ -31,7 +31,7 @@ friction points:
    `MorningReportTab` poll every 5 seconds unconditionally.
 3. **High ceremony for normal AI projects:** users get the best tracking only
    when work is authored as `Epic -> PRD -> Phase -> Loop` markdown inside
-   LoopDeck, and must navigate overlapping queue/night/agent surfaces.
+   Selasar, and must navigate overlapping queue/night/agent surfaces.
 
 This epic complements `execution-foundations` (which owns the relational
 operational store schema, event replay cursor, and attention summary) by
@@ -108,4 +108,4 @@ onto the unified components and event-driven store.
 | Risk | Mitigation |
 |---|---|
 | Refactoring `commands/run_queue.rs`, `claude_session.rs`, and `codex_session.rs` introduces subtle regression in unattended runs or conflicts with `execution-foundations`. | Split purely by module boundary first with no behavior changes; keep existing unit/contract tests green after each extracted file and coordinate before modifying `transition.rs` or `provider_event.rs`. |
-| Ingesting external Claude/Codex CLI transcripts misattributes or duplicates LoopDeck-managed turns. | Mark externally discovered sessions strictly read-only with distinct source provenance, never mixing them into LoopDeck's active writable transcript (`active.jsonl`). |
+| Ingesting external Claude/Codex CLI transcripts misattributes or duplicates Selasar-managed turns. | Mark externally discovered sessions strictly read-only with distinct source provenance, never mixing them into Selasar's active writable transcript (`active.jsonl`). |

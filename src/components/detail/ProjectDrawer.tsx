@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  Activity,
   Pencil,
   Sparkles,
   RefreshCw,
   FolderOpen,
   Terminal,
   Trash2,
-  GitCommitHorizontal,
-  Clock,
   LayoutDashboard,
   Lightbulb,
   Repeat,
@@ -18,27 +17,32 @@ import {
   Moon,
   Maximize2,
   Minimize2,
+  Columns3,
+  ArrowLeft,
 } from "lucide-react";
 import { toast } from "sonner";
+import { openFolderLabel } from "../../lib/platformCopy";
 import { relativeTime } from "../../lib/time";
 import { useAppStore, selectSelectedProject } from "../../store/appStore";
 import { useProjects } from "../../hooks/useProjects";
 import { useRunStatus } from "../../hooks/useRunStatus";
-import { hasActiveOrQueuedRun } from "../../lib/rail";
-import { shouldAutoSelectNightVariant, hasQueueablePhases } from "../../lib/nightRun";
+import { morningReportReady } from "../../lib/rail";
+import { hasQueueablePhases } from "../../lib/nightRun";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
 import { LocalTasks } from "./LocalTasks";
+import { RepositoryActivity } from "./RepositoryActivity";
 import { EditDescription } from "./EditDescription";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { LoopsPanel } from "./LoopsPanel";
+import { ProjectBoard } from "./ProjectBoard";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
-import { AgentSession } from "../agent/AgentSession";
+import { AgentPanel } from "./AgentPanel";
+import { ProjectRunsView } from "./ProjectRunsView";
+import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
+import { QuickTaskLauncher } from "./QuickTaskLauncher";
 import { SessionApprovals, useSessionApprovals } from "../agent/SessionApprovals";
-import { NightRunTab } from "./NightRunTab";
-import { DeliveryReportTab } from "./DeliveryReportTab";
-import { PlanTonightWizard } from "./PlanTonightWizard";
 import { ConfirmDialog } from "../shared/ConfirmDialog";
 import { StatusBadge } from "../shared/StatusBadge";
 import { PermissionModeBadge } from "../shared/PermissionModeBadge";
@@ -48,102 +52,97 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import { cn } from "../../lib/utils";
 import type {
   DetailTab,
+  RunsSection,
+  RunQueueStatus,
   Epic,
   ProjectEntry,
 } from "../../types";
 
-/** The drawer's 4 top-level tabs, per `prd-detail-drawer` Phase 2. Epics and
- *  Graph (both former top-level tabs) fold into Loops and Decisions
- *  respectively as nested sub-tabs — see the Phase 1 spike ADR in
- *  `docs/epics/selasar-revamp/README.md`. */
-type TopTab = "overview" | "agent" | "loops" | "decisions";
+type TopTab = "board" | "overview" | "agent" | "loops" | "runs" | "decisions";
 
 const TABS: { id: TopTab; label: string; icon: React.ReactNode }[] = [
+  { id: "board", label: "Board", icon: <Columns3 size={14} /> },
   { id: "overview", label: "Overview", icon: <LayoutDashboard size={14} /> },
   { id: "agent", label: "Worker activity", icon: <Bot size={14} /> },
   { id: "loops", label: "Loops", icon: <Repeat size={14} /> },
+  { id: "runs", label: "Runs", icon: <Activity size={14} /> },
   { id: "decisions", label: "Decisions", icon: <Lightbulb size={14} /> },
 ];
 
-/** Maps the persisted `DetailTab` (which still carries the legacy `"epics"`/
- *  `"graph"` values for deep-selecting a sub-tab, e.g. from
- *  `useProjects.createProject`) onto one of the drawer's 4 top-level tabs. */
 function topLevelTab(tab: DetailTab): TopTab {
-  if (tab === "epics") return "loops";
-  if (tab === "graph") return "decisions";
-  return tab;
+  switch (tab) {
+    case "epics": return "loops";
+    case "graph": return "decisions";
+    case "runs-plan":
+    case "runs-live":
+    case "runs-report": return "runs";
+    default: return tab;
+  }
 }
 
-/**
- * Right-side overlay drawer — the project detail surface. Replaces the old
- * routed, full-page `/project/$projectPath` view. Per the `prd-detail-drawer`
- * Phase 1 spike ADR, this is pure UI state (`appStore.drawerOpen` +
- * `selectedProjectPath`), not URL/route-backed: this app's router runs on
- * in-memory history with no visible address bar, so route-backing bought no
- * real bookmark/deep-link/back-button benefit, and `selectedProjectPath` was
- * already a store field decoupled from routing before this change.
- *
- * Built on the (previously unused) shadcn `Sheet` primitive
- * (`@radix-ui/react-dialog` under the hood) — modal by default, which gives
- * focus trapping, Escape-to-close, and body-scroll-lock (the corridor
- * "freeze" behavior) for free, no hand-rolled overlay code needed.
- */
+function runsSection(tab: DetailTab, status: RunQueueStatus | null | undefined): RunsSection {
+  switch (tab) {
+    case "runs-plan": return "plan";
+    case "runs-live": return "live";
+    case "runs-report": return "report";
+    default:
+      if (morningReportReady(status ?? undefined)) return "report";
+      return status?.plan || status?.active ? "live" : "plan";
+  }
+}
+
 export function ProjectDrawer() {
+  const selectedPath = useAppStore(state => state.selectedProjectPath);
+  return <ProjectDetailSurface key={selectedPath} />;
+}
+
+export function ProjectWorkspace({ projectPath }: { projectPath: string }) {
+  return <ProjectDetailSurface key={projectPath} projectPath={projectPath} />;
+}
+
+function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
   const navigate = useNavigate();
   const drawerOpen = useAppStore((s) => s.drawerOpen);
   const setDrawerOpen = useAppStore((s) => s.setDrawerOpen);
   const expanded = useAppStore((s) => s.drawerExpanded);
   const setExpanded = useAppStore((s) => s.setDrawerExpanded);
-  const project = useAppStore(selectSelectedProject);
-  const activeTab = useAppStore((s) => s.detailTab);
-  const setActiveTab = useAppStore((s) => s.setDetailTab);
+  const project = useAppStore((state) => projectPath === undefined
+    ? selectSelectedProject(state)
+    : state.projects.find((entry) => entry.path === projectPath) ?? null);
+  const drawerTab = useAppStore((s) => s.detailTab);
+  const setDrawerTab = useAppStore((s) => s.setDetailTab);
+  const [workspaceTab, setWorkspaceTab] = useState<DetailTab>("board");
+  const [workspaceDraft, setWorkspaceDraft] = useState("");
+  const [runDraftIds, setRunDraftIds] = useState<string[]>([]);
+  const activeTab = projectPath === undefined ? drawerTab : workspaceTab;
+  const setActiveTab = useCallback((tab: DetailTab) => {
+    if (projectPath !== undefined) setWorkspaceTab(tab);
+    else setDrawerTab(tab);
+  }, [projectPath, setDrawerTab]);
   const { openInFinder, openInTerminal, removeProject, rescanProject, regenerateDesc, setAutonomous } =
     useProjects();
 
   const [isEditing, setIsEditing] = useState(false);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
 
-  // A run in flight or queued adds a compact status companion to the Agent
-  // tab. The conversation itself remains the primary agent surface.
   const [runRevision, refreshRun] = useState(0);
   const refreshRunStatus = useCallback(() => refreshRun(revision => revision + 1), []);
-  const snapshot = useRunStatus(drawerOpen && project ? project.path : null, runRevision);
+  const openRunsSection = (section: RunsSection) => setActiveTab(`runs-${section}`);
+  const snapshot = useRunStatus((drawerOpen || projectPath !== undefined) && project ? project.path : null, runRevision);
   const runStatus = snapshot?.status;
-  const nightPlan =
-    runStatus && hasActiveOrQueuedRun(runStatus) && runStatus.plan ? runStatus.plan : null;
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const handleQuickTaskStarted = (path: string) => {
+    const current = useAppStore.getState();
+    if (projectPath === path || (current.drawerOpen && current.selectedProjectPath === path)) {
+      refreshRunStatus();
+      openRunsSection("live");
+    }
+  };
 
-  // While the project has an active/queued run, the drawer auto-selects the
-  // Agent tab so opening a moon-badged rail door lands on its activity. Once per continuous
-  // drawer-open span per project (`shouldAutoSelectNightVariant`'s latch): a
-  // user who navigates away mid-run isn't yanked back, and closing the drawer
-  // (or switching project) re-arms it.
-  const switchedForPath = useRef<string | null>(null);
-  useEffect(() => {
-    if (!drawerOpen) {
-      switchedForPath.current = null;
-      return;
-    }
-    const projectPath = project?.path ?? null;
-    if (
-      shouldAutoSelectNightVariant({
-        drawerOpen,
-        projectPath,
-        nightPlan: runStatus?.active ? nightPlan : null,
-        activeTopLevelTab: topLevelTab(activeTab),
-        switchedForPath: switchedForPath.current,
-      })
-    ) {
-      setActiveTab("agent");
-    }
-    // Latch even when already on the Agent tab — "auto-switched" means "this
-    // open already showed the night variant", which is also true if the user
-    // landed there themselves.
-    if (runStatus?.active && nightPlan && projectPath) switchedForPath.current = projectPath;
-  }, [drawerOpen, project, nightPlan, runStatus?.active, activeTab, setActiveTab]);
 
   const handleRemove = () => {
     if (!project) return;
-    removeProject(project.path);
+    void removeProject(project.path);
     setShowRemoveConfirm(false);
   };
 
@@ -171,8 +170,179 @@ export function ProjectDrawer() {
     setAutonomous(path, autonomous);
   };
 
+  if (!project) {
+    if (projectPath === undefined) return null;
+    return (
+      <div className="p-6">
+        <Link to="/" className="text-sm font-medium text-primary hover:underline">Back to Dashboard</Link>
+        <p className="mt-3 text-sm text-muted-foreground">This project is no longer in the registry.</p>
+      </div>
+    );
+  }
+
+  const panels = (
+    <>
+      {topLevelTab(activeTab) !== "agent" && (
+        <DrawerApprovals key={project.path} projectPath={project.path} />
+      )}
+
+      <nav aria-label="Project sections" className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-4">
+        {TABS.map((tab) => {
+          const active = topLevelTab(activeTab) === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors",
+                active
+                  ? "border-primary font-medium text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {tab.icon}
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {topLevelTab(activeTab) === "agent" ? (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
+          <AgentPanel
+            activityAction={<ExternalSessionsDialog projectPath={project.path} />}
+            key={project.path}
+            projectPath={project.path}
+            composerDraft={{ text: workspaceDraft, setText: setWorkspaceDraft }}
+          />
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
+          {activeTab === "board" && (
+            <ProjectBoard
+              key={project.path}
+              projectPath={project.path}
+              run={runStatus}
+              runFailed={snapshot?.failed ?? false}
+              onRefreshRun={refreshRunStatus}
+              onNavigate={setActiveTab}
+              runDraftIds={runDraftIds}
+              setRunDraftIds={setRunDraftIds}
+              onAsk={(question) => {
+                setWorkspaceDraft(draft => draft.trim() ? `${draft.trimEnd()}\n\n${question}` : question);
+                setActiveTab("agent");
+              }}
+            />
+          )}
+          {topLevelTab(activeTab) === "overview" && (
+            <OverviewTab
+              onQuickTaskStarted={handleQuickTaskStarted}
+              project={project}
+              lastRun={
+                <LastRunCard
+                  key={JSON.stringify([project.path, runStatus?.plan?.id])}
+                  projectPath={project.path}
+                  status={runStatus}
+                  failed={snapshot?.failed ?? false}
+                  onNavigate={setActiveTab}
+                  onReconciled={refreshRunStatus}
+                  onOpenSettings={() => {
+                    setDrawerOpen(false);
+                    void navigate({ to: "/settings" });
+                  }}
+                />
+              }
+              isEditing={isEditing}
+              onEdit={() => setIsEditing(true)}
+              onCancelEdit={() => setIsEditing(false)}
+              onRegenerate={handleRegenerate}
+              onRescan={handleRescan}
+              onRefreshSkills={handleRefreshSkills}
+              onToggleAutonomous={handleToggleAutonomous}
+              onFinder={() => openInFinder(project.path)}
+              onTerminal={() => openInTerminal(project.path)}
+              onRemove={() => setShowRemoveConfirm(true)}
+            />
+          )}
+
+          {topLevelTab(activeTab) === "loops" && (
+            <LoopsTabContent
+              key={project.path}
+              projectPath={project.path}
+              workspace={projectPath !== undefined}
+              focusEpics={activeTab === "epics"}
+              selectedIds={selectedIds}
+              onSelectionChange={setSelectedIds}
+              onOpenRunQueue={() => openRunsSection(
+                selectedIds.length > 0 || !runStatus?.plan ? "plan" : "live",
+              )}
+              onOpenDeliveryReport={() => openRunsSection("report")}
+            />
+          )}
+
+          {topLevelTab(activeTab) === "runs" && (
+            <ProjectRunsView
+              key={project.path}
+              projectPath={project.path}
+              section={runsSection(activeTab, runStatus)}
+              status={runStatus}
+              statusFailed={snapshot?.failed ?? false}
+              onSectionChange={openRunsSection}
+              onRefresh={refreshRunStatus}
+              selectedIds={selectedIds}
+              onSelectionChange={setSelectedIds}
+              onOpenWorker={() => setActiveTab("agent")}
+              onReview={() => setActiveTab("overview")}
+            />
+          )}
+
+          {topLevelTab(activeTab) === "decisions" && (
+            <DecisionsTabContent
+              projectPath={project.path}
+              focusGraph={activeTab === "graph"}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  const confirmRemoval = showRemoveConfirm && (
+    <ConfirmDialog
+      title="Remove Project"
+      message={`Remove "${project.name}" from the registry? Your project files will stay on disk.`}
+      confirmLabel="Remove"
+      onConfirm={handleRemove}
+      onCancel={() => setShowRemoveConfirm(false)}
+      danger
+    />
+  );
+
+  if (projectPath !== undefined) {
+    return (
+      <section aria-label={project.name} className="flex min-h-0 flex-1 flex-col">
+        <header className="shrink-0 border-b border-border px-6 pb-4 pt-4">
+          <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
+            <ArrowLeft size={13} /> Dashboard
+          </Link>
+          <div className="mt-2 flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+            <div className="min-w-0">
+              <h1 className="break-words font-display text-2xl">{project.name}</h1>
+              <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{project.path}</p>
+            </div>
+            <PlanTonightButton projectPath={project.path} onPlan={() => openRunsSection("plan")} />
+          </div>
+        </header>
+        {panels}
+        {confirmRemoval}
+      </section>
+    );
+  }
+
   return (
-    <Sheet open={drawerOpen && !!project} onOpenChange={(open) => !open && setDrawerOpen(false)}>
+    <Sheet open={drawerOpen} onOpenChange={(open) => !open && setDrawerOpen(false)}>
       <SheetContent
         side="right"
         className={cn(
@@ -180,158 +350,59 @@ export function ProjectDrawer() {
           expanded ? "w-full max-w-none border-l-0 sm:max-w-none" : "w-[760px] max-w-[92vw] sm:max-w-[min(760px,92vw)]",
         )}
       >
-        {project && (
-          <>
-            <SheetHeader className="shrink-0 border-b border-border px-6 py-5 pr-12 text-left">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <SheetTitle className="font-display text-lg">{project.name}</SheetTitle>
-                  <SheetDescription className="mt-0.5 font-mono text-[11px]">
-                    {project.path}
-                  </SheetDescription>
-                  {project.description && (
-                    <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                      {project.description}
-                    </p>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <PlanTonightButton
-                    projectPath={project.path}
-                    onStarted={() => setActiveTab("agent")}
-                  />
-                  <StatusBadge status={project.status} />
-                  <IconButton
-                    label={expanded ? "Restore drawer width" : "Expand to full width"}
-                    onClick={() => setExpanded(!expanded)}
-                  >
-                    {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
-                  </IconButton>
-                </div>
-              </div>
-            </SheetHeader>
+        <SheetHeader className="shrink-0 border-b border-border px-6 py-5 pr-12 text-left">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <SheetTitle className="font-display text-lg">{project.name}</SheetTitle>
+              <SheetDescription className="mt-0.5 font-mono text-[11px]">
+                {project.path}
+              </SheetDescription>
+              {project.description && (
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {project.description}
+                </p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <PlanTonightButton
+                projectPath={project.path}
+                onPlan={() => openRunsSection("plan")}
+              />
+              <StatusBadge status={project.status} />
+              <IconButton
+                label={expanded ? "Restore drawer width" : "Expand to full width"}
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+              </IconButton>
+            </div>
+          </div>
+        </SheetHeader>
 
-            {topLevelTab(activeTab) !== "agent" && (
-              <DrawerApprovals key={project.path} projectPath={project.path} />
-            )}
-
-            {/* Top-level tab rail */}
-            <nav className="flex shrink-0 items-center gap-1 border-b border-border px-4">
-              {TABS.map((tab) => {
-                const active = topLevelTab(activeTab) === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={cn(
-                      "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors",
-                      active
-                        ? "border-primary font-medium text-foreground"
-                        : "border-transparent text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {tab.icon}
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Content panel.
-                Overview / Loops / Decisions use a scroll container. The
-                Agent tab needs an inner-scroll layout instead: its Chat
-                surface has its own transcript scroller, so the wrapper must
-                be a bounded flex child — NOT an overflow-y-auto container,
-                which would give the Chat root an unbounded height and break
-                the inner scroll. */}
-            {topLevelTab(activeTab) === "agent" ? (
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
-                {nightPlan && (
-                  <NightRunTab
-                    projectPath={project.path}
-                    plan={nightPlan}
-                    active={runStatus?.active ?? false}
-                  />
-                )}
-                <AgentSession key={project.path} projectPath={project.path} />
-              </div>
-            ) : (
-              <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
-                {topLevelTab(activeTab) === "overview" && (
-                  <OverviewTab
-                    project={project}
-                    lastRun={
-                      <LastRunCard
-                        key={JSON.stringify([project.path, runStatus?.plan?.id])}
-                        projectPath={project.path}
-                        status={runStatus}
-                        failed={snapshot?.failed ?? false}
-                        onNavigate={setActiveTab}
-                        onReconciled={refreshRunStatus}
-                        onOpenSettings={() => {
-                          setDrawerOpen(false);
-                          void navigate({ to: "/settings" });
-                        }}
-                      />
-                    }
-                    isEditing={isEditing}
-                    onEdit={() => setIsEditing(true)}
-                    onCancelEdit={() => setIsEditing(false)}
-                    onRegenerate={handleRegenerate}
-                    onRescan={handleRescan}
-                    onRefreshSkills={handleRefreshSkills}
-                    onToggleAutonomous={handleToggleAutonomous}
-                    onFinder={() => openInFinder(project.path)}
-                    onTerminal={() => openInTerminal(project.path)}
-                    onRemove={() => setShowRemoveConfirm(true)}
-                  />
-                )}
-
-                {topLevelTab(activeTab) === "loops" && (
-                  <LoopsTabContent
-                    projectPath={project.path}
-                    focusEpics={activeTab === "epics"}
-                  />
-                )}
-
-                {topLevelTab(activeTab) === "decisions" && (
-                  <DecisionsTabContent
-                    projectPath={project.path}
-                    focusGraph={activeTab === "graph"}
-                  />
-                )}
-              </div>
-            )}
-          </>
-        )}
+          {panels}
       </SheetContent>
-
-      {project && showRemoveConfirm && (
-        <ConfirmDialog
-          title="Remove Project"
-          message={`Remove "${project.name}" from the registry? The .loopdeck folder and project files will NOT be deleted.`}
-          confirmLabel="Remove"
-          onConfirm={handleRemove}
-          onCancel={() => setShowRemoveConfirm(false)}
-          danger
-        />
-      )}
+      {confirmRemoval}
     </Sheet>
   );
 }
 
 
-/**
- * Epics tab content (`EpicsPanel.tsx`, incl. `RunQueuePanel`) relocates here
- * as a nested sub-tab per the Phase 1 spike ADR — reused unchanged, not
- * redesigned.
- */
 function LoopsTabContent({
   projectPath,
+  workspace,
   focusEpics,
+  selectedIds,
+  onSelectionChange,
+  onOpenRunQueue,
+  onOpenDeliveryReport,
 }: {
   projectPath: string;
+  workspace: boolean;
   focusEpics: boolean;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
+  onOpenRunQueue: () => void;
+  onOpenDeliveryReport: () => void;
 }) {
   return (
     <Tabs defaultValue={focusEpics ? "epics" : "loops"}>
@@ -346,14 +417,22 @@ function LoopsTabContent({
         </TabsTrigger>
       </TabsList>
       <TabsContent value="loops">
-        {/* Delivery reconciliation report sits above the loop list: it is the
-            pre-mutation "compare before completing" surface for whatever loop
-            is in flight (prd-verified-delivery-reconciliation Phase 1). */}
-        <DeliveryReportTab projectPath={projectPath} />
+        <button
+          type="button"
+          onClick={onOpenDeliveryReport}
+          className="mb-4 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+        >
+          View delivery report
+        </button>
         <LoopsPanel projectPath={projectPath} />
       </TabsContent>
       <TabsContent value="epics">
-        <EpicsPanel projectPath={projectPath} />
+        <EpicsPanel workspace={workspace}
+          projectPath={projectPath}
+          selectedForRun={selectedIds}
+          onSelectionChange={onSelectionChange}
+          onOpenRunQueue={onOpenRunQueue}
+        />
       </TabsContent>
     </Tabs>
   );
@@ -405,23 +484,14 @@ function DrawerApprovals({ projectPath }: { projectPath: string }) {
   );
 }
 
-/**
- * "Plan tonight" button in the drawer header (prd-night-run-surfaces Phase 2
- * item 3). Gated on the project having queueable PRD phases — the same
- * `!done && !noId` gate EpicsPanel's overnight-run picker checkboxes use, via
- * the shared `hasQueueablePhases`. Opens the 3-step wizard (this phase's
- * items 1-2). Renders null when nothing is queueable.
- */
 function PlanTonightButton({
   projectPath,
-  onStarted,
+  onPlan,
 }: {
   projectPath: string;
-  /** Wizard's final-action callback: close it and land on the night variant. */
-  onStarted: () => void;
+  onPlan: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [epics, setEpics] = useState<Epic[] | null>(null);
+  const [epics, setEpics] = useState<Epic[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -430,53 +500,32 @@ function PlanTonightButton({
         if (!cancelled) setEpics(loaded);
       })
       .catch(() => {
-        // Gate closed on fetch failure — the entry point simply doesn't show.
-        if (!cancelled) setEpics(null);
+        if (!cancelled) setEpics([]);
       });
     return () => {
       cancelled = true;
     };
   }, [projectPath]);
 
-  if (!epics || !hasQueueablePhases(epics)) return null;
+  if (!hasQueueablePhases(epics)) return null;
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-expanded={open}
-        title="Plan an overnight run"
-        className={cn(
-          "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
-          open
-            ? "border-[var(--primary)] text-[var(--primary)]"
-            : "border-border text-foreground hover:bg-accent",
-        )}
-      >
-        <Moon size={12} />
-        Plan tonight
-      </button>
-      <PlanTonightWizard
-        projectPath={projectPath}
-        epics={epics}
-        open={open}
-        onOpenChange={setOpen}
-        onStarted={() => {
-          // "Close wizard, auto-switch" (run's pre-answered clarification):
-          // land on the Agent tab, which the runStatus poll now swaps for the
-          // night variant — the just-started plan is active.
-          setOpen(false);
-          onStarted();
-        }}
-      />
-    </>
+    <button
+      type="button"
+      onClick={onPlan}
+      title="Plan an overnight run"
+      className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+    >
+      <Moon size={12} aria-hidden="true" />
+      Plan tonight
+    </button>
   );
 }
 
 
 function OverviewTab({
   project,
+  onQuickTaskStarted,
   lastRun,
   isEditing,
   onEdit,
@@ -490,6 +539,7 @@ function OverviewTab({
   onRemove,
 }: {
   project: ProjectEntry | null;
+  onQuickTaskStarted: (projectPath: string) => void;
   lastRun: React.ReactNode;
   isEditing: boolean;
   onEdit: () => void;
@@ -508,12 +558,14 @@ function OverviewTab({
 }) {
   const [showAutonomousConfirm, setShowAutonomousConfirm] = useState(false);
   if (!project) return null;
-  const hasChanges = project.uncommitted.files > 0;
   const autonomous = project.autonomous ?? false;
 
   return (
     <div className="mx-auto max-w-2xl">
-      <h2 className="mb-5 text-sm font-semibold tracking-tight">Overview</h2>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold tracking-tight">Overview</h2>
+        <QuickTaskLauncher key={project.path} projectPath={project.path} onStarted={onQuickTaskStarted} />
+      </div>
       {lastRun}
       <LocalTasks key={project.path} path={project.path} />
 
@@ -574,40 +626,11 @@ function OverviewTab({
           </dl>
         </Section>
 
-        <Section label="Repository Activity">
-          <div className="space-y-2 text-xs">
-            <div className="flex items-start gap-2">
-              <GitCommitHorizontal className="mt-0.5 size-3.5 text-muted-foreground" />
-              <div>
-                <span className="text-muted-foreground">Last commit · </span>
-                <span>
-                  {project.last_commit_date ? relativeTime(project.last_commit_date) : "none"}
-                </span>
-                {project.last_commit_message && (
-                  <div className="font-mono text-[11px] text-muted-foreground">
-                    {project.last_commit_message}
-                  </div>
-                )}
-              </div>
-            </div>
-            {project.last_modified && (
-              <div className="flex items-center gap-2">
-                <Clock className="size-3.5 text-muted-foreground" />
-                <span className="text-muted-foreground">Last modified · </span>
-                <span>{relativeTime(project.last_modified)}</span>
-              </div>
-            )}
-            <div className="flex items-center gap-2">
-              <Clock className="size-3.5 text-muted-foreground" />
-              <span className="text-muted-foreground">Uncommitted · </span>
-              <span>
-                {hasChanges
-                  ? `${project.uncommitted.files} ${project.uncommitted.files === 1 ? "file" : "files"} · +${project.uncommitted.added} −${project.uncommitted.deleted}`
-                  : "clean"}
-              </span>
-            </div>
-          </div>
-        </Section>
+        <RepositoryActivity
+          key={project.path}
+          projectPath={project.path}
+          lastModified={project.last_modified}
+        />
 
         <Section label="Agent mode">
           <div className="flex items-center justify-between gap-3">
@@ -655,7 +678,11 @@ function OverviewTab({
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <ActionButton icon={RefreshCw} label="Rescan" onClick={onRescan} />
         <ActionButton icon={Sparkles} label="Skills" onClick={onRefreshSkills} />
-        <ActionButton icon={FolderOpen} label="Finder" onClick={onFinder} />
+        <ActionButton
+          icon={FolderOpen}
+          label={openFolderLabel(globalThis.navigator?.userAgent)}
+          onClick={onFinder}
+        />
         <ActionButton icon={Terminal} label="Terminal" onClick={onTerminal} />
         <ActionButton icon={Trash2} label="Remove" onClick={onRemove} destructive />
       </div>

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { describeError } from "../../lib/describeError";
+import { describeError } from "../detail/useAgentStreamingTurn";
 import * as api from "../../lib/tauri";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import type {
@@ -48,7 +48,6 @@ export function useSessionApprovals(projectPath: string, onError: (message: stri
     const state = usePendingInteractions.getState();
     if (!key || key !== requestKey(kind, state[kind][projectPath] ?? null)) return false;
 
-    // Two session surfaces can be mounted for the same backend request.
     const submitting = useSubmitting.getState();
     if (submitting.has(key)) return false;
     useSubmitting.setState(new Set([...submitting, key]), true);
