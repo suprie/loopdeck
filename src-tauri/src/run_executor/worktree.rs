@@ -1,10 +1,13 @@
 use crate::error::AppError;
 use crate::runplan::RunPlan;
 use crate::{git, scheduler};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::{info, warn};
+
+const MANAGED_RUNS_RULE: &str = ".loopdeck/runs/";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BootstrapStop {
@@ -39,6 +42,9 @@ pub(crate) fn ensure_phase_worktree(
         (path, branch)
     };
 
+    if phase.quick_task_prompt.is_some() {
+        exclude_managed_runs_dir(root)?;
+    }
     let known = git::worktree_list(root).map_err(AppError::RunPlan)?;
     if known.iter().any(|candidate| candidate == &path) && path.is_dir() {
         if git::current_branch(&path).as_ref() != Some(&branch) {
@@ -78,7 +84,9 @@ pub(crate) fn ensure_phase_worktree(
         )));
     }
 
-    ignore_managed_runs_dir(root);
+    if phase.quick_task_prompt.is_none() {
+        ignore_managed_runs_dir(root);
+    }
     std::fs::create_dir_all(path.parent().expect("worktree path has a parent"))?;
     let base = git::default_branch(root).unwrap_or_else(|| "HEAD".to_string());
     let worktree =
@@ -86,21 +94,60 @@ pub(crate) fn ensure_phase_worktree(
     Ok((worktree.path, worktree.branch, true))
 }
 pub(super) fn ignore_managed_runs_dir(root: &Path) {
-    const RULE: &str = ".loopdeck/runs/";
     let gitignore = root.join(".gitignore");
     let existing = std::fs::read_to_string(&gitignore).unwrap_or_default();
-    if existing.lines().any(|line| line.trim() == RULE) {
+    if existing
+        .lines()
+        .any(|line| line.trim() == MANAGED_RUNS_RULE)
+    {
         return;
     }
     let mut next = existing;
     if !next.ends_with('\n') {
         next.push('\n');
     }
-    next.push_str(RULE);
+    next.push_str(MANAGED_RUNS_RULE);
     next.push('\n');
     if std::fs::write(&gitignore, next).is_err() {
-        warn!("could not add {RULE} to .gitignore — runs will show as untracked");
+        warn!("could not add {MANAGED_RUNS_RULE} to .gitignore — runs will show as untracked");
     }
+}
+
+fn exclude_managed_runs_dir(root: &Path) -> Result<(), AppError> {
+    let path = git::checked(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        ],
+    )
+    .map_err(AppError::RunPlan)?;
+    let path = Path::new(path.trim_end_matches(['\r', '\n']));
+    let existing = match std::fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if String::from_utf8_lossy(&existing)
+        .lines()
+        .any(|line| line.trim() == MANAGED_RUNS_RULE)
+    {
+        return Ok(());
+    }
+    let prefix = if existing.is_empty() || existing.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    let rule = format!("{prefix}{MANAGED_RUNS_RULE}\n");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
+    file.write_all(rule.as_bytes())?;
+    Ok(())
 }
 
 pub(super) async fn bootstrap_worktree(

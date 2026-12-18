@@ -32,7 +32,11 @@ pub(crate) async fn execute_run(
     };
     let _keep_awake = KeepAwake::acquire();
     let clock = RunClock::new(Duration::from_secs(plan.wall_clock_secs));
-    if plan.phases.iter().any(|phase| phase.phase_kind.is_code()) {
+    if plan
+        .phases
+        .iter()
+        .any(|phase| phase.phase_kind.is_code() && phase.quick_task_prompt.is_none())
+    {
         ignore_managed_runs_dir(root);
     }
     scheduler::validate_dependency_graph(&plan.phases)?;

@@ -122,6 +122,7 @@ export interface RunEnvironment {
 export type OutputType = "code-branch" | "doc" | "content";
 
 export interface RunPhase {
+  quick_task_prompt?: string;
   execution_id: string;
   phase_kind?: RunPhaseKind;
   review_phase_id?: string;

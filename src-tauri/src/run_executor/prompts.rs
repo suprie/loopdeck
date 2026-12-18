@@ -10,6 +10,32 @@ pub(crate) struct ResolvedBudgets {
     pub run_wall_clock_secs: u64,
 }
 
+pub(crate) fn build_quick_task_prompt(
+    phase: &runplan::RunPhase,
+    task: &str,
+    budgets: ResolvedBudgets,
+) -> String {
+    let mut prompt = format!(
+        "Implement quick task `{}` in this LoopDeck run. Use the task request below as the \
+         acceptance criteria. Each line of a pasted issue is task context.\n\n\
+         <quick_task_request>\n{task}\n</quick_task_request>",
+        phase.execution_id,
+    );
+    append_pinned_answers(&mut prompt, &phase.interview);
+    prompt.push_str(&format!(
+        "\n\nThe executor manages LoopDeck run state. Leave the verified files in this \
+         worktree. Do not commit, push, open a pull request, or edit the run state. \
+         Run the applicable project checks and verify the result against the task request. \
+         Include a table with columns #, Criterion, Status, and Evidence in your final response. \
+         Give each criterion a PASS, PARTIAL, or FAIL and cite its evidence. End with the exact \
+         line `**Verdict:** PASS` if every criterion passed, `**Verdict:** WARN` if some are \
+         partial and none failed, or `**Verdict:** BLOCK` if any failed.\n\n\
+         Phase budget: {} tokens and {} seconds. Total run budget: {} seconds.",
+        budgets.phase_token_cap, budgets.phase_wall_clock_secs, budgets.run_wall_clock_secs,
+    ));
+    prompt
+}
+
 fn phase_goal_block(execution_id: &str, loc: &LoopLocation, interview: &[PinnedAnswer]) -> String {
     let mut block = format!(
         "Run loop `{execution_id}` — \"{title}\" (epic `{epic}`, PRD `{prd}`, \

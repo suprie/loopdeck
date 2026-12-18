@@ -159,6 +159,7 @@ async fn reconcile_respects_the_worker_lock_and_records_an_abandoned_attempt() {
         &serde_json::to_string(&progress).unwrap(),
     )
     .unwrap();
+    let _inherited_by_child = guard.0.try_clone().unwrap();
     drop(guard);
     reconcile(&root, &mut task).await.unwrap();
     assert_eq!(

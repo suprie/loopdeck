@@ -26,7 +26,8 @@ pub use recovery::{reconcile_running_phases, reconcile_running_phases_async};
 pub(crate) use prompts::{
     build_artifact_phase_prompt, build_batch_interview_prompt, build_codex_batch_interview_prompt,
     build_codex_interview_prompt, build_combined_phase_prompt, build_interview_prompt,
-    extract_batch_interview_answers, extract_interview_answers, ResolvedBudgets,
+    build_quick_task_prompt, extract_batch_interview_answers, extract_interview_answers,
+    ResolvedBudgets,
 };
 
 pub struct RunHandle {

@@ -215,7 +215,17 @@ async fn save(root: &Path, task: &LocalTask) -> Result<(), AppError> {
     .await
 }
 
-fn lease(path: &Path) -> Result<Option<File>, AppError> {
+struct WorkerLease(File);
+
+impl Drop for WorkerLease {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!("Could not release task worker lock: {error}");
+        }
+    }
+}
+
+fn lease(path: &Path) -> Result<Option<WorkerLease>, AppError> {
     std::fs::create_dir_all(path)?;
     let file = File::options()
         .read(true)
@@ -224,7 +234,7 @@ fn lease(path: &Path) -> Result<Option<File>, AppError> {
         .truncate(false)
         .open(path.join("worker.lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(WorkerLease(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -535,7 +545,7 @@ fn spawn(
     runtime: &TaskRuntime,
     root: PathBuf,
     mut task: LocalTask,
-    guard: File,
+    guard: WorkerLease,
     checks_only: bool,
 ) -> Result<(), AppError> {
     let (stop, stopped) = oneshot::channel();
