@@ -1,21 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  ApprovalDecision,
-  AskUserQuestionAnswers,
   Attachment,
   ConversationSummary,
   ConversationTurn,
-  PlanApprovalDecision,
 } from "../../types";
 import * as api from "../../lib/tauri";
 import { useAppStore } from "../../store/appStore";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import { useStreamingState } from "../../store/streamingState";
-import { buildAllowRule } from "./chatUtils";
+import { useSessionApprovals } from "../agent/SessionApprovals";
 import { describeError, useAgentStreamingTurn } from "./useAgentStreamingTurn";
 
 export function useAgentSession(projectPath: string) {
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [switching, setSwitching] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -36,9 +34,7 @@ export function useAgentSession(projectPath: string) {
 
   const [focusNonce, setFocusNonce] = useState(0);
 
-  const pendingQuestion = usePendingInteractions((s) => s.questions[projectPath] ?? null);
-  const pendingPermission = usePendingInteractions((s) => s.permissions[projectPath] ?? null);
-  const pendingPlan = usePendingInteractions((s) => s.plans[projectPath] ?? null);
+  const approvals = useSessionApprovals(projectPath, setError);
   const setPendingQuestion = usePendingInteractions((s) => s.setQuestion);
   const clearPendingQuestion = usePendingInteractions((s) => s.clearQuestion);
   const setPendingPermission = usePendingInteractions((s) => s.setPermission);
@@ -88,6 +84,8 @@ export function useAgentSession(projectPath: string) {
       try {
         const data = await api.agentGetConversationById(projectPath, id);
         if (mountedRef.current) {
+          selectedIdRef.current = id;
+          setSelectedId(id);
           setTurns(data);
           setError(null);
         }
@@ -118,15 +116,6 @@ export function useAgentSession(projectPath: string) {
     async function load() {
       setLoading(true);
       setSelectedId("active");
-      const pending = usePendingInteractions.getState();
-      const hasPendingParking =
-        !!pending.permissions[projectPath] ||
-        !!pending.questions[projectPath] ||
-        !!pending.plans[projectPath];
-      if (hasPendingParking) {
-        setBusy(true);
-        busyRef.current = true;
-      }
       try {
         const [turnData, convList] = await Promise.all([
           api.agentGetConversationById(projectPath, "active"),
@@ -153,35 +142,22 @@ export function useAgentSession(projectPath: string) {
             api.agentPendingQuestion(projectPath),
             api.agentPendingPlan(projectPath),
           ]);
-          if (perm && !pendingStore.permissions[projectPath]) {
-            setPendingPermission(projectPath, {
-              requestId: perm.requestId,
-              toolName: perm.toolName,
-              input: perm.input,
-            });
-          } else if (
-            !perm && pendingStore.permissions[projectPath] && !pendingStore.permissions[projectPath].controlPath
-          ) {
-            clearPendingPermission(projectPath);
+          if (cancelled) return;
+          const current = usePendingInteractions.getState();
+          const storedPermission = pendingStore.permissions[projectPath];
+          if (current.permissions[projectPath] === storedPermission && !storedPermission?.controlPath) {
+            if (perm) setPendingPermission(projectPath, perm);
+            else if (storedPermission) clearPendingPermission(projectPath);
           }
-          if (q && !pendingStore.questions[projectPath]) {
-            setPendingQuestion(projectPath, {
-              requestId: q.requestId,
-              questions: q.questions,
-            });
-          } else if (
-            !q && pendingStore.questions[projectPath] && !pendingStore.questions[projectPath].controlPath
-          ) {
-            clearPendingQuestion(projectPath);
+          const storedQuestion = pendingStore.questions[projectPath];
+          if (current.questions[projectPath] === storedQuestion && !storedQuestion?.controlPath) {
+            if (q) setPendingQuestion(projectPath, q);
+            else if (storedQuestion) clearPendingQuestion(projectPath);
           }
           const storedPlan = pendingStore.plans[projectPath];
-          if (plan && (!storedPlan || storedPlan.requestId !== plan.requestId)) {
-            setPendingPlan(projectPath, {
-              requestId: plan.requestId,
-              plan: plan.plan,
-            });
-          } else if (!plan && storedPlan) {
-            clearPendingPlan(projectPath);
+          if (current.plans[projectPath] === storedPlan && !storedPlan?.controlPath) {
+            if (plan) setPendingPlan(projectPath, plan);
+            else if (storedPlan) clearPendingPlan(projectPath);
           }
         } catch {
         }
@@ -285,71 +261,6 @@ export function useAgentSession(projectPath: string) {
     await runStreamingTurn(reload, text, usePlanMode, attachments);
   }
 
-  async function handleAnswerQuestion(answers: AskUserQuestionAnswers) {
-    if (!pendingQuestion) return;
-    const requestId = pendingQuestion.requestId;
-    try {
-      await api.agentAnswerQuestion(pendingQuestion.controlPath ?? projectPath, requestId, answers);
-    } catch (err) {
-      if (mountedRef.current) setError(describeError(err));
-      return;
-    }
-    const current = usePendingInteractions.getState().questions[projectPath];
-    if (current?.requestId === requestId && current.controlPath === pendingQuestion.controlPath) {
-      clearPendingQuestion(projectPath);
-    }
-  }
-
-  async function handleAnswerPermission(decision: ApprovalDecision) {
-    if (!pendingPermission) return;
-    const requestId = pendingPermission.requestId;
-    try {
-      await api.agentAnswerPermission(pendingPermission.controlPath ?? projectPath, requestId, decision);
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(describeError(err));
-      }
-    }
-  }
-
-  async function handleAnswerPlan(decision: PlanApprovalDecision) {
-    if (!pendingPlan) return;
-    const requestId = pendingPlan.requestId;
-    try {
-      await api.agentAnswerPlan(pendingPlan.controlPath ?? projectPath, requestId, decision);
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(describeError(err));
-      }
-    }
-  }
-
-  async function handleAlwaysAllow(toolName: string, input: string) {
-    if (!pendingPermission) return;
-    const requestId = pendingPermission.requestId;
-    const rule = buildAllowRule(toolName, input);
-
-    try {
-      await api.agentAnswerPermission(pendingPermission.controlPath ?? projectPath, requestId, { allow: true });
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(describeError(err));
-        clearPendingPermission(projectPath);
-      }
-      return;
-    }
-
-    try {
-      await api.agentAddAllowRule(projectPath, rule);
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(
-          `Allowed this call, but couldn't save the "always allow" rule: ${describeError(err)}`,
-        );
-      }
-    }
-  }
-
   async function runReset() {
     setBusy(true);
     setError(null);
@@ -375,20 +286,24 @@ export function useAgentSession(projectPath: string) {
   }
 
   async function selectConversation(id: string) {
-    setSelectedId(id);
-    await loadConversation(id);
+    if (busyRef.current || switching) return;
+    setSwitching(true);
+    try {
+      await loadConversation(id);
+    } finally {
+      if (mountedRef.current) setSwitching(false);
+    }
   }
 
   return {
+    approvals,
+    switching,
     busy,
     conversations,
     error,
     focusNonce,
     isActiveView,
     loading,
-    pendingPermission,
-    pendingPlan,
-    pendingQuestion,
     pendingUserText,
     planMode,
     planModeUsable,
@@ -397,10 +312,6 @@ export function useAgentSession(projectPath: string) {
     streamingBlocks,
     streamingResult,
     turns,
-    handleAlwaysAllow,
-    handleAnswerPermission,
-    handleAnswerPlan,
-    handleAnswerQuestion,
     runInterrupt,
     runReset,
     runSendMessage,

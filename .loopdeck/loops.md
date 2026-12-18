@@ -9,6 +9,8 @@ _Older loops archived to [loops-archive.md](./loops-archive.md)._
 
 ## Next Steps
 
+- [x] Reconcile PR #149 with the extracted session hooks and share approval handling across Agent Runner and the drawer.
+
 - [x] Resolve PR #140 against the split executor and preserve SQLite migrations, connection reuse, and run-status notifications. See [SQLite pool runtime](../docs/epics/ai-workflow-streamlining/sqlite-pool-runtime.md).
 - [x] Audit workspace navigation and planner comments and record the [results](../docs/comment-audit.md#workspace-and-planner-audit--2026-12-15).
 

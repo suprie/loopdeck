@@ -28,7 +28,7 @@ import { useStreamingState } from "../../store/streamingState";
  *   list never dominates the viewport. Click the header to expand.
  */
 export function TaskPanel({ projectPath }: { projectPath: string }) {
-  const tasksMap = useStreamingState((s) => s.byPath[projectPath]?.tasks ?? {});
+  const tasksMap = useStreamingState((s) => s.get(projectPath).tasks);
   const [open, setOpen] = useState(false);
 
   // De-dup is already done in the store (latest per id); we just sort for

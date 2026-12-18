@@ -14,7 +14,6 @@ import {
   Layers,
   Bot,
   Network,
-  ChevronDown,
   Moon,
   Maximize2,
   Minimize2,
@@ -29,7 +28,6 @@ import { useProjects } from "../../hooks/useProjects";
 import { useRunStatus } from "../../hooks/useRunStatus";
 import { morningReportReady } from "../../lib/rail";
 import { hasQueueablePhases } from "../../lib/nightRun";
-import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
 import { LocalTasks } from "./LocalTasks";
@@ -40,12 +38,11 @@ import { LoopsPanel } from "./LoopsPanel";
 import { ProjectBoard } from "./ProjectBoard";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
-import { AgentPanel, describeError } from "./AgentPanel";
+import { AgentPanel } from "./AgentPanel";
 import { ProjectRunsView } from "./ProjectRunsView";
 import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
 import { QuickTaskLauncher } from "./QuickTaskLauncher";
-import { AskUserQuestionCard } from "./AskUserQuestionCard";
-import { PermissionApprovalCard, PlanApprovalCard, buildAllowRule } from "./Chat";
+import { SessionApprovals, useSessionApprovals } from "../agent/SessionApprovals";
 import { ConfirmDialog } from "../shared/ConfirmDialog";
 import { StatusBadge } from "../shared/StatusBadge";
 import { PermissionModeBadge } from "../shared/PermissionModeBadge";
@@ -54,13 +51,10 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import { cn } from "../../lib/utils";
 import type {
-  AskUserQuestionAnswers,
-  ApprovalDecision,
   DetailTab,
   RunsSection,
   RunQueueStatus,
   Epic,
-  PlanApprovalDecision,
   ProjectEntry,
 } from "../../types";
 
@@ -188,9 +182,9 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
 
   const panels = (
     <>
-      <StuckQuestionCallout key={project.path} projectPath={project.path} />
-      <StuckPermissionCallout projectPath={project.path} />
-      <StuckPlanCallout projectPath={project.path} />
+      {topLevelTab(activeTab) !== "agent" && (
+        <DrawerApprovals key={project.path} projectPath={project.path} />
+      )}
 
       <nav aria-label="Project sections" className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-4">
         {TABS.map((tab) => {
@@ -479,152 +473,16 @@ function DecisionsTabContent({
 }
 
 
-/**
- * Tab-agnostic banner that surfaces a pending `AskUserQuestion` for this
- * project, with the same interactive card the Agent tab's Chat renders.
- *
- * The per-project question payload is reconciled into `usePendingInteractions`
- * globally (launch + focus) by `useStuckSessions`; the Agent tab ALSO renders
- * the card when mounted. Both read the same store entry, so answering here
- * clears it everywhere. On submit, the answer is delivered to the parked
- * backend slot via `agentAnswerQuestion` (the same path the Agent tab uses),
- * the local entry is cleared, and a re-reconcile drops it store-wide.
- *
- * Returns null when nothing is pending for this project.
- */
-function StuckQuestionCallout({ projectPath }: { projectPath: string }) {
-  const pending = usePendingInteractions((s) => s.questions[projectPath] ?? null);
-  const clearQuestion = usePendingInteractions((s) => s.clearQuestion);
-
-  const [expandedRequestId, setExpandedRequestId] = useState<string | null>(null);
-
-  if (!pending) return null;
-
-  async function onSubmit(answers: AskUserQuestionAnswers) {
-    try {
-      await api.agentAnswerQuestion(pending.controlPath ?? projectPath, pending.requestId, answers);
-    } catch (err) {
-      toast.error(describeError(err));
-      return;
-    }
-    const current = usePendingInteractions.getState().questions[projectPath];
-    if (current?.requestId === pending.requestId && current.controlPath === pending.controlPath) {
-      clearQuestion(projectPath);
-    }
-  }
-
-  if (expandedRequestId !== pending.requestId) {
-    const first = pending.questions[0]?.question ?? "";
-    return (
-      <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/5 px-6 py-2">
-        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
-        <span className="min-w-0 flex-1 truncate text-xs text-foreground/90">
-          Agent question waiting
-          {pending.questions.length > 1 && ` · ${pending.questions.length} questions`}
-          {first && <span className="text-muted-foreground"> — {first}</span>}
-        </span>
-        <button
-          type="button"
-          onClick={() => setExpandedRequestId(pending.requestId)}
-          className="h-7 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-400"
-        >
-          Answer
-        </button>
-      </div>
-    );
-  }
+function DrawerApprovals({ projectPath }: { projectPath: string }) {
+  const approvals = useSessionApprovals(projectPath, (message) => toast.error(message));
+  if (!approvals.hasPending) return null;
 
   return (
-    <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/5 px-6 py-3">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-primary">
-          The agent has a question for you
-        </span>
-        <IconButton
-          label="Collapse to a one-line banner"
-          onClick={() => setExpandedRequestId(null)}
-        >
-          <ChevronDown className="size-3.5" />
-        </IconButton>
-      </div>
-      <div className="max-h-[45vh] overflow-y-auto">
-        <AskUserQuestionCard questions={pending.questions} onSubmit={onSubmit} />
-      </div>
+    <div className="shrink-0 border-b border-border px-6 py-3">
+      <SessionApprovals approvals={approvals} collapseQuestion />
     </div>
   );
 }
-
-/**
- * Tab-agnostic banner that surfaces a pending manual tool-approval for this
- * project — the permission-side mirror of `StuckQuestionCallout`. Renders the
- * same `PermissionApprovalCard` the Agent tab's Chat uses, so the look is
- * identical and answering here clears it everywhere (both read the same store
- * entry).
- *
- * This closes the recurrence where an approval parked while the user was on
- * another view (or with the Mac locked) was invisible until it silently
- * auto-denied on the 10-min `PARKED_SLOT_TIMEOUT` and surfaced as a generic
- * "Interrupted" bubble. `useStuckSessions` now reconciles permissions
- * cross-project (launch + focus); this callout makes them actionable from any
- * tab, not just Agent.
- *
- * Returns null when nothing is pending for this project.
- */
-function StuckPermissionCallout({ projectPath }: { projectPath: string }) {
-  const pending = usePendingInteractions((s) => s.permissions[projectPath] ?? null);
-  if (!pending) return null;
-
-  async function onDecide(decision: ApprovalDecision) {
-    try {
-      await api.agentAnswerPermission(pending.controlPath ?? projectPath, pending.requestId, decision);
-    } catch (err) {
-      toast.error(describeError(err));
-    }
-  }
-
-  async function onAlwaysAllow() {
-    try {
-      await api.agentAnswerPermission(pending.controlPath ?? projectPath, pending.requestId, {
-        allow: true,
-      });
-      const rule = buildAllowRule(pending.toolName, pending.input);
-      await api.agentAddAllowRule(projectPath, rule);
-    } catch (err) {
-      toast.error(describeError(err));
-    }
-  }
-
-  return (
-    <div className="shrink-0 border-b border-rose-500/30 bg-rose-500/5 px-6 py-3">
-      <PermissionApprovalCard
-        toolName={pending.toolName}
-        input={pending.input}
-        onDecide={onDecide}
-        onAlwaysAllow={onAlwaysAllow}
-      />
-    </div>
-  );
-}
-
-function StuckPlanCallout({ projectPath }: { projectPath: string }) {
-  const pending = usePendingInteractions((s) => s.plans[projectPath] ?? null);
-  if (!pending) return null;
-
-  async function onDecide(decision: PlanApprovalDecision) {
-    try {
-      await api.agentAnswerPlan(pending.controlPath ?? projectPath, pending.requestId, decision);
-    } catch (err) {
-      toast.error(describeError(err));
-    }
-  }
-
-  return (
-    <div className="shrink-0 border-b border-sky-500/30 bg-sky-500/5 px-6 py-3">
-      <PlanApprovalCard plan={pending.plan} onDecide={onDecide} />
-    </div>
-  );
-}
-
 
 function PlanTonightButton({
   projectPath,

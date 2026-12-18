@@ -128,3 +128,8 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: Quick tasks need to travel with a project.
 - **Consequences**: Store stable IDs and checklists in `docs/tasks.md`. Users mark tasks done explicitly.
+
+## 2026-12-19 — Share agent approvals across views
+- **Status**: accepted
+- **Context**: The drawer and Agent Runner can display the same backend request.
+- **Consequences**: Both use AgentPanel and share a reply guard keyed by kind, control path and request ID. A successful reply clears only the matching request.

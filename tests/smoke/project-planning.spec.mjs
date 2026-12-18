@@ -170,8 +170,14 @@ test.beforeEach(async ({ page }) => {
           case "agent_send_message_streaming":
             window.smokeSendAttempts += 1;
             throw new Error("Smoke tests must not send to an agent");
-          case "get_agent_config":
           case "agent_pending_permission":
+            return window.smokePermission ?? null;
+          case "agent_answer_permission":
+            window.smokeReplies.push(args);
+            await new Promise(resolve => { window.finishReply = resolve; });
+            window.smokePermission = null;
+            return null;
+          case "get_agent_config":
           case "agent_pending_question":
           case "agent_pending_plan":
           case "plugin:event|unlisten":
@@ -396,4 +402,24 @@ test("starts only the reviewed plan after pre-flight and consent", async ({ page
   await start.click();
   await expect(planner).toHaveCount(0);
   expect(await page.evaluate(() => window.smokeStartedPlan)).toBe("new-plan");
+});
+
+test("keeps one permission reply in flight across drawer tabs", async ({ page }) => {
+  await page.getByRole("region", { name: "Projects", exact: true })
+    .getByRole("button", { name: /Project 01/ }).click();
+  await page.evaluate(() => {
+    window.smokeReplies = [];
+    window.smokePermission = { requestId: "req-1", toolName: "Bash", input: '{"command":"pwd"}' };
+  });
+  const sections = page.getByRole("navigation", { name: "Project sections" });
+  await sections.getByRole("button", { name: "Worker activity" }).click();
+  const allow = page.getByRole("button", { name: "Allow once" });
+  await allow.click();
+  await sections.getByRole("button", { name: "Board" }).click();
+  await expect(allow).toBeDisabled();
+  await page.evaluate(() => window.finishReply());
+  await expect(allow).toHaveCount(0);
+  expect(await page.evaluate(() => window.smokeReplies)).toMatchObject([
+    { path: "/projects/project-01", requestId: "req-1", decision: { allow: true } },
+  ]);
 });

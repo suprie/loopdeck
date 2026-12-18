@@ -12,17 +12,15 @@ import {
 import { agentReadImageAttachment } from "../../lib/tauri";
 import { ChatMessageList, type ChatTranscriptProps } from "./ChatMessageList";
 import { FileMentionMenu, useFileMention } from "./FileMentionMenu";
-import {
-  PendingInteractionCards,
-  type PendingInteractionCardsProps,
-} from "./PendingInteractionCards";
+import { SessionApprovals, type SessionApprovalState } from "../agent/SessionApprovals";
 import { SkillMenu, useSkillDiscovery } from "./SkillMenu";
 import { useChatMessageListScroll } from "./useChatMessageListScroll";
 
 export { buildAllowRule } from "./chatUtils";
 export { PermissionApprovalCard, PlanApprovalCard } from "./ApprovalCards";
 
-export interface ChatProps extends ChatTranscriptProps, PendingInteractionCardsProps {
+export interface ChatProps extends ChatTranscriptProps {
+  approvals: SessionApprovalState;
   /** Canonical project root path — used to resolve `@`-mention file paths in
    *  the composer's autocomplete (relative to this directory). */
   projectPath: string;
@@ -69,14 +67,8 @@ export function Chat({
   onClearError,
   disabled = false,
   focusNonce,
-  pendingQuestion,
-  onAnswerQuestion,
+  approvals,
   readOnly = false,
-  pendingPermission,
-  onAnswerPermission,
-  onAlwaysAllow,
-  pendingPlan,
-  onAnswerPlan,
   planMode,
   onTogglePlanMode,
 }: ChatProps) {
@@ -213,9 +205,7 @@ export function Chat({
       disabled ||
       busy ||
       readOnly ||
-      !!pendingQuestion ||
-      !!pendingPermission ||
-      !!pendingPlan,
+      approvals.hasPending,
   });
 
   // Same lifecycle pattern as the `@`-mention hook above (and shares the same
@@ -232,9 +222,7 @@ export function Chat({
       disabled ||
       busy ||
       readOnly ||
-      !!pendingQuestion ||
-      !!pendingPermission ||
-      !!pendingPlan,
+      approvals.hasPending,
   });
 
   const { scrollRef, onScroll, scrollToLatest } = useChatMessageListScroll({
@@ -249,11 +237,13 @@ export function Chat({
     if (inputRef.current) inputRef.current.focus();
   }, [focusNonce]);
 
+  const composerDisabled = disabled || busy || readOnly || approvals.hasPending;
+
   function handleSend() {
     const text = draft.trim();
     // An image with no words ("look at this") is a valid message, so the
     // guard is "nothing at all to send" rather than "no text".
-    if ((!text && attachments.length === 0) || disabled || busy || readOnly) {
+    if ((!text && attachments.length === 0) || composerDisabled) {
       return;
     }
     const staged = attachments;
@@ -268,9 +258,6 @@ export function Chat({
     onSend(text, staged);
   }
 
-  const hasPendingInteraction =
-    !!pendingQuestion?.length || pendingPermission != null || pendingPlan != null;
-  const composerDisabled = disabled || busy || readOnly || hasPendingInteraction;
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -300,21 +287,10 @@ export function Chat({
         readOnly={readOnly}
         scrollRef={scrollRef}
         onScroll={onScroll}
-        onRetrySend={disabled ? undefined : onSend}
+        onRetrySend={composerDisabled ? undefined : onSend}
       />
 
-      {hasPendingInteraction && (
-        <PendingInteractionCards
-          pendingQuestion={pendingQuestion}
-          onAnswerQuestion={onAnswerQuestion}
-          pendingPermission={pendingPermission}
-          onAnswerPermission={onAnswerPermission}
-          onAlwaysAllow={onAlwaysAllow}
-          pendingPlan={pendingPlan}
-          onAnswerPlan={onAnswerPlan}
-          disabled={disabled}
-        />
-      )}
+      <SessionApprovals approvals={approvals} disabled={disabled} />
 
       {/* Disabled while a question or approval is pending (the agent is parked
           waiting on the answer/verdict, not free-form input), or in read-only

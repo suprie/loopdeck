@@ -47,15 +47,14 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
     (s) => s.projects.find((p) => p.path === projectPath)?.autonomous ?? false,
   );
   const {
+    approvals,
+    switching,
     busy,
     conversations,
     error,
     focusNonce,
     isActiveView,
     loading,
-    pendingPermission,
-    pendingPlan,
-    pendingQuestion,
     pendingUserText,
     planMode,
     planModeUsable,
@@ -64,10 +63,6 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
     streamingBlocks,
     streamingResult,
     turns,
-    handleAlwaysAllow,
-    handleAnswerPermission,
-    handleAnswerPlan,
-    handleAnswerQuestion,
     runInterrupt,
     runReset,
     runSendMessage,
@@ -118,7 +113,7 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
         <PermissionModeBadge mode={autonomous ? "autonomous" : "confirm"} />
         <button
           onClick={runStartLoop}
-          disabled={busy}
+          disabled={busy || switching || approvals.hasPending}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed"
           title="Start / continue the next development loop"
         >
@@ -141,7 +136,7 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
         )}
         <button
           onClick={runReset}
-          disabled={busy}
+          disabled={busy || switching || approvals.hasPending}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-muted text-muted-foreground text-xs font-medium hover:bg-accent hover:text-foreground transition disabled:opacity-50 disabled:cursor-not-allowed"
           title="Archive the transcript and start a fresh conversation (type your first message below)"
         >
@@ -151,6 +146,7 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
 
         <div className="relative ml-auto">
           <button
+            disabled={busy || switching || approvals.hasPending}
             onClick={() => setHistoryOpen((v) => !v)}
             className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium transition ${
               selectedId !== "active"
@@ -242,16 +238,8 @@ export function AgentPanel({ projectPath, composerDraft, activityAction }: Agent
         onSend={runSendMessage}
         onClearError={() => setError(null)}
         focusNonce={focusNonce}
-        pendingQuestion={pendingQuestion?.questions ?? null}
-        onAnswerQuestion={handleAnswerQuestion}
-        pendingPermission={pendingPermission ? {
-          toolName: pendingPermission.toolName,
-          input: pendingPermission.input,
-        } : null}
-        onAnswerPermission={handleAnswerPermission}
-        onAlwaysAllow={handleAlwaysAllow}
-        pendingPlan={pendingPlan ? { plan: pendingPlan.plan } : null}
-        onAnswerPlan={handleAnswerPlan}
+        disabled={switching}
+        approvals={approvals}
         {...(planModeUsable
           ? {
               planMode,
