@@ -119,13 +119,11 @@ pub struct RunEnvironment {
     pub worktree_kept: bool,
 }
 
-/// One queued phase, joined to the spec/execution layer by its stable
-/// execution ID ([`crate::epic::PrdLoop::id`], the same ID `execution.rs`
-/// tracks) — never a free-text phase name, so a PRD rename after queuing
-/// can't silently detach the run from its phase.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RunPhase {
     pub execution_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_task_prompt: Option<String>,
     #[serde(default = "default_status")]
     pub status: RunPhaseStatus,
     #[serde(default, skip_serializing_if = "RunPhaseKind::is_code")]

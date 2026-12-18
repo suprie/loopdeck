@@ -76,6 +76,10 @@ pub(crate) fn adopt_verified_delivery(
     draft: run_recovery::VerifiedDelivery,
 ) -> Result<bool, AppError> {
     let phase = &plan.phases[index];
+    let quick_task = phase.quick_task_prompt.is_some();
+    if quick_task && !plan.consent.draft_pr_authorized {
+        return Ok(false);
+    }
     let (Some(worktree), Some(branch)) = run_recovery::phase_checkout(plan, phase) else {
         return Ok(false);
     };
@@ -144,7 +148,7 @@ pub(crate) fn adopt_verified_delivery(
         return Ok(false);
     }
     let expected_prd = matching_retry.and_then(|record| record.prd_file.clone());
-    let has_prd = epic::find_loop_by_id(root, &phase.execution_id).is_some();
+    let has_prd = !quick_task && epic::find_loop_by_id(root, &phase.execution_id).is_some();
     let has_bookkeeping = terminal
         && recorded_pr == Some(draft.url.as_str())
         && current.is_none()
@@ -183,7 +187,7 @@ pub(crate) fn adopt_verified_delivery(
     if !terminal {
         emit_phase_artifact(root, worktree, phase)?;
     }
-    if !has_prd && expected_prd.is_none() {
+    if !quick_task && !has_prd && expected_prd.is_none() {
         let phase = &mut latest.phases[index];
         phase.status = verified_status;
         phase.resume_session_id = None;
@@ -208,6 +212,7 @@ pub(crate) fn adopt_verified_delivery(
         pr_title: String::new(),
         recorded_at: Utc::now(),
         prd_file: expected_prd,
+        quick_task,
         budget_summary: None,
         checkpoint: Some(delivery_retry::DeliveryCheckpoint {
             run_id: latest.id.clone(),

@@ -10,6 +10,7 @@ mod delivery_retry;
 mod epic;
 mod error;
 mod execution;
+mod external_sessions;
 mod git;
 mod graphify;
 mod handoff;
@@ -198,6 +199,8 @@ pub fn run() {
             commands::project::rescan_project,
             commands::project::refresh_skills,
             commands::project::get_graphify_stats,
+            external_sessions::list_external_sessions,
+            external_sessions::read_external_session,
             commands::epics::get_decisions,
             commands::epics::get_loops,
             commands::epics::get_epics,
@@ -223,6 +226,7 @@ pub fn run() {
             commands::execution::get_migration_preview,
             commands::execution::apply_migration,
             commands::run_queue::create_run_plan,
+            commands::run_queue::launch_quick_task,
             commands::run_queue::queue_run,
             commands::run_queue::cancel_run,
             commands::run_queue::get_run_project_path,

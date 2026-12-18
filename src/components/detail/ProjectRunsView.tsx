@@ -20,6 +20,7 @@ interface ProjectRunsViewProps {
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
   onOpenWorker: () => void;
+  onReview: () => void;
 }
 
 export function ProjectRunsView({
@@ -32,6 +33,7 @@ export function ProjectRunsView({
   selectedIds,
   onSelectionChange,
   onOpenWorker,
+  onReview,
 }: ProjectRunsViewProps) {
   const [open, setOpen] = useState(true);
   const [epics, setEpics] = useState<Epic[] | null>(null);
@@ -119,6 +121,7 @@ export function ProjectRunsView({
           idToTitle={idToTitle}
           onRefresh={onRefresh}
           onOpenWorker={onOpenWorker}
+          onReview={onReview}
           onSectionChange={onSectionChange}
         />
         {section === "report" && <DeliveryReportTab projectPath={projectPath} />}

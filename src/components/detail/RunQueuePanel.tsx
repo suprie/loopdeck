@@ -32,6 +32,7 @@ interface RunQueuePanelProps {
   idToTitle: Record<string, string>;
   onRefresh: () => void;
   onOpenWorker: () => void;
+  onReview: () => void;
   onSectionChange: (section: RunsSection) => void;
 }
 
@@ -40,12 +41,15 @@ export function RunQueuePanel({
   section,
   status,
   statusFailed,
-  idToTitle,
+  idToTitle: epicTitles,
   onRefresh,
   onOpenWorker,
+  onReview,
   onSectionChange,
 }: RunQueuePanelProps) {
   const plan = status?.plan;
+  const quickTask = plan?.phases.find(phase => phase.quick_task_prompt);
+  const idToTitle = quickTask ? { ...epicTitles, [quickTask.execution_id]: "Quick task" } : epicTitles;
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [interviewingId, setInterviewingId] = useState<string | null>(null);
@@ -306,7 +310,12 @@ export function RunQueuePanel({
         <div className="mb-4 rounded-lg border border-border bg-card p-3">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-foreground">Run queue</h2>
+              <h2 className="text-sm font-semibold text-foreground">{quickTask ? "Quick task" : "Run queue"}</h2>
+              {quickTask && (
+                <p className="mt-2 line-clamp-2 whitespace-pre-line text-xs [overflow-wrap:anywhere]">
+                  {quickTask.quick_task_prompt}
+                </p>
+              )}
               <span className="text-[10px] text-muted-foreground">
                 {plan.phases.length} phase{plan.phases.length !== 1 ? "s" : ""} ·{" "}
                 {plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
@@ -373,10 +382,13 @@ export function RunQueuePanel({
           </div>
 
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <span role="status" className="text-xs font-medium text-muted-foreground">{runState}</span>
+            <span role="status" className="text-xs font-medium text-muted-foreground">{quickTask && !isRunning ? STATUS_LABEL[quickTask.status] : runState}</span>
             <Button type="button" size="sm" variant="ghost" onClick={onOpenWorker}>
               View worker activity
             </Button>
+            {quickTask && !isRunning && (
+              <Button type="button" size="sm" variant="outline" onClick={onReview}>View run result</Button>
+            )}
             {reportReady && (
               <Button type="button" size="sm" variant="ghost" onClick={() => onSectionChange("report")}>
                 View morning report

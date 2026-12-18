@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Play, RotateCcw, Loader2, History, ChevronDown, Square } from "lucide-react";
 
 import { useAppStore } from "../../store/appStore";
@@ -10,6 +10,7 @@ import { MultiAgentRuns } from "./MultiAgentRuns";
 interface AgentPanelProps {
   composerDraft?: { text: string; setText: (text: string) => void };
   projectPath: string;
+  activityAction?: ReactNode;
 }
 import { useAgentSession } from "./useAgentSession";
 
@@ -40,7 +41,7 @@ function fmtWhen(iso: string): string {
   });
 }
 
-export function AgentPanel({ projectPath, composerDraft }: AgentPanelProps) {
+export function AgentPanel({ projectPath, composerDraft, activityAction }: AgentPanelProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const autonomous = useAppStore(
     (s) => s.projects.find((p) => p.path === projectPath)?.autonomous ?? false,
@@ -99,16 +100,19 @@ export function AgentPanel({ projectPath, composerDraft }: AgentPanelProps) {
       </div>
 
       <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col">
-      <div className="mb-3 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-3">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
         <div>
           <div className="text-sm font-semibold tracking-tight">Worker activity</div>
           <div className="text-[11px] text-muted-foreground">
             Live transcript from the configured agent session
           </div>
         </div>
-        <span className="rounded-full border border-border bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
-          Managed worktree
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-border bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
+            Managed worktree
+          </span>
+          {activityAction}
+        </div>
       </div>
       <div className="flex items-center gap-2 pb-3 mb-3 border-b border-border shrink-0">
         <PermissionModeBadge mode={autonomous ? "autonomous" : "confirm"} />

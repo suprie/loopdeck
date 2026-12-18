@@ -14,10 +14,11 @@ use crate::{execution, run_executor, runplan};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
+use tokio::sync::MutexGuard;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -287,6 +288,85 @@ pub async fn create_run_plan(
     Ok(plan)
 }
 
+#[tauri::command]
+pub async fn launch_quick_task(
+    path: String,
+    prompt: String,
+    draft_pr_authorized: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RunPlan, AppError> {
+    let root = resolve_root(&state, &path)?;
+    let plan = build_quick_task_plan(&root, &prompt, draft_pr_authorized)?;
+    if crate::git::head_commit(&root).is_none() {
+        return Err(AppError::RunPlan(
+            "A quick task needs a Git repository with at least one commit.".into(),
+        ));
+    }
+
+    let handles = lock_inactive_run(
+        &state,
+        &root,
+        "A run is already in progress for this project.",
+    )
+    .await?;
+    run_executor::reconcile_running_phases_async(&root).await?;
+    if let Some(existing) = runplan::load_async(&root).await? {
+        ensure_quick_task_can_replace(&existing)?;
+        reconcile_inactive_execution(&root, &existing).await?;
+    }
+    ensure_no_active_loop(&root).await?;
+
+    runplan::save_async(&root, &plan).await?;
+    start_run_executor(app, root, plan.id.clone(), handles);
+    Ok(plan)
+}
+
+fn build_quick_task_plan(
+    root: &Path,
+    prompt: &str,
+    draft_pr_authorized: bool,
+) -> Result<RunPlan, AppError> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(AppError::RunPlan("Enter a task or paste an issue.".into()));
+    }
+
+    let id = Uuid::new_v4();
+    let mut plan = run_executor::build_run_plan(
+        format!("run-{id}"),
+        root.to_path_buf(),
+        Utc::now(),
+        &[format!("quick-task/{id}")],
+        StallPolicy::default(),
+        draft_pr_authorized,
+        &[],
+    );
+    plan.max_concurrency = 1;
+    let phase = &mut plan.phases[0];
+    phase.quick_task_prompt = Some(prompt.to_owned());
+    phase.interview_status = InterviewStatus::Skipped;
+    Ok(plan)
+}
+
+fn ensure_quick_task_can_replace(plan: &RunPlan) -> Result<(), AppError> {
+    if plan.phases.iter().any(|phase| {
+        matches!(
+            phase.status,
+            RunPhaseStatus::Queued
+                | RunPhaseStatus::Waiting
+                | RunPhaseStatus::Running
+                | RunPhaseStatus::Delivered
+                | RunPhaseStatus::Parked
+        )
+    }) {
+        return Err(AppError::Conflict(
+            "This project already has queued work. Finish it before starting a quick task.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Start executing a project's queued run plan in the background.
 ///
 /// Returns immediately once the executor task is spawned — a run is
@@ -302,13 +382,12 @@ pub async fn queue_run(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let root = resolve_root(&state, &path)?;
-    let key = operational_store::project_root(&root);
-    let mut handles = state.runs.run_handles.lock().await;
-    if handles.contains_key(&key) {
-        return Err(AppError::RunPlan(
-            "a run is already in progress for this project".into(),
-        ));
-    }
+    let handles = lock_inactive_run(
+        &state,
+        &root,
+        "a run is already in progress for this project",
+    )
+    .await?;
 
     // A `Running` phase left over from a prior crash isn't actually running
     // on this fresh process — reconcile before deciding whether a run is
@@ -346,47 +425,51 @@ pub async fn queue_run(
         )));
     }
 
-    if execution::load_async(&root).await?.state.current.is_some() {
+    ensure_no_active_loop(&root).await?;
+    start_run_executor(app, root, plan.id, handles);
+    Ok(())
+}
+
+async fn ensure_no_active_loop(root: &Path) -> Result<(), AppError> {
+    if execution::load_async(root).await?.state.current.is_some() {
         return Err(AppError::RunPlan(
             "a loop is already active in execution.yaml — complete or abandon it before queuing a run".into(),
         ));
     }
+    Ok(())
+}
 
+fn start_run_executor(
+    app: AppHandle,
+    root: PathBuf,
+    run_id: String,
+    mut handles: MutexGuard<'_, HashMap<PathBuf, RunHandle>>,
+) {
+    let key = operational_store::project_root(&root);
     let handle = RunHandle::new(root.clone());
     let cancel = Arc::clone(&handle.cancel);
     handles.insert(key.clone(), handle);
     drop(handles);
     run_status_events::notify(&key, ChangeKind::Activity);
 
-    let run_id = plan.id;
-    let app_handle = app.clone();
-    let run_root = root.clone();
+    info!("queued run started for {}", root.display());
     tokio::spawn(async move {
-        let state = app_handle.state::<AppState>();
-        let outcome = run_executor::execute_run(&app_handle, &state, &run_root, &cancel).await;
+        let state = app.state::<AppState>();
+        let outcome = run_executor::execute_run(&app, &state, &root, &cancel).await;
         let (terminal_message, is_error) = match outcome {
             Ok(()) => ("Run queue finished".into(), false),
             Err(error) => {
                 warn!(
                     "run queue executor for {} ended with error: {error}",
-                    run_root.display()
+                    root.display()
                 );
                 (error.to_string(), true)
             }
         };
-        events::emit_run_queue_terminal(
-            &app_handle,
-            &run_root,
-            &run_id,
-            terminal_message,
-            is_error,
-        );
+        events::emit_run_queue_terminal(&app, &root, &run_id, terminal_message, is_error);
         state.runs.run_handles.lock().await.remove(&key);
         run_status_events::notify(&key, ChangeKind::Activity);
     });
-
-    info!("queued run started for {}", root.display());
-    Ok(())
 }
 
 #[tauri::command]
@@ -620,3 +703,51 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod unattended_tests;
+
+#[cfg(test)]
+mod quick_task_tests {
+    use super::*;
+
+    #[test]
+    fn quick_task_plan_records_the_issue_and_draft_consent() {
+        let root = Path::new("/repo");
+        let issue = "  Fix launch errors\n\nSteps:\n- Open the app\n  ";
+        let plan = build_quick_task_plan(root, issue, false).unwrap();
+        let approved = build_quick_task_plan(root, issue, true).unwrap();
+
+        assert_eq!(plan.project, root);
+        assert_eq!(plan.max_concurrency, 1);
+        assert_eq!(plan.phases.len(), 1);
+        let phase = &plan.phases[0];
+        assert!(phase.execution_id.starts_with("quick-task/"));
+        assert_ne!(phase.execution_id, approved.phases[0].execution_id);
+        assert_eq!(phase.quick_task_prompt.as_deref(), Some(issue.trim()));
+        assert!(phase.depends_on.is_empty());
+        assert_eq!(phase.status, RunPhaseStatus::Queued);
+        assert_eq!(phase.interview_status, InterviewStatus::Skipped);
+        assert!(!plan.consent.draft_pr_authorized);
+        assert!(approved.consent.draft_pr_authorized);
+        assert!(build_quick_task_plan(root, " \n\t ", false).is_err());
+    }
+
+    #[test]
+    fn quick_task_preserves_pending_plans() {
+        let mut plan = build_quick_task_plan(Path::new("/repo"), "Fix launch errors", false)
+            .expect("quick task plan");
+        for status in [
+            RunPhaseStatus::Queued,
+            RunPhaseStatus::Waiting,
+            RunPhaseStatus::Running,
+            RunPhaseStatus::Parked,
+            RunPhaseStatus::Delivered,
+        ] {
+            plan.phases[0].status = status;
+            assert!(matches!(
+                ensure_quick_task_can_replace(&plan),
+                Err(AppError::Conflict(_))
+            ));
+        }
+        plan.phases[0].status = RunPhaseStatus::Completed;
+        assert!(ensure_quick_task_can_replace(&plan).is_ok());
+    }
+}

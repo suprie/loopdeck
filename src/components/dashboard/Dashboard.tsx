@@ -137,7 +137,7 @@ export function Dashboard() {
           </div>
 
           <footer className="mt-7 flex items-center text-[11px] text-muted-foreground/70">
-            <span>All project data stays on this Mac</span>
+            <span>All project data stays on this device</span>
             <span className="ml-auto flex items-center gap-1.5">
               <span className="size-1.5 rounded-full bg-success" />
               {runningCount} agent{runningCount === 1 ? "" : "s"} running

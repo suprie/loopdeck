@@ -173,8 +173,14 @@ export function LastRunCard({ projectPath, status, failed, onNavigate, onReconci
             const prUrl = links?.pr_url ?? draftUrl;
             const failure = getRunFailure(phase);
             const hasDeliveryRetry = retries.some(({ record }) => record.execution_ids.includes(phase.execution_id));
+            const title = phase.quick_task_prompt ? "Quick task" : loop?.title || phase.execution_id;
             return <li key={phase.execution_id} className="space-y-1 py-2 text-xs">
-              <p className="break-words font-medium">{loop?.title || phase.execution_id} · {!status?.active && isRecoveredPhase(phase) ? "interrupted" : STATUS_LABEL[phase.status]}</p>
+              <p className="break-words font-medium">{title} · {!status?.active && isRecoveredPhase(phase) ? "interrupted" : STATUS_LABEL[phase.status]}</p>
+              {phase.quick_task_prompt && (
+                <p className="line-clamp-2 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">
+                  {phase.quick_task_prompt}
+                </p>
+              )}
               {failure && (
                 <RunFailureGuidance
                   failure={failure}

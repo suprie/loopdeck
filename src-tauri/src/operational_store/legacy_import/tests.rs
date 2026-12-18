@@ -138,6 +138,7 @@ fn run_plan(root: &Path) -> RunPlan {
                 ..RunPhase::default()
             },
             RunPhase {
+                quick_task_prompt: None,
                 execution_id: QUEUED_ID.into(),
                 status: RunPhaseStatus::Parked,
                 phase_kind: RunPhaseKind::ReviewGate,
@@ -316,6 +317,7 @@ fn write_delivery_sources(fixture: &Fixture) {
         delivered_at: fixture_time(),
     };
     let retry = DeliveryRetryRecord {
+        quick_task: false,
         execution_ids: vec![QUEUED_ID.into()],
         branch: "run/books-verify".into(),
         worktree: fixture.root.join("verify"),

@@ -22,6 +22,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { toast } from "sonner";
+import { openFolderLabel } from "../../lib/platformCopy";
 import { relativeTime } from "../../lib/time";
 import { useAppStore, selectSelectedProject } from "../../store/appStore";
 import { useProjects } from "../../hooks/useProjects";
@@ -41,6 +42,8 @@ import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 import { AgentPanel, describeError } from "./AgentPanel";
 import { ProjectRunsView } from "./ProjectRunsView";
+import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
+import { QuickTaskLauncher } from "./QuickTaskLauncher";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { PermissionApprovalCard, PlanApprovalCard, buildAllowRule } from "./Chat";
 import { ConfirmDialog } from "../shared/ConfirmDialog";
@@ -134,6 +137,14 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
   const snapshot = useRunStatus((drawerOpen || projectPath !== undefined) && project ? project.path : null, runRevision);
   const runStatus = snapshot?.status;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const handleQuickTaskStarted = (path: string) => {
+    const current = useAppStore.getState();
+    if (projectPath === path || (current.drawerOpen && current.selectedProjectPath === path)) {
+      refreshRunStatus();
+      openRunsSection("live");
+    }
+  };
+
 
   const handleRemove = () => {
     if (!project) return;
@@ -207,6 +218,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
       {topLevelTab(activeTab) === "agent" ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
           <AgentPanel
+            activityAction={<ExternalSessionsDialog projectPath={project.path} />}
             key={project.path}
             projectPath={project.path}
             composerDraft={{ text: workspaceDraft, setText: setWorkspaceDraft }}
@@ -232,6 +244,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
           )}
           {topLevelTab(activeTab) === "overview" && (
             <OverviewTab
+              onQuickTaskStarted={handleQuickTaskStarted}
               project={project}
               lastRun={
                 <LastRunCard
@@ -287,6 +300,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
               selectedIds={selectedIds}
               onSelectionChange={setSelectedIds}
               onOpenWorker={() => setActiveTab("agent")}
+              onReview={() => setActiveTab("overview")}
             />
           )}
 
@@ -653,6 +667,7 @@ function PlanTonightButton({
 
 function OverviewTab({
   project,
+  onQuickTaskStarted,
   lastRun,
   isEditing,
   onEdit,
@@ -666,6 +681,7 @@ function OverviewTab({
   onRemove,
 }: {
   project: ProjectEntry | null;
+  onQuickTaskStarted: (projectPath: string) => void;
   lastRun: React.ReactNode;
   isEditing: boolean;
   onEdit: () => void;
@@ -688,7 +704,10 @@ function OverviewTab({
 
   return (
     <div className="mx-auto max-w-2xl">
-      <h2 className="mb-5 text-sm font-semibold tracking-tight">Overview</h2>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold tracking-tight">Overview</h2>
+        <QuickTaskLauncher key={project.path} projectPath={project.path} onStarted={onQuickTaskStarted} />
+      </div>
       {lastRun}
       <LocalTasks key={project.path} path={project.path} />
 
@@ -801,7 +820,11 @@ function OverviewTab({
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <ActionButton icon={RefreshCw} label="Rescan" onClick={onRescan} />
         <ActionButton icon={Sparkles} label="Skills" onClick={onRefreshSkills} />
-        <ActionButton icon={FolderOpen} label="Finder" onClick={onFinder} />
+        <ActionButton
+          icon={FolderOpen}
+          label={openFolderLabel(globalThis.navigator?.userAgent)}
+          onClick={onFinder}
+        />
         <ActionButton icon={Terminal} label="Terminal" onClick={onTerminal} />
         <ActionButton icon={Trash2} label="Remove" onClick={onRemove} destructive />
       </div>

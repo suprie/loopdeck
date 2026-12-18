@@ -1,6 +1,7 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { createAgentRosterClient } from "../agentRosterClient";
 import type {
+  ExternalSession, ExternalSessionMessage, ExternalSessionTool,
   AgentConfig,
   NamedAgentConfig,
   NamedAgentConfigInput,
@@ -280,4 +281,16 @@ export async function listPendingPlans(): Promise<PendingPlanEntry[]> {
 
 export async function listSkills(path: string): Promise<SkillEntry[]> {
   return invoke<SkillEntry[]>("list_skills", { path });
+}
+
+export function listExternalSessions(projectPath: string): Promise<ExternalSession[]> {
+  return invoke("list_external_sessions", { projectPath });
+}
+
+export function readExternalSession(
+  projectPath: string,
+  tool: ExternalSessionTool,
+  sessionId: string,
+): Promise<ExternalSessionMessage[]> {
+  return invoke("read_external_session", { projectPath, tool, sessionId });
 }
