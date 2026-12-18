@@ -9,9 +9,10 @@ const fields = [
   ["total_run_wall_clock_secs", "Seconds/run"],
 ] as const;
 
-export function RunBudgetEditor({ projectPath, budgets }: {
+export function RunBudgetEditor({ projectPath, budgets, onSaved }: {
   projectPath: string;
   budgets: RunBudgets;
+  onSaved: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -24,6 +25,7 @@ export function RunBudgetEditor({ projectPath, budgets }: {
     setSaving(true);
     try {
       await updateRunBudgets(projectPath, values);
+      onSaved();
       setEditing(false);
       toast.success("Budgets saved", { description: "Select Continue unfinished to resume the run." });
     } catch (error) {

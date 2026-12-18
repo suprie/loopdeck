@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  Activity,
   Pencil,
   Sparkles,
   RefreshCw,
@@ -26,8 +27,8 @@ import { relativeTime } from "../../lib/time";
 import { useAppStore, selectSelectedProject } from "../../store/appStore";
 import { useProjects } from "../../hooks/useProjects";
 import { useRunStatus } from "../../hooks/useRunStatus";
-import { hasActiveOrQueuedRun } from "../../lib/rail";
-import { shouldAutoSelectNightVariant, hasQueueablePhases } from "../../lib/nightRun";
+import { morningReportReady } from "../../lib/rail";
+import { hasQueueablePhases } from "../../lib/nightRun";
 import { usePendingInteractions } from "../../store/pendingInteractions";
 import * as api from "../../lib/tauri";
 import { LastRunCard } from "./LastRunCard";
@@ -40,10 +41,8 @@ import { ProjectBoard } from "./ProjectBoard";
 import { EpicsPanel } from "./EpicsPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
 import { AgentPanel, describeError } from "./AgentPanel";
+import { ProjectRunsView } from "./ProjectRunsView";
 import { ExternalSessionsDialog } from "./ExternalSessionsDialog";
-import { NightRunTab } from "./NightRunTab";
-import { DeliveryReportTab } from "./DeliveryReportTab";
-import { PlanTonightWizard } from "./PlanTonightWizard";
 import { QuickTaskLauncher } from "./QuickTaskLauncher";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { PermissionApprovalCard, PlanApprovalCard, buildAllowRule } from "./Chat";
@@ -58,25 +57,44 @@ import type {
   AskUserQuestionAnswers,
   ApprovalDecision,
   DetailTab,
+  RunsSection,
+  RunQueueStatus,
   Epic,
   PlanApprovalDecision,
   ProjectEntry,
 } from "../../types";
 
-type TopTab = Exclude<DetailTab, "epics" | "graph">;
+type TopTab = "board" | "overview" | "agent" | "loops" | "runs" | "decisions";
 
 const TABS: { id: TopTab; label: string; icon: React.ReactNode }[] = [
   { id: "board", label: "Board", icon: <Columns3 size={14} /> },
   { id: "overview", label: "Overview", icon: <LayoutDashboard size={14} /> },
   { id: "agent", label: "Worker activity", icon: <Bot size={14} /> },
   { id: "loops", label: "Loops", icon: <Repeat size={14} /> },
+  { id: "runs", label: "Runs", icon: <Activity size={14} /> },
   { id: "decisions", label: "Decisions", icon: <Lightbulb size={14} /> },
 ];
 
 function topLevelTab(tab: DetailTab): TopTab {
-  if (tab === "epics") return "loops";
-  if (tab === "graph") return "decisions";
-  return tab;
+  switch (tab) {
+    case "epics": return "loops";
+    case "graph": return "decisions";
+    case "runs-plan":
+    case "runs-live":
+    case "runs-report": return "runs";
+    default: return tab;
+  }
+}
+
+function runsSection(tab: DetailTab, status: RunQueueStatus | null | undefined): RunsSection {
+  switch (tab) {
+    case "runs-plan": return "plan";
+    case "runs-live": return "live";
+    case "runs-report": return "report";
+    default:
+      if (morningReportReady(status ?? undefined)) return "report";
+      return status?.plan || status?.active ? "live" : "plan";
+  }
 }
 
 export function ProjectDrawer() {
@@ -113,61 +131,20 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
   const [isEditing, setIsEditing] = useState(false);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
 
-  // A run in flight or queued adds a compact status companion to the Agent
-  // tab. The conversation itself remains the primary agent surface.
   const [runRevision, refreshRun] = useState(0);
-  const [chatRevision, setChatRevision] = useState(0);
   const refreshRunStatus = useCallback(() => refreshRun(revision => revision + 1), []);
-  const showStartedRun = () => {
-    setChatRevision(revision => revision + 1);
-    refreshRunStatus();
-    setActiveTab("agent");
-  };
+  const openRunsSection = (section: RunsSection) => setActiveTab(`runs-${section}`);
   const snapshot = useRunStatus((drawerOpen || projectPath !== undefined) && project ? project.path : null, runRevision);
   const runStatus = snapshot?.status;
-  const nightPlan =
-    runStatus && hasActiveOrQueuedRun(runStatus) && runStatus.plan ? runStatus.plan : null;
-  const latestQuickTaskPlan = runStatus?.plan?.phases.some(phase => phase.quick_task_prompt)
-    ? runStatus.plan
-    : null;
-  const workerPlan = nightPlan ?? latestQuickTaskPlan;
-
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const handleQuickTaskStarted = (path: string) => {
     const current = useAppStore.getState();
     if (projectPath === path || (current.drawerOpen && current.selectedProjectPath === path)) {
       refreshRunStatus();
-      setActiveTab("agent");
+      openRunsSection("live");
     }
   };
 
-  // While the project has an active/queued run, the drawer auto-selects the
-  // Agent tab so opening a moon-badged rail door lands on its activity. Once per continuous
-  // drawer-open span per project (`shouldAutoSelectNightVariant`'s latch): a
-  // user who navigates away mid-run isn't yanked back, and closing the drawer
-  // (or switching project) re-arms it.
-  const switchedForPath = useRef<string | null>(null);
-  useEffect(() => {
-    if (projectPath !== undefined || !drawerOpen) {
-      switchedForPath.current = null;
-      return;
-    }
-    const activeProjectPath = project?.path ?? null;
-    if (
-      shouldAutoSelectNightVariant({
-        drawerOpen,
-        projectPath: activeProjectPath,
-        nightPlan: runStatus?.active ? nightPlan : null,
-        activeTopLevelTab: topLevelTab(drawerTab),
-        switchedForPath: switchedForPath.current,
-      })
-    ) {
-      setActiveTab("agent");
-    }
-    // Latch even when already on the Agent tab — "auto-switched" means "this
-    // open already showed the night variant", which is also true if the user
-    // landed there themselves.
-    if (runStatus?.active && nightPlan && activeProjectPath) switchedForPath.current = activeProjectPath;
-  }, [drawerOpen, projectPath, project, nightPlan, runStatus?.active, drawerTab, setActiveTab]);
 
   const handleRemove = () => {
     if (!project) return;
@@ -240,17 +217,9 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
 
       {topLevelTab(activeTab) === "agent" ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
-          {workerPlan && (
-            <NightRunTab
-              projectPath={project.path}
-              plan={workerPlan}
-              onReview={() => setActiveTab("overview")}
-              active={runStatus?.active ?? false}
-            />
-          )}
           <AgentPanel
             activityAction={<ExternalSessionsDialog projectPath={project.path} />}
-            key={JSON.stringify([project.path, chatRevision])}
+            key={project.path}
             projectPath={project.path}
             composerDraft={{ text: workspaceDraft, setText: setWorkspaceDraft }}
           />
@@ -306,9 +275,32 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
 
           {topLevelTab(activeTab) === "loops" && (
             <LoopsTabContent
+              key={project.path}
               projectPath={project.path}
-              focusEpics={activeTab === "epics"}
               workspace={projectPath !== undefined}
+              focusEpics={activeTab === "epics"}
+              selectedIds={selectedIds}
+              onSelectionChange={setSelectedIds}
+              onOpenRunQueue={() => openRunsSection(
+                selectedIds.length > 0 || !runStatus?.plan ? "plan" : "live",
+              )}
+              onOpenDeliveryReport={() => openRunsSection("report")}
+            />
+          )}
+
+          {topLevelTab(activeTab) === "runs" && (
+            <ProjectRunsView
+              key={project.path}
+              projectPath={project.path}
+              section={runsSection(activeTab, runStatus)}
+              status={runStatus}
+              statusFailed={snapshot?.failed ?? false}
+              onSectionChange={openRunsSection}
+              onRefresh={refreshRunStatus}
+              selectedIds={selectedIds}
+              onSelectionChange={setSelectedIds}
+              onOpenWorker={() => setActiveTab("agent")}
+              onReview={() => setActiveTab("overview")}
             />
           )}
 
@@ -346,7 +338,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
               <h1 className="break-words font-display text-2xl">{project.name}</h1>
               <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{project.path}</p>
             </div>
-            <PlanTonightButton projectPath={project.path} onStarted={showStartedRun} />
+            <PlanTonightButton projectPath={project.path} onPlan={() => openRunsSection("plan")} />
           </div>
         </header>
         {panels}
@@ -380,7 +372,7 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
             <div className="flex shrink-0 items-center gap-2">
               <PlanTonightButton
                 projectPath={project.path}
-                onStarted={showStartedRun}
+                onPlan={() => openRunsSection("plan")}
               />
               <StatusBadge status={project.status} />
               <IconButton
@@ -403,12 +395,20 @@ function ProjectDetailSurface({ projectPath }: { projectPath?: string }) {
 
 function LoopsTabContent({
   projectPath,
-  focusEpics,
   workspace,
+  focusEpics,
+  selectedIds,
+  onSelectionChange,
+  onOpenRunQueue,
+  onOpenDeliveryReport,
 }: {
   projectPath: string;
-  focusEpics: boolean;
   workspace: boolean;
+  focusEpics: boolean;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
+  onOpenRunQueue: () => void;
+  onOpenDeliveryReport: () => void;
 }) {
   return (
     <Tabs defaultValue={focusEpics ? "epics" : "loops"}>
@@ -423,14 +423,22 @@ function LoopsTabContent({
         </TabsTrigger>
       </TabsList>
       <TabsContent value="loops">
-        {/* Delivery reconciliation report sits above the loop list: it is the
-            pre-mutation "compare before completing" surface for whatever loop
-            is in flight (prd-verified-delivery-reconciliation Phase 1). */}
-        <DeliveryReportTab projectPath={projectPath} />
+        <button
+          type="button"
+          onClick={onOpenDeliveryReport}
+          className="mb-4 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+        >
+          View delivery report
+        </button>
         <LoopsPanel projectPath={projectPath} />
       </TabsContent>
       <TabsContent value="epics">
-        <EpicsPanel projectPath={projectPath} workspace={workspace} />
+        <EpicsPanel workspace={workspace}
+          projectPath={projectPath}
+          selectedForRun={selectedIds}
+          onSelectionChange={onSelectionChange}
+          onOpenRunQueue={onOpenRunQueue}
+        />
       </TabsContent>
     </Tabs>
   );
@@ -618,23 +626,14 @@ function StuckPlanCallout({ projectPath }: { projectPath: string }) {
 }
 
 
-/**
- * "Plan tonight" button in the drawer header (prd-night-run-surfaces Phase 2
- * item 3). Gated on the project having queueable PRD phases — the same
- * `!done && !noId` gate EpicsPanel's overnight-run picker checkboxes use, via
- * the shared `hasQueueablePhases`. Opens the 3-step wizard (this phase's
- * items 1-2). Renders null when nothing is queueable.
- */
 function PlanTonightButton({
   projectPath,
-  onStarted,
+  onPlan,
 }: {
   projectPath: string;
-  /** Wizard's final-action callback: close it and land on the night variant. */
-  onStarted: () => void;
+  onPlan: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [epics, setEpics] = useState<Epic[] | null>(null);
+  const [epics, setEpics] = useState<Epic[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -643,44 +642,25 @@ function PlanTonightButton({
         if (!cancelled) setEpics(loaded);
       })
       .catch(() => {
-        // Gate closed on fetch failure — the entry point simply doesn't show.
-        if (!cancelled) setEpics(null);
+        if (!cancelled) setEpics([]);
       });
     return () => {
       cancelled = true;
     };
   }, [projectPath]);
 
-  if (!epics || !hasQueueablePhases(epics)) return null;
+  if (!hasQueueablePhases(epics)) return null;
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-expanded={open}
-        title="Plan an overnight run"
-        className={cn(
-          "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
-          open
-            ? "border-[var(--primary)] text-[var(--primary)]"
-            : "border-border text-foreground hover:bg-accent",
-        )}
-      >
-        <Moon size={12} />
-        Plan tonight
-      </button>
-      <PlanTonightWizard
-        projectPath={projectPath}
-        epics={epics}
-        open={open}
-        onOpenChange={setOpen}
-        onStarted={() => {
-          setOpen(false);
-          onStarted();
-        }}
-      />
-    </>
+    <button
+      type="button"
+      onClick={onPlan}
+      title="Plan an overnight run"
+      className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+    >
+      <Moon size={12} aria-hidden="true" />
+      Plan tonight
+    </button>
   );
 }
 

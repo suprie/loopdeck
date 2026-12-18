@@ -330,8 +330,8 @@ test("offers to link delivered work instead of recommending it again", async ({ 
   await page.getByRole("button", { name: "Board", exact: true }).click();
   await page.getByRole("button", { name: /Needs review.*Link delivered work/i }).click();
   await review.getByRole("button", { name: "Open run queue" }).click();
-  await expect(page.getByRole("tab", { name: "Epics" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("Draft PR was created and verification passed.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("combobox", { name: "PRD item to link" })).toBeVisible();
 });
 
 test("asks an epic question with the selected epic's context", async ({ page }) => {
@@ -371,7 +371,7 @@ test("picks a phase from an epic, trims it in the PRD, and saves the selected wo
   await expect(planner.getByRole("checkbox", { name: "Test branch display" })).toHaveCount(0);
   await planner.getByRole("button", { name: "Save plan & continue" }).click();
   await planner.getByRole("button", { name: "Save for later" }).click();
-  await expect(page.getByRole("tab", { name: "Epics" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
   expect(await page.evaluate(() => window.smokeRunStatuses["/projects/project-01"].plan.phases.map(phase => phase.execution_id)))
     .toEqual(["branch-summary/show-branch"]);
   expect(await page.evaluate(() => window.smokeStartedPlan)).toBeUndefined();

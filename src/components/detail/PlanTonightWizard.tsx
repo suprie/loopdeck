@@ -81,6 +81,7 @@ interface PlanTonightWizardProps {
   epics: Epic[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  defaultSelection?: string[];
   initialSelection?: string[];
   permittedIds?: ReadonlySet<string>;
   savedPlan?: RunPlan | null;
@@ -123,6 +124,7 @@ export function PlanTonightWizard({
   epics,
   open,
   onOpenChange,
+  defaultSelection,
   initialSelection,
   permittedIds,
   savedPlan,
@@ -133,7 +135,7 @@ export function PlanTonightWizard({
   onStarted,
 }: PlanTonightWizardProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [selected, setSelected] = useState<string[]>(initialSelection ?? []);
+  const [selected, setSelected] = useState<string[]>(initialSelection ?? defaultSelection ?? []);
   const [approvedReplacement, setApprovedReplacement] = useState<string | null>(null);
   const [predecessorByPhase, setPredecessorByPhase] = useState<Record<string, string>>({});
   const [kindByPhase, setKindByPhase] = useState<Record<string, RunPhaseKind>>({});
@@ -162,7 +164,7 @@ export function PlanTonightWizard({
     !initialSelection || initialSelection.includes(loop.id!),
   ), [epics, initialSelection]);
   const includesCode = selected.some((id) => (kindByPhase[id] ?? "code-branch") === "code-branch");
-  const existingPlan = scoped && savedPlan && savedPlan.id !== plan?.id ? savedPlan : null;
+  const existingPlan = savedPlan && savedPlan.id !== plan?.id ? savedPlan : null;
   const needsReplacement = existingPlan?.phases.some(phase => phase.status !== "completed") ?? false;
   const unlinkedDelivery = existingPlan?.phases.some(phase => phase.status === "delivered") ?? false;
   const unavailableSelection = scoped && selected.some(id =>
@@ -304,7 +306,7 @@ export function PlanTonightWizard({
         dependencies,
         pipelines,
         undefined,
-        scoped ? { id: plan?.id ?? savedPlan?.id ?? null } : undefined,
+        { id: plan?.id ?? savedPlan?.id ?? null },
       );
       setPlan(created);
       setStep(2);
@@ -386,7 +388,7 @@ export function PlanTonightWizard({
     setStarting(true);
     try {
       useStreamingState.getState().beginTurn(projectPath);
-      await api.queueRun(projectPath, scoped ? plan.id : undefined);
+      await api.queueRun(projectPath, plan.id);
       toast.success(scoped ? "Run started" : "Overnight run started");
       onStarted?.();
     } catch (err) {

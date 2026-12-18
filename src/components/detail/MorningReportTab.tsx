@@ -1,81 +1,78 @@
-import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, ExternalLink, Shield, Skull, Sun, XCircle } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Skull, XCircle } from "lucide-react";
 import * as api from "../../lib/tauri";
-import { useRunSnapshot } from "../../hooks/useRunSnapshot";
-import { VERDICT_COLOR, VERDICT_LABEL } from "../../lib/nightRun";
+import { formatDuration, VERDICT_COLOR, VERDICT_LABEL } from "../../lib/nightRun";
+import { morningReportReady } from "../../lib/rail";
 import { useAppStore } from "../../store/appStore";
-import { buildIdToTitle } from "./EpicsPanel";
-import { ParkedQuestionInbox } from "./ParkedQuestionInbox";
+import { Button } from "../ui/button";
 import { AdjudicationRecords } from "./AdjudicationRecords";
-import type { Epic, RunPlan } from "../../types";
+import type { RunPlan, RunReport } from "../../types";
 
-/**
- * The drawer's morning-report surface (prd-night-run-surfaces Phase 3, item
- * 1), rendered in the Agent-tab slot once the run has finished — the same
- * swap `NightRunTab` uses while a run is active, per the run's pre-answered
- * clarification. Sourced entirely from the real `RunReport` /
- * `PhaseReportEntry` / `AuditSlice` types, reusing RunQueuePanel's
- * verdict-table rendering (the maps now shared via `lib/nightRun.ts`).
- *
- * Sections: per-phase verdict table, kill callout rows, the parked-questions
- * inbox reusing Phase 1's shared `ParkedQuestionInbox` (item 3: its "Answer &
- * requeue" runs the exact night-variant requeue wiring), and a collapsible
- * audit tail rendering the existing `AuditSlice` (auto-allow count + floor
- * denials — the slice carries no raw log lines, per the run's pre-answered
- * clarification, and the PRD's Non-Goals forbid a new endpoint to get any).
- *
- * Mounting marks the report seen (`appStore.morningReportSeen`), which clears
- * the rail door's "morning report ready" badge — "clear once opened".
- */
+interface MorningReportTabProps {
+  projectPath: string;
+  plan: RunPlan;
+  ready: boolean;
+  active: boolean;
+  idToTitle: Record<string, string>;
+  parkedQuestions: ReactNode;
+  onOpenLive: () => void;
+  onRefresh: () => void;
+}
+
 export function MorningReportTab({
   projectPath,
   plan,
-}: {
-  projectPath: string;
-  /** Identity of the finished plan this report belongs to — the drawer's
-   *  latched copy, which stays mounted even after a requeue reactivates the
-   *  run (same plan id) until the drawer closes or a new plan appears. */
-  plan: RunPlan;
-}) {
-  const report = useRunSnapshot(projectPath, api.getRunReport, plan.id)?.value;
-  const [idToTitle, setIdToTitle] = useState<Record<string, string>>({});
-  const [idToAgentName, setIdToAgentName] = useState<Record<string, string>>({});
+  ready,
+  active,
+  idToTitle,
+  parkedQuestions,
+  onOpenLive,
+  onRefresh,
+}: MorningReportTabProps) {
+  const [report, setReport] = useState<RunReport | null>(null);
+  const [refreshError, setRefreshError] = useState(false);
+  const seenPlanId = useAppStore((s) => s.morningReportSeen[projectPath]);
   const markMorningReportSeen = useAppStore((s) => s.markMorningReportSeen);
-
-  // Opening the report clears the rail door's "morning report ready" badge
-  // (prd-night-run-surfaces Phase 3 open question, resolved "clear once
-  // opened"). Keyed by plan id so a fresh run re-arms it.
-  useEffect(() => {
-    markMorningReportSeen(projectPath, plan.id);
-  }, [markMorningReportSeen, projectPath, plan.id]);
+  const hasReport = report?.plan.id === plan.id;
 
   useEffect(() => {
+    if (!ready && !hasReport) return;
     let disposed = false;
-    api
-      .getEpics(projectPath)
-      .then((epics: Epic[]) => {
-        if (!disposed) setIdToTitle(buildIdToTitle(epics));
+    api.getRunReport(projectPath)
+      .then((result) => {
+        if (disposed || result.plan.id !== plan.id) return;
+        setReport(result);
+        setRefreshError(false);
       })
-      .catch((err) => console.warn("getEpics failed", err));
-    // Roster names for the per-role attribution chips (prd-role-foundations
-    // Phase 4) — the report carries roster ids, the table shows names.
-    api
-      .listAgentConfigs()
-      .then((agents) => {
-        if (!disposed) {
-          setIdToAgentName(Object.fromEntries(agents.map((a) => [a.id, a.name])));
-        }
-      })
-      .catch((err) => console.warn("listAgentConfigs failed", err));
-    return () => {
-      disposed = true;
-    };
-  }, [projectPath]);
+      .catch(() => {
+        if (!disposed) setRefreshError(true);
+      });
+    return () => { disposed = true; };
+  }, [projectPath, plan, ready, hasReport]);
 
-  if (!report || report.plan.id !== plan.id) {
+  const completedReport = ready && hasReport && morningReportReady({ plan: report.plan, active });
+  useEffect(() => {
+    if (completedReport && seenPlanId !== plan.id) {
+      markMorningReportSeen(projectPath, plan.id);
+    }
+  }, [completedReport, seenPlanId, markMorningReportSeen, projectPath, plan.id]);
+
+  if (!hasReport) {
     return (
-      <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-        Loading morning report…
+      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {refreshError ? (
+          <>
+            <p role="alert">Could not load the morning report.</p>
+            <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Retry</Button>
+          </>
+        ) : ready ? (
+          <p role="status">Loading morning report…</p>
+        ) : (
+          <>
+            <p>The morning report is available after the run ends.</p>
+            <Button type="button" size="sm" variant="outline" onClick={onOpenLive}>Open run queue</Button>
+          </>
+        )}
       </div>
     );
   }
@@ -85,16 +82,21 @@ export function MorningReportTab({
   const passed = report.phases.filter((p) => p.verdict === "pass");
 
   return (
-    <div className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto pb-6">
-      {/* Summary bar */}
-      <div className="mb-5 flex items-center gap-2">
-        <Sun size={14} className="text-[var(--warning)]" />
+    <section className="min-w-0">
+      {refreshError && <p role="alert" className="mb-3 text-xs">Could not refresh the morning report.</p>}
+      {!ready && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <p>{active ? "The run has resumed." : "The run has phases left to complete."}</p>
+          <Button type="button" size="sm" variant="outline" onClick={onOpenLive}>Open run queue</Button>
+        </div>
+      )}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold tracking-tight">Morning report</h2>
         <span className="text-[10px] text-muted-foreground">
           {report.plan.phases.length} phase{report.plan.phases.length !== 1 ? "s" : ""} ·{" "}
           {report.plan.stall_policy === "halt" ? "halt on stall" : "continue independent"}
         </span>
-        <span className="ml-auto flex items-center gap-3 text-[10px] text-muted-foreground">
+        <span className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="flex items-center gap-1">
             <CheckCircle2 size={11} className="text-[var(--success)]" />
             {passed.length} passed
@@ -107,18 +109,11 @@ export function MorningReportTab({
             <XCircle size={11} className="text-[var(--destructive)]" />
             {killed.length} killed
           </span>
-          <span className="flex items-center gap-1">
-            <Shield size={11} />
-            {report.audit.auto_allow_count} auto-allowed
-          </span>
         </span>
       </div>
 
       <div className="rounded-xl border border-border bg-card p-4 shadow-[var(--shadow-sm)]">
-        <div className="mb-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Verdicts
-        </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" role="region" aria-label="Phase verdicts" tabIndex={0}>
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -138,17 +133,9 @@ export function MorningReportTab({
                     title={phase.execution_id}
                   >
                     {idToTitle[phase.execution_id] ?? phase.execution_id}
-                    {phase.assigned_agent && (
-                      <span
-                        className="ml-1.5 rounded bg-accent px-1 py-0.5 text-[9px] text-muted-foreground"
-                        title={phase.assigned_agent}
-                      >
-                        {idToAgentName[phase.assigned_agent] ?? phase.assigned_agent}
-                      </span>
-                    )}
                   </td>
-                  <td className="max-w-32 truncate px-1.5 py-1.5 text-muted-foreground">
-                    {phase.assigned_agent_name ?? "default"}
+                  <td className="max-w-32 break-words px-1.5 py-1.5 text-muted-foreground" title={phase.assigned_agent}>
+                    {phase.assigned_agent_name ?? phase.assigned_agent ?? "Default"}
                   </td>
                   <td className="px-1.5 py-1.5">
                     <span
@@ -163,7 +150,7 @@ export function MorningReportTab({
                   </td>
                   <td className="px-1.5 py-1.5 text-right tabular-nums text-muted-foreground">
                     {phase.wall_clock_secs > 0
-                      ? `${Math.floor(phase.wall_clock_secs / 60)}m ${phase.wall_clock_secs % 60}s`
+                      ? formatDuration(phase.wall_clock_secs)
                       : "—"}
                   </td>
                   <td className="max-w-64 px-1.5 py-1.5 text-muted-foreground">
@@ -179,10 +166,10 @@ export function MorningReportTab({
                       </a>
                     ) : phase.artifact_path ? (
                       <code className="block break-all text-[10px]">{phase.artifact_path}</code>
+                    ) : phase.status === "parked" && phase.reason ? (
+                      <span>See parked questions</span>
                     ) : phase.reason ? (
-                      <span className="truncate block" title={phase.reason}>
-                        {phase.reason.length > 80 ? `${phase.reason.slice(0, 80)}…` : phase.reason}
-                      </span>
+                      <span className="break-words">{phase.reason}</span>
                     ) : (
                       "—"
                     )}
@@ -224,18 +211,8 @@ export function MorningReportTab({
         </div>
       )}
 
-      <div className="mt-4">
-        <ParkedQuestionInbox
-          projectPath={projectPath}
-          plan={report.plan}
-          idToTitle={idToTitle}
-        />
-      </div>
+      {parkedQuestions}
 
-      {/* Collapsible audit-log tail: renders the existing AuditSlice —
-          auto-allow count + itemized floor denials. The slice carries no raw
-          log lines and the PRD's Non-Goals forbid a new endpoint, per the
-          run's pre-answered clarification. */}
       <details className="mt-4 rounded-xl border border-border bg-card p-4 text-xs">
         <summary className="cursor-pointer select-none text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           Audit tail · {report.audit.auto_allow_count} auto-allowed ·{" "}
@@ -243,11 +220,6 @@ export function MorningReportTab({
           {report.audit.floor_denials.length !== 1 ? "s" : ""}
         </summary>
         <div className="mt-3 space-y-2">
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            {report.audit.auto_allow_count} tool call
-            {report.audit.auto_allow_count !== 1 ? "s" : ""} auto-allowed under unattended mode
-            during the run window. The destructive floor still applied.
-          </p>
           {report.audit.floor_denials.length > 0 ? (
             <ul className="space-y-1">
               {report.audit.floor_denials.map((denial, i) => (
@@ -264,6 +236,6 @@ export function MorningReportTab({
           )}
         </div>
       </details>
-    </div>
+    </section>
   );
 }

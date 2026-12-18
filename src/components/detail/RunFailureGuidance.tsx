@@ -28,7 +28,7 @@ export function RunFailureGuidance({
   disabled: boolean;
   onRetry: () => void;
   onOpenSettings: () => void;
-  onReview: (view: "epics" | "loops") => void;
+  onReview: (view: "runs-live" | "runs-report") => void;
 }) {
   const [heading, detail] = guidance[hasDeliveryRetry ? "delivery" : failure.kind];
   const canRetryPhase = !hasDeliveryRetry
@@ -54,7 +54,7 @@ export function RunFailureGuidance({
             </button>
           )}
           {reviewLabel && (
-            <button type="button" className="rounded-md border border-border px-2 py-1 hover:bg-accent" onClick={() => onReview(failure.kind === "delivery" ? "loops" : "epics")}>
+            <button type="button" className="rounded-md border border-border px-2 py-1 hover:bg-accent" onClick={() => onReview(failure.kind === "delivery" ? "runs-report" : "runs-live")}>
               {reviewLabel}
             </button>
           )}

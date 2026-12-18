@@ -98,7 +98,17 @@ export interface LoopStatus {
   history: Loop[];
 }
 
-export type DetailTab = "board" | "overview" | "decisions" | "loops" | "epics" | "agent" | "graph";
+export type RunsSection = "plan" | "live" | "report";
+export type DetailTab =
+  | "board"
+  | "overview"
+  | "decisions"
+  | "loops"
+  | "epics"
+  | "agent"
+  | "graph"
+  | "runs"
+  | `runs-${RunsSection}`;
 
 export interface ProjectGitCommit {
   hash: string;

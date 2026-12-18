@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { PlanTonightWizard } from "./PlanTonightWizard";
 import { ProjectTaskDialog, ProjectTaskRow } from "./ProjectTaskCards";
 
-type BoardDestination = "epics" | "loops" | "overview" | "agent";
+type BoardDestination = "runs-live" | "loops" | "overview" | "agent";
 
 interface RunDraft {
   ids: string[];
@@ -23,7 +23,7 @@ interface RunDraft {
 function reviewDestination(kind: NonNullable<ProjectBoardCard["review"]>["kind"]): BoardDestination | undefined {
   if (kind === "resume") return "overview";
   if (kind === "active-loop") return "loops";
-  if (kind === "recovery" || kind === "link") return "epics";
+  if (kind === "recovery" || kind === "link") return "runs-live";
 }
 
 export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshing = false, onRefreshRun, onNavigate, onAsk, runDraftIds, setRunDraftIds }: {
@@ -156,7 +156,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
             <Plus size={14} aria-hidden /> Add task
           </Button>
           {hasSavedWork && onNavigate && (
-            <Button type="button" size="sm" variant="outline" onClick={() => onNavigate("epics")}>Open saved plan</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => onNavigate("runs-live")}>Open saved plan</Button>
           )}
           <button type="button" onClick={() => {
           refresh();
@@ -351,12 +351,12 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
           onSaved={() => {
             setPlannerSelection(null);
             onRefreshRun?.();
-            onNavigate?.("epics");
+            onNavigate?.("runs-live");
           }}
           onStarted={() => {
             setPlannerSelection(null);
             onRefreshRun?.();
-            onNavigate?.("agent");
+            onNavigate?.("runs-live");
           }}
         />
       )}
