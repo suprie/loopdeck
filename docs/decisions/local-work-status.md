@@ -8,6 +8,7 @@ Each fact now has one owner:
 |---|---|
 | Scope, acceptance criteria, stable loop IDs, decisions | Repository files |
 | Run progress, manual completion marks, PRD position on the Board | SQLite, shared by linked worktrees |
+| Standalone tasks, their checklists, and their agent attempts | SQLite, shared by linked worktrees |
 | Open, merged, or closed | GitHub, cached in SQLite with the time of the last check |
 
 ## Completion
@@ -38,4 +39,4 @@ Progress reads return cached state and start a background check at most once a m
 
 ## Limits
 
-Manual marks and PRD positions stay on one computer. Work without a marked or saved pull request needs a manual mark. Discovery reads the 200 most recent pull requests, and a merge into any base branch counts. Loops without an ID still use their PRD checkbox. Standalone Board tasks remain in `docs/tasks.md`. The quick-start action still reads the to-do list in `loops.md`, so its agent ticks that one step in the same commit as the work.
+Manual marks, PRD positions, and standalone tasks stay on one computer. Work without a marked or saved pull request needs a manual mark. Discovery reads the 200 most recent pull requests, and a merge into any base branch counts. Loops without an ID still use their PRD checkbox. The quick-start action still reads the to-do list in `loops.md`, so its agent ticks that one step in the same commit as the work.

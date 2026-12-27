@@ -1,6 +1,6 @@
 import { canResumeRun, isRecoveredPhase, isStoppedPhase } from "./lastRun.ts";
 import { sortEpics } from "./utils.ts";
-import type { Epic, Prd, PrdLoop, PrdPhase, PrdStatus, ProgressSnapshot, RunPhase, RunQueueStatus } from "../types";
+import type { Epic, LocalTaskPlacement, LocalTaskView, Prd, PrdLoop, PrdPhase, PrdStatus, ProgressSnapshot, RunPhase, RunQueueStatus } from "../types";
 
 export const boardColumns = [
   { id: "backlog", label: "Backlog", status: "backlog" },
@@ -19,6 +19,34 @@ export function canMoveBoardCard(card: ProjectBoardCard, column: BoardColumn) {
   if (card.column === "review" && (column === "backlog" || !card.nextPhase)) return false;
   if (card.review && card.review.kind !== "checklist") return false;
   return column !== "done" || card.canComplete;
+}
+
+const placementColumns: Record<LocalTaskPlacement, BoardColumn> = {
+  backlog: "backlog",
+  shortlist: "shortlist",
+  in_progress: "active",
+  done: "done",
+};
+
+function attemptColumn({ task, question }: Pick<LocalTaskView, "task" | "question">): BoardColumn | undefined {
+  const status = task.attempts[task.attempts.length - 1]?.status;
+  if (!status) return;
+  if (status === "running" && !question) return "active";
+  return status === "ready" ? "review" : "attention";
+}
+
+export function taskColumn(view: Pick<LocalTaskView, "task" | "question">): BoardColumn {
+  const { placement, attempts } = view.task;
+  const running = attempts[attempts.length - 1]?.status === "running";
+  if (placement === "done" && !running) return "done";
+  return attemptColumn(view) ?? placementColumns[placement];
+}
+
+export function taskPlacementFor(view: Pick<LocalTaskView, "task" | "question">, column: BoardColumn): LocalTaskPlacement | undefined {
+  const { attempts } = view.task;
+  if (column === taskColumn(view) || attempts[attempts.length - 1]?.status === "running") return;
+  if (attempts.length > 0 && column !== "done") return column === attemptColumn(view) ? "backlog" : undefined;
+  return (Object.keys(placementColumns) as LocalTaskPlacement[]).find(placement => placementColumns[placement] === column);
 }
 
 type PlanningReview = {

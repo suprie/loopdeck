@@ -21,6 +21,11 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+pub(crate) mod board;
+mod import;
+
+use board::{Check, Placement};
+
 const DOCUMENT: &str = "local_tasks_v1";
 const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -61,22 +66,72 @@ struct Attempt {
 pub(crate) struct LocalTask {
     id: String,
     prompt: String,
-    base: String,
+    #[serde(default)]
+    placement: Placement,
+    #[serde(default)]
+    checklist: Vec<Check>,
+    base: Option<String>,
     check: Option<Vec<String>>,
     worktree: PathBuf,
     branch: String,
     attempts: Vec<Attempt>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct TaskStore {
+    imported_board_tasks: Option<usize>,
+    tasks: Vec<LocalTask>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredTasks {
+    Current(TaskStore),
+    Legacy(Vec<LocalTask>),
+}
+
+impl TaskStore {
+    fn find(&mut self, id: &str) -> Result<&mut LocalTask, AppError> {
+        self.tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| task_error("This task is no longer available."))
+    }
+}
+
 impl LocalTask {
+    fn saved(id: String, prompt: String, check: Option<Vec<String>>, directory: &Path) -> Self {
+        Self {
+            branch: format!("loopdeck/task-{id}"),
+            worktree: directory.join("worktree"),
+            id,
+            prompt,
+            placement: Placement::default(),
+            checklist: Vec::new(),
+            base: None,
+            check,
+            attempts: Vec::new(),
+        }
+    }
+
+    fn latest(&self) -> Option<&Attempt> {
+        self.attempts.last()
+    }
+
+    fn base(&self) -> Result<&str, AppError> {
+        self.base
+            .as_deref()
+            .ok_or_else(|| task_error("This task has not started."))
+    }
+
     fn last(&self) -> &Attempt {
-        self.attempts.last().expect("a saved task has an attempt")
+        self.attempts.last().expect("a started task has an attempt")
     }
 
     fn last_mut(&mut self) -> &mut Attempt {
         self.attempts
             .last_mut()
-            .expect("a saved task has an attempt")
+            .expect("a started task has an attempt")
     }
 
     fn activity_path(&self) -> PathBuf {
@@ -132,6 +187,13 @@ pub(crate) struct TaskView {
 }
 
 #[derive(Serialize)]
+pub(crate) struct TaskList {
+    tasks: Vec<TaskView>,
+    imported_board_tasks: Option<usize>,
+    import_error: Option<String>,
+}
+
+#[derive(Serialize)]
 struct TaskQuestion {
     request_id: String,
     questions: Vec<AskUserQuestionSpec>,
@@ -168,51 +230,66 @@ fn directory(root: &Path, id: &str) -> Result<PathBuf, AppError> {
         .ok_or_else(|| task_error("The app data directory is unavailable."))
 }
 
-async fn read(root: &Path) -> Result<Vec<LocalTask>, AppError> {
+async fn read(root: &Path) -> Result<TaskStore, AppError> {
     let contents = operational_store::load_current_document_async(root, DOCUMENT).await?;
     decode(contents.as_deref())
 }
 
-fn decode(value: Option<&str>) -> Result<Vec<LocalTask>, AppError> {
-    let tasks: Vec<LocalTask> = serde_json::from_str(value.unwrap_or("[]"))
+fn decode(value: Option<&str>) -> Result<TaskStore, AppError> {
+    let Some(value) = value else {
+        return Ok(TaskStore::default());
+    };
+    let stored = serde_json::from_str(value)
         .map_err(|error| AppError::OperationalStore(error.to_string()))?;
-    if tasks.iter().any(|task| task.attempts.is_empty()) {
-        return Err(task_error("A saved task is missing its attempt history."));
-    }
-    Ok(tasks)
+    Ok(match stored {
+        StoredTasks::Current(store) => store,
+        StoredTasks::Legacy(tasks) => TaskStore {
+            tasks,
+            ..TaskStore::default()
+        },
+    })
 }
 
 async fn update(
     root: &Path,
-    edit: impl FnOnce(&mut Vec<LocalTask>) -> Result<(), AppError> + Send + 'static,
+    edit: impl FnOnce(&mut TaskStore) -> Result<(), AppError> + Send + 'static,
 ) -> Result<(), AppError> {
     operational_store::update_current_document_async(root, DOCUMENT, move |prior| {
-        let mut tasks = decode(prior)?;
-        edit(&mut tasks)?;
-        serde_json::to_string(&tasks).map_err(|error| AppError::OperationalStore(error.to_string()))
+        let mut store = decode(prior)?;
+        edit(&mut store)?;
+        serde_json::to_string(&store).map_err(|error| AppError::OperationalStore(error.to_string()))
     })
     .await
 }
 
 async fn get(root: &Path, id: &str) -> Result<LocalTask, AppError> {
-    read(root)
-        .await?
-        .into_iter()
-        .find(|task| task.id == id)
-        .ok_or_else(|| task_error("This task is no longer available."))
+    read(root).await?.find(id).cloned()
 }
 
 async fn save(root: &Path, task: &LocalTask) -> Result<(), AppError> {
-    let task = task.clone();
-    update(root, move |tasks| {
-        let previous = tasks
-            .iter_mut()
-            .find(|item| item.id == task.id)
-            .ok_or_else(|| task_error("This task is no longer available."))?;
-        *previous = task;
+    let id = task.id.clone();
+    let attempt = task.last().clone();
+    update(root, move |store| {
+        let task = store.find(&id)?;
+        match task.attempts.iter_mut().find(|item| item.id == attempt.id) {
+            Some(previous) => *previous = attempt,
+            None => task.attempts.push(attempt),
+        }
         Ok(())
     })
     .await
+}
+
+async fn import_board_tasks(root: &Path) -> Result<(), AppError> {
+    if read(root).await?.imported_board_tasks.is_some() {
+        return Ok(());
+    }
+    let imported = import::read(root)?;
+    if imported.is_empty() {
+        return Ok(());
+    }
+    let project = root.to_path_buf();
+    update(root, move |store| import::merge(&project, store, imported)).await
 }
 
 struct WorkerLease(File);
@@ -241,7 +318,7 @@ fn lease(path: &Path) -> Result<Option<WorkerLease>, AppError> {
 }
 
 async fn reconcile(root: &Path, task: &mut LocalTask) -> Result<(), AppError> {
-    if task.last().status != Status::Running {
+    if task.latest().map(|attempt| attempt.status) != Some(Status::Running) {
         return Ok(());
     }
     let Some(_lease) = lease(task.directory())? else {
@@ -273,11 +350,15 @@ pub(crate) async fn list_local_tasks(
     path: String,
     runtime: State<'_, TaskRuntime>,
     state: State<'_, AppState>,
-) -> Result<Vec<TaskView>, AppError> {
+) -> Result<TaskList, AppError> {
     let root = resolve_root(&state, &path)?;
-    let mut tasks = read(&root).await?;
-    let mut result = Vec::with_capacity(tasks.len());
-    for mut task in tasks.drain(..).rev() {
+    let import_error = import_board_tasks(&root)
+        .await
+        .err()
+        .map(|error| error.to_string());
+    let store = read(&root).await?;
+    let mut result = Vec::with_capacity(store.tasks.len());
+    for mut task in store.tasks.into_iter().rev() {
         reconcile(&root, &mut task).await?;
         let live = runtime
             .0
@@ -286,7 +367,10 @@ pub(crate) async fn list_local_tasks(
             .get(&task.id)
             .cloned();
         let mut question = None;
-        if let Some(live) = live.filter(|_| task.last().status == Status::Running) {
+        if let Some(live) = live.filter(|_| {
+            task.latest()
+                .is_some_and(|attempt| attempt.status == Status::Running)
+        }) {
             if let Ok(events) = live.activity.lock() {
                 task.last_mut().activity = events.clone();
             }
@@ -300,7 +384,9 @@ pub(crate) async fn list_local_tasks(
                     });
             }
         }
-        let retained_files = (task.last().status == Status::Stopped)
+        let retained_files = task
+            .latest()
+            .is_some_and(|attempt| attempt.status == Status::Stopped)
             .then(|| {
                 validate_worktree(&root, &task)
                     .ok()
@@ -313,22 +399,21 @@ pub(crate) async fn list_local_tasks(
             retained_files,
         });
     }
-    Ok(result)
+    Ok(TaskList {
+        tasks: result,
+        imported_board_tasks: store.imported_board_tasks,
+        import_error,
+    })
 }
 
 #[tauri::command]
-pub(crate) async fn launch_local_task(
-    app: tauri::AppHandle,
-    runtime: State<'_, TaskRuntime>,
+pub(crate) async fn save_local_task(
     state: State<'_, AppState>,
     path: String,
     prompt: String,
     check: Option<String>,
-) -> Result<(), AppError> {
-    let prompt = prompt.trim();
-    if prompt.is_empty() || prompt.chars().count() > 16_000 {
-        return Err(task_error("Enter a task between 1 and 16,000 characters."));
-    }
+) -> Result<String, AppError> {
+    let prompt = board::valid_prompt(&prompt)?;
     if check.as_ref().is_some_and(|command| command.len() > 4096) {
         return Err(task_error("The check command is too long."));
     }
@@ -346,27 +431,50 @@ pub(crate) async fn launch_local_task(
         return Err(task_error("Enter an executable for the check."));
     }
     let root = resolve_root(&state, &path)?;
-    let base = git::head_commit(&root)
-        .ok_or_else(|| task_error("Start from a Git repository with a commit."))?;
     let id = Uuid::new_v4().to_string();
-    let directory = directory(&root, &id)?;
-    let guard = lease(&directory)?.ok_or_else(|| task_error("This task is already running."))?;
-    let task = LocalTask {
-        branch: format!("loopdeck/task-{id}"),
-        id,
-        prompt: prompt.into(),
-        base,
-        check,
-        worktree: directory.join("worktree"),
-        attempts: vec![Attempt::new("Preparing isolated worktree")],
-    };
-    let saved = task.clone();
-    update(&root, move |tasks| {
-        tasks.push(saved);
+    let task = LocalTask::saved(id.clone(), prompt, check, &directory(&root, &id)?);
+    update(&root, move |store| {
+        store.tasks.push(task);
         Ok(())
     })
     .await?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub(crate) async fn start_local_task(
+    app: tauri::AppHandle,
+    runtime: State<'_, TaskRuntime>,
+    state: State<'_, AppState>,
+    path: String,
+    id: String,
+) -> Result<(), AppError> {
+    let root = resolve_root(&state, &path)?;
+    let (task, guard) = prepare_start(&root, &id).await?;
     spawn(app, &runtime, root, task, guard, false)
+}
+
+async fn prepare_start(root: &Path, id: &str) -> Result<(LocalTask, WorkerLease), AppError> {
+    let task = get(root, id).await?;
+    board::valid_prompt(&task.prompt)?;
+    let base = git::head_commit(root)
+        .ok_or_else(|| task_error("Start from a Git repository with a commit."))?;
+    let guard =
+        lease(task.directory())?.ok_or_else(|| task_error("This task is already running."))?;
+    let started = id.to_owned();
+    update(root, move |store| {
+        let task = store.find(&started)?;
+        if !task.attempts.is_empty() {
+            return Err(task_error("This task has already started."));
+        }
+        task.base = Some(base);
+        task.placement = Placement::Backlog;
+        task.attempts
+            .push(Attempt::new("Preparing isolated worktree"));
+        Ok(())
+    })
+    .await?;
+    Ok((get(root, id).await?, guard))
 }
 
 #[tauri::command]
@@ -384,7 +492,10 @@ pub(crate) async fn retry_local_task(
     let guard =
         lease(task.directory())?.ok_or_else(|| task_error("This task is still running."))?;
     task = get(&root, &id).await?;
-    let checks_only = task.last().model_completed;
+    let last = task
+        .latest()
+        .ok_or_else(|| task_error("This task has not started."))?;
+    let checks_only = last.model_completed;
     if !matches!(
         task.last().status,
         Status::Stopped | Status::ChecksNeedAttention
@@ -410,14 +521,21 @@ pub(crate) async fn retry_local_task(
     } else {
         None
     };
-    task.attempts.push(Attempt::new(if checks_only {
+    let mut attempt = Attempt::new(if checks_only {
         "Preparing to rerun checks"
     } else {
         "Preparing saved worktree"
-    }));
-    task.last_mut().model_completed = checks_only;
-    task.last_mut().session_id = session_id;
-    save(&root, &task).await?;
+    });
+    attempt.model_completed = checks_only;
+    attempt.session_id = session_id;
+    task.attempts.push(attempt.clone());
+    update(&root, move |store| {
+        let task = store.find(&id)?;
+        task.placement = Placement::Backlog;
+        task.attempts.push(attempt);
+        Ok(())
+    })
+    .await?;
     spawn(app, &runtime, root, task, guard, checks_only)
 }
 
@@ -601,7 +719,7 @@ async fn drive(
         if checks_only {
             return Err(task_error("The saved worktree is missing."));
         }
-        git::worktree_add_from(root, &task.worktree, &task.branch, &task.base)
+        git::worktree_add_from(root, &task.worktree, &task.branch, task.base()?)
             .map_err(task_error)?;
     }
     validate_worktree(root, task)?;
@@ -706,7 +824,7 @@ async fn run_codex_with_binary(
     };
     let prompt = format!(
         "Work on the task below in this isolated worktree. Leave the changes here for review. Do not push, open a pull request, or update Selasar execution bookkeeping. Ask for input if you cannot proceed without a decision.\n\n{}",
-        task.prompt
+        board::agent_request(root, &task.id).await?
     );
     let token_budget = TokenBudget::new(crate::limits::DEFAULT_RUN_PHASE_TOKEN_CAP);
     let response = session
@@ -765,7 +883,7 @@ async fn close_session<T>(
 async fn verify(root: &Path, task: &mut LocalTask, live: &LiveAttempt) -> Result<(), AppError> {
     validate_worktree(root, task)?;
     let mut tree = snapshot(task)?;
-    let base_tree = git::checked(root, &["rev-parse", &format!("{}^{{tree}}", task.base)])
+    let base_tree = git::checked(root, &["rev-parse", &format!("{}^{{tree}}", task.base()?)])
         .map_err(task_error)?;
     let base_tree = base_tree.trim();
     if tree == base_tree {
@@ -903,9 +1021,8 @@ pub(crate) async fn local_task_diff(
     let root = resolve_root(&state, &path)?;
     let task = get(&root, &id).await?;
     let tree = task
-        .last()
-        .tree
-        .as_ref()
+        .latest()
+        .and_then(|attempt| attempt.tree.as_ref())
         .ok_or_else(|| task_error("There is no saved diff for this attempt."))?;
     let binary = crate::binary::git()?;
     let mut child = std::process::Command::new(binary)
@@ -916,7 +1033,7 @@ pub(crate) async fn local_task_diff(
             "--no-textconv",
             "--no-color",
             "--no-renames",
-            &task.base,
+            task.base()?,
             tree,
             "--",
         ])

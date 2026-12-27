@@ -303,11 +303,27 @@ export interface LocalTaskAttempt {
   session_id: string | null;
 }
 
+export type LocalTaskPlacement = "backlog" | "shortlist" | "in_progress" | "done";
+
+export type LocalTaskEdit =
+  | { kind: "set_prompt"; prompt: string }
+  | { kind: "move"; placement: LocalTaskPlacement }
+  | { kind: "add_check"; title: string }
+  | { kind: "set_check"; index: number; title: string; checked: boolean };
+
+export interface LocalTaskList {
+  tasks: LocalTaskView[];
+  imported_board_tasks: number | null;
+  import_error: string | null;
+}
+
 export interface LocalTaskView {
   task: {
     id: string;
     prompt: string;
-    base: string;
+    placement: LocalTaskPlacement;
+    checklist: { title: string; checked: boolean }[];
+    base: string | null;
     check: string[] | null;
     worktree: string;
     attempts: LocalTaskAttempt[];

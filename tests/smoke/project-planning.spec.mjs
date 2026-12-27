@@ -86,19 +86,43 @@ test.beforeEach(async ({ page }) => {
           case "toggle_prd_loop":
             sessionStorage.setItem(`prd-check:${args.path}:${args.loopId}`, String(args.checked));
             return args.checked;
-          case "list_project_tasks":
-            return JSON.parse(sessionStorage.getItem(`tasks:${args.path}`) ?? "[]");
-          case "edit_project_task": {
+          case "list_local_tasks":
+            return {
+              tasks: JSON.parse(sessionStorage.getItem(`tasks:${args.path}`) ?? "[]"),
+              imported_board_tasks: window.smokeImportedTasks ?? null,
+              import_error: null,
+            };
+          case "save_local_task":
+          case "start_local_task":
+          case "edit_local_task":
+          case "delete_local_task": {
             const key = `tasks:${args.path}`;
-            const tasks = JSON.parse(sessionStorage.getItem(key) ?? "[]");
-            const edit = args.edit;
-            const task = tasks.find(entry => entry.id === edit.id);
-            if (edit.kind === "create") tasks.push({ id: crypto.randomUUID(), title: edit.title, status: "backlog", checklist: [] });
-            if (edit.kind === "set_status") task.status = edit.status;
-            if (edit.kind === "add_check") task.checklist.push({ title: edit.title, checked: false });
-            if (edit.kind === "set_check") task.checklist[edit.index].checked = edit.checked;
+            let tasks = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+            const view = tasks.find(({ task }) => task.id === args.id);
+            const id = crypto.randomUUID();
+            if (command === "save_local_task") {
+              tasks.unshift({
+                task: { id, prompt: args.prompt.trim(), placement: "backlog", checklist: [], base: null, check: null, worktree: "/tasks/worktree", attempts: [] },
+                question: null,
+                retained_files: null,
+              });
+            } else if (command === "start_local_task") {
+              if (window.smokeStartFails) throw { message: "Start from a Git repository with a commit." };
+              view.task.attempts.push({
+                id: "attempt", status: "running", reason: null, summary: null, check_output: null, tree: null, model_completed: false, session_id: null,
+                activity: [{ at: "2026-03-01T00:00:00Z", message: "Starting Codex" }],
+              });
+            } else if (command === "delete_local_task") {
+              tasks = tasks.filter(entry => entry !== view);
+            } else {
+              const { edit } = args;
+              if (edit.kind === "set_prompt") view.task.prompt = edit.prompt.trim();
+              if (edit.kind === "move") view.task.placement = edit.placement;
+              if (edit.kind === "add_check") view.task.checklist.push({ title: edit.title, checked: false });
+              if (edit.kind === "set_check") view.task.checklist[edit.index].checked = edit.checked;
+            }
             sessionStorage.setItem(key, JSON.stringify(tasks));
-            return tasks;
+            return command === "save_local_task" ? id : null;
           }
           case "set_prd_status":
             if (args.epicSlug !== "repo-insights" || args.prdFilename !== "prd-branch-summary.md") throw new Error("Unexpected PRD");
@@ -230,13 +254,13 @@ test("opens the board, shows the next unfinished phase, and remembers the shortl
 
 test("tracks standalone tasks and PRD checks on the same board", async ({ page }) => {
   await page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: /Project 01/ }).click();
-  await page.getByRole("button", { name: "Add task", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add task" });
-  await dialog.getByLabel("Task title").fill("Test onboarding");
-  await dialog.getByRole("button", { name: "Add task" }).click();
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New task" });
+  await dialog.getByLabel("What needs doing?").fill("Test onboarding");
+  await dialog.getByRole("button", { name: "Save for later" }).click();
   const board = page.getByRole("region", { name: "Board swimlanes" });
   const status = board.getByRole("combobox", { name: "Status for Test onboarding" });
-  await status.selectOption("in_progress");
+  await status.selectOption("active");
   const task = board.locator('[data-column="active"]').getByRole("button", { name: "Test onboarding" });
   await task.click();
   const detail = page.getByRole("dialog", { name: "Test onboarding" });
@@ -257,6 +281,67 @@ test("tracks standalone tasks and PRD checks on the same board", async ({ page }
   await expect(prd.getByRole("button", { name: /Review run/ })).toHaveCount(0);
   await checkbox.uncheck();
   await expect(checkbox).not.toBeChecked();
+});
+
+test("keeps an idea until its agent starts, then follows the agent", async ({ page }) => {
+  const openProject = () => page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: /Project 01/ }).click();
+  await openProject();
+  const board = page.getByRole("region", { name: "Board swimlanes" });
+  const cardIn = (column, name) => board.locator(`[data-column="${column}"]`).getByRole("button", { name });
+  const newTask = page.getByRole("dialog", { name: "New task" });
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await newTask.getByLabel("What needs doing?").fill("Fix the login typo");
+  await newTask.getByRole("button", { name: "Close" }).click();
+  await page.goto("/");
+  await openProject();
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await expect(newTask.getByLabel("What needs doing?")).toHaveValue("Fix the login typo");
+  await page.evaluate(() => { window.smokeStartFails = true; });
+  await newTask.getByRole("button", { name: "Start now" }).click();
+
+  const detail = page.getByRole("dialog", { name: /Fix the/ });
+  await expect(detail.getByRole("alert")).toContainText("Git repository with a commit");
+  await detail.getByRole("textbox", { name: /^Task/ }).fill("Fix the signup typo");
+  await detail.getByRole("button", { name: "Close" }).click();
+  await expect(cardIn("backlog", "Fix the signup typo")).toBeVisible();
+  await cardIn("backlog", "Fix the signup typo").dragTo(board.locator('tr', { hasText: "Tasks" }).locator('[data-column="shortlist"]'));
+  await expect(cardIn("shortlist", "Fix the signup typo")).toBeVisible();
+
+  await page.evaluate(() => { window.smokeStartFails = false; });
+  await cardIn("shortlist", "Fix the signup typo").click();
+  await detail.getByRole("button", { name: "Start with Codex" }).click();
+  await expect(detail.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expect(detail.getByRole("textbox", { name: /^Task/ })).toHaveCount(0);
+  await detail.getByRole("button", { name: "Close" }).click();
+  await expect(cardIn("active", "Fix the signup typo")).toBeVisible();
+  await expect(board.getByRole("combobox", { name: "Status for Fix the signup typo" })).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const key = "tasks:/projects/project-01";
+    const tasks = JSON.parse(sessionStorage.getItem(key));
+    tasks[0].task.attempts[0].status = "ready";
+    sessionStorage.setItem(key, JSON.stringify(tasks));
+  });
+  await expect(cardIn("review", "Fix the signup typo")).toBeVisible({ timeout: 8000 });
+  await board.getByRole("combobox", { name: "Status for Fix the signup typo" }).selectOption("done");
+  await expect(cardIn("done", "Fix the signup typo")).toBeVisible();
+});
+
+test("explains the task import once and deletes an idea after confirmation", async ({ page }) => {
+  await page.evaluate(() => { window.smokeImportedTasks = 2; });
+  await page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: /Project 01/ }).click();
+  const notice = page.getByText(/Imported 2 tasks from/);
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await page.getByRole("dialog").getByLabel("What needs doing?").fill("Forget me");
+  await page.getByRole("dialog").getByRole("button", { name: "Save for later" }).click();
+  const card = page.getByRole("region", { name: "Board swimlanes" }).getByRole("button", { name: "Forget me" });
+  await card.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm delete" }).click();
+  await expect(card).toHaveCount(0);
 });
 
 test("follows a pull request from review to done without editing the PRD", async ({ page }) => {

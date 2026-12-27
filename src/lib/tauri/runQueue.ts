@@ -17,7 +17,8 @@ import type {
   RunRecoveryReview,
   RunWorktreeDiff,
   StallPolicy,
-  LocalTaskView,
+  LocalTaskEdit,
+  LocalTaskList,
   LocalTaskDiff,
 } from "../../types/runQueue";
 
@@ -197,12 +198,24 @@ export async function skipPhaseInterview(
   return invoke<RunPlan>("skip_phase_interview", { path, executionId });
 }
 
-export function listLocalTasks(path: string): Promise<LocalTaskView[]> {
+export function listLocalTasks(path: string): Promise<LocalTaskList> {
   return invoke("list_local_tasks", { path });
 }
 
-export function launchLocalTask(path: string, prompt: string, check?: string): Promise<void> {
-  return invoke("launch_local_task", { path, prompt, check });
+export function saveLocalTask(path: string, prompt: string, check?: string): Promise<string> {
+  return invoke("save_local_task", { path, prompt, check });
+}
+
+export function startLocalTask(path: string, id: string): Promise<void> {
+  return invoke("start_local_task", { path, id });
+}
+
+export function editLocalTask(path: string, id: string, edit: LocalTaskEdit): Promise<void> {
+  return invoke("edit_local_task", { path, id, edit });
+}
+
+export function deleteLocalTask(path: string, id: string): Promise<void> {
+  return invoke("delete_local_task", { path, id });
 }
 
 export function retryLocalTask(path: string, id: string, resume = false): Promise<void> {

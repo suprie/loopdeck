@@ -3,14 +3,15 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRight, Plus, RefreshCw, Search } from "lucide-react";
 import { useProjectBoard, useProjectBoardMutations } from "../../hooks/useProjectBoard";
 import { useProjectTasks } from "../../hooks/useProjectTasks";
-import { boardColumns, canMoveBoardCard, projectPlanning, type BoardColumn, type ProjectBoardCard } from "../../lib/projectPlanning";
-import type { Epic, Prd, PrdLoop, PrdPhase, ProgressSnapshot, ProjectTaskEdit, RunQueueStatus } from "../../types";
+import { boardColumns, canMoveBoardCard, projectPlanning, taskColumn, taskPlacementFor, type BoardColumn, type ProjectBoardCard } from "../../lib/projectPlanning";
+import type { Epic, Prd, PrdLoop, PrdPhase, LocalTaskView, ProgressSnapshot, RunQueueStatus } from "../../types";
+import { editLocalTask } from "../../lib/tauri";
 import { formatLoopCounts, hasConfirmedPullRequest } from "../../lib/utils";
 import { ExternalLink } from "../shared/ExternalLink";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 import { PlanTonightWizard } from "./PlanTonightWizard";
-import { ProjectTaskDialog, ProjectTaskRow } from "./ProjectTaskCards";
+import { NewTaskDialog, ProjectTaskDialog, ProjectTaskRow, taskTitle } from "./ProjectTaskCards";
 
 type BoardDestination = "runs-live" | "loops" | "overview" | "agent";
 
@@ -44,6 +45,12 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
   const taskBoard = useProjectTasks(projectPath, revision);
   const [taskDialog, setTaskDialog] = useState<string | null>(null);
   const taskTrigger = useRef<HTMLButtonElement>(null);
+  const [taskNotice, setTaskNotice] = useState<string>();
+  const importNoticeKey = `loopdeck:task-import-seen:${projectPath}`;
+  const [importSeen, setImportSeen] = useState(() => {
+    try { return localStorage.getItem(importNoticeKey) === "true"; } catch { return false; }
+  });
+  const importedTasks = taskBoard.list?.imported_board_tasks;
   const [query, setQuery] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [selection, setSelection] = useState<string | null>(null);
@@ -113,10 +120,20 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
   const highlighted = upNext ?? review?.card;
   const unmatchedDestination = review && !highlighted ? reviewDestination(review.review.kind) : undefined;
   const search = query.trim().toLowerCase();
-  const tasks = taskBoard.tasks ?? [];
-  const visibleTasks = tasks.filter(task => (showDone || task.status !== "done") && task.title.toLowerCase().includes(search));
-  const selectedTask = tasks.find(task => task.id === taskDialog);
-  const doneCount = projectCards.filter((card) => card.column === "done").length + tasks.filter(task => task.status === "done").length;
+  const tasks = taskBoard.list?.tasks ?? [];
+  const visibleTasks = tasks.filter(view => (showDone || taskColumn(view) !== "done") && view.task.prompt.toLowerCase().includes(search));
+  const selectedTask = tasks.find(({ task }) => task.id === taskDialog);
+  const taskDialogProps = {
+    projectPath,
+    disabled: taskBoard.saving || !!taskBoard.loadError,
+    error: taskBoard.editError ?? taskBoard.loadError,
+    mutate: taskBoard.mutate,
+    onClose: () => setTaskDialog(null),
+    onRestoreFocus: () => {
+      (document.getElementById(`project-task-${taskDialog}`) ?? taskTrigger.current ?? searchInput.current)?.focus();
+    },
+  };
+  const doneCount = projectCards.filter((card) => card.column === "done").length + tasks.filter(view => taskColumn(view) === "done").length;
   const visibleLanes = lanes.map((lane) => ({
     ...lane,
     cards: lane.cards.filter((card) => (showDone || card.column !== "done") &&
@@ -141,12 +158,13 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
     });
   }
 
-  async function editTask(change: ProjectTaskEdit) {
-    const saved = await taskBoard.edit(change);
-    if (saved && change.kind === "set_status" && change.status === "done") {
-      setShowDone(true);
-    }
-    return saved;
+  async function moveTask(view: LocalTaskView, column: BoardColumn) {
+    const placement = taskPlacementFor(view, column);
+    if (!placement) return;
+    const moved = await taskBoard.mutate(() => editLocalTask(projectPath, view.task.id, { kind: "move", placement }));
+    if (!moved) return;
+    setTaskNotice(`${taskTitle(view)} moved to ${boardColumns.find(({ id }) => id === column)?.label}.`);
+    if (column === "done") setShowDone(true);
   }
 
   return (
@@ -154,9 +172,9 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="project-board-title" className="font-display text-2xl">Planning board</h2>
         <div className="flex flex-wrap gap-2">
-          <Button ref={taskTrigger} type="button" size="sm" disabled={taskBoard.saving || !!taskBoard.loadError || !taskBoard.tasks}
+          <Button ref={taskTrigger} type="button" size="sm" disabled={taskBoard.saving || !!taskBoard.loadError || !taskBoard.list}
             onClick={() => { taskBoard.clearEditError(); setTaskDialog("new"); }}>
-            <Plus size={14} aria-hidden /> Add task
+            <Plus size={14} aria-hidden /> New task
           </Button>
           {hasSavedWork && onNavigate && (
             <Button type="button" size="sm" variant="outline" onClick={() => onNavigate("runs-live")}>Open saved plan</Button>
@@ -179,12 +197,25 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
       {moveError && !selected && !selectedEpic && <p role="alert" className="mt-3 text-sm text-destructive">{moveError}</p>}
       {taskBoard.loadError && <p role="alert" className="mt-3 text-sm text-destructive">Couldn’t load tasks. {taskBoard.loadError}</p>}
       {taskBoard.editError && !taskDialog && <p role="alert" className="mt-3 text-sm text-destructive">{taskBoard.editError}</p>}
+      {taskBoard.list?.import_error && <p role="alert" className="mt-3 break-words text-sm text-destructive">
+        Couldn’t import your earlier tasks. {taskBoard.list.import_error}
+      </p>}
+      {!!importedTasks && !importSeen && (
+        <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-card px-3 py-2 text-sm">
+          <p>Imported {importedTasks} {importedTasks === 1 ? "task" : "tasks"} from <code>docs/tasks.md</code>. You can delete that file once your other computers have imported it too.</p>
+          <Button type="button" variant="ghost" size="sm" onClick={() => {
+            setImportSeen(true);
+            try { localStorage.setItem(importNoticeKey, "true"); } catch {}
+          }}>Dismiss</Button>
+        </div>
+      )}
       <p role="status" className="sr-only">{moveNotice}</p>
+      <p role="status" className="sr-only">{taskNotice}</p>
       {!error && !data && <p role="status" className="mt-4 text-sm text-muted-foreground">Loading project planning…</p>}
       {data && !error && !runFailed && !recommendationsReady && <p role="status" className="mt-4 text-sm text-muted-foreground">
         Checking progress and run status…
       </p>}
-      {(data || taskBoard.tasks) && <>
+      {(data || taskBoard.list) && <>
         {highlighted && (
           <button type="button" onClick={() => inspectCard(highlighted.id)}
             className="mt-4 flex w-full items-center justify-between gap-3 rounded-lg border border-primary/25 bg-accent px-4 py-3 text-left hover:border-primary">
@@ -239,7 +270,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
         </div>
         {visibleLanes.length === 0 && visibleTasks.length === 0 ? (
           <p className="rounded-lg border border-border p-5 text-sm text-muted-foreground">
-            {search ? "No work matches your search." : doneCount ? "There’s no open work on this board. Show completed to see finished work." : "Add a task to start planning."}
+            {search ? "No work matches your search." : doneCount ? "There’s no open work on this board. Show completed to see finished work." : "Add a task to get an idea out of your head."}
           </p>
         ) : (
           <div tabIndex={0} role="region" aria-label="Board swimlanes" className="overflow-x-auto rounded-lg border border-border focus-visible:outline-2 focus-visible:outline-ring">
@@ -252,7 +283,8 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
               </thead>
               <tbody>
                 {visibleTasks.length > 0 && (
-                  <ProjectTaskRow tasks={visibleTasks} disabled={taskBoard.saving || !!taskBoard.loadError} edit={editTask}
+                  <ProjectTaskRow tasks={visibleTasks} disabled={taskBoard.saving || !!taskBoard.loadError}
+                    onMove={(view, column) => void moveTask(view, column)}
                     onSelect={id => { taskBoard.clearEditError(); setTaskDialog(id); }} />
                 )}
                 {visibleLanes.map(({ epic, cards }) => (
@@ -315,13 +347,8 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
           </div>
         )}
       </>}
-      {(taskDialog === "new" || selectedTask) && (
-        <ProjectTaskDialog key={taskDialog} task={selectedTask} creating={taskDialog === "new"}
-          disabled={taskBoard.saving || !!taskBoard.loadError} error={taskBoard.editError ?? taskBoard.loadError} edit={editTask}
-          onClose={() => setTaskDialog(null)} onRestoreFocus={() => {
-            (document.getElementById(`project-task-${taskDialog}`) ?? taskTrigger.current ?? searchInput.current)?.focus();
-          }} />
-      )}
+      {taskDialog === "new" && <NewTaskDialog {...taskDialogProps} onSaved={setTaskDialog} />}
+      {selectedTask && <ProjectTaskDialog key={taskDialog} {...taskDialogProps} view={selectedTask} refresh={taskBoard.refresh} />}
       <Dialog open={!!(selected || selectedEpic)} onOpenChange={(open) => { if (!open) setSelection(null); }}>
         {(selected || selectedEpic) && (
           <DialogContent key={selection} className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden"
