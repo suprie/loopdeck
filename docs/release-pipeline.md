@@ -139,7 +139,9 @@ which attaches each artifact to a **GitHub Release** named after the tag.
 
 1. **Confirm `main` is green.** The Gate A CI (`.github/workflows/ci.yml`)
    runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`,
-   `npm ci`, `npm run build` on macOS. Do not tag over a red CI.
+   `npm ci`, `npm run build`. Pushes and PRs run on Ubuntu only; macOS runs daily and
+   on demand. Before tagging, start the CI workflow manually on `main` and wait
+   for its macOS job to pass on the commit you will tag. Do not tag over a red CI.
 2. **Bump the version** in all three files (§2) in one commit.
 3. **Build locally** (`npm run tauri build`) and **run the smoke test**
    (`scripts/smoke-test-release.sh` against the local build — §6). Do not tag
