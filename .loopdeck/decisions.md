@@ -2,32 +2,6 @@
 
 _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 
-## 2026-10-14 — Transition edges are pure and terminal attempts are immutable
-- **Status**: accepted
-- **Context**: Phase 2 needs one transition contract across interactive, queued, multi-agent, decision, and delivery state before persistence migration.
-- **Consequences**: `src-tauri/src/transition.rs` owns allowed edges and structured invalid-transition errors; restart reconciliation now routes `running → interrupted` through it, while retries create new attempts.
-
-## 2026-10-10 — Use write-capable Codex policy for unattended runs
-- **Status**: accepted
-- **Context**: Unattended Codex turns used read-only sandboxing with on-request approval, so Cargo could wait for a host popup that the worker UI could not show.
-- **Consequences**: Autonomous turns use `workspaceWrite` with `approvalPolicy: on-request`; interactive turns retain read-only approval cards, while all requests remain subject to LoopDeck's destructive-command floor.
-
-## 2026-10-30 — Central operational snapshots and queued-loop continuation
-- **Status**: accepted
-- **Context**: Interrupted queued runs lost execution continuity, and worktree-local YAML could diverge.
-- **Consequences**: Run plans and execution snapshots now use per-user SQLite; continuation retains worktrees, checkpoints, diagnostics, and completed phases.
-- **Detail**: docs/epics/execution-foundations/operational-recovery.md
-
-## 2026-10-30 — Shared ASD-STE100 writing guidance
-- **Status**: accepted
-- **Context**: Agent explanations should use short sentences and consistent terms.
-- **Consequences**: Claude and Codex receive shared writing guidance at session creation; code, literal content, and required output formats remain unchanged.
-
-## 2026-10-30 — Surface Codex delegation as worker activity
-- **Status**: accepted
-- **Context**: Codex collaboration items were ignored, leaving a busy parent session with no visible delegated activity.
-- **Consequences**: Both event paths and persisted transcripts retain collaboration call starts/results, model, child IDs, prompts, and reported child states. A completed collaboration call does not imply a completed child task or parent turn. Child transcripts are not subscribed by this change.
-
 ## 2026-10-30 — Edit budgets on stopped run plans
 - **Status**: accepted
 - **Context**: A phase stopped by its token or time limit needs a higher budget without replacing the run plan.
@@ -133,3 +107,9 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Status**: accepted
 - **Context**: The drawer and Agent Runner can display the same backend request.
 - **Consequences**: Both use AgentPanel and share a reply guard keyed by kind, control path and request ID. A successful reply clears only the matching request.
+
+## 2026-12-27 — Keep work status out of Git
+- **Status**: accepted
+- **Context**: Progress stored in PRDs appeared only after a merge and pull, and caused bookkeeping commits.
+- **Consequences**: SQLite holds run and Board status, and GitHub decides when delivered work is done. Agents no longer edit PRD status or `loops.md`.
+- **Detail**: docs/decisions/local-work-status.md

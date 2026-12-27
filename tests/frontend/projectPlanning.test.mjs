@@ -9,7 +9,8 @@ const epic = (...prds) => ({ slug: "epic", status: "proposed", milestone: "1.0.0
 const plan = (phases, active = false) => ({ plan: { phases }, active });
 const runPhase = (id, status, extra) => ({ execution_id: id, status, ...extra });
 const progress = (loops = {}, unmatched = [], active_loop_id = null) => ({ loops, unmatched, active_loop_id });
-const execution = (state, extra) => ({ execution: state, ...extra });
+const execution = (state, extra) => ({ execution: state, complete: state === "completed", ...extra });
+const delivered = (delivery, extra) => execution("completed", { delivery, complete: delivery === "shipped", ...extra });
 
 function board(prds, overrides = {}) {
   return projectPlanning({
@@ -145,21 +146,59 @@ test("honor authored completion after a successful empty progress snapshot", () 
   assert.equal(recommendation.card.completed, 1);
 });
 
-test("unchecking a historical loop reopens its phase without making it queueable", () => {
-  for (const snapshot of [progress(), progress({ "one/closed": execution("completed") })]) {
-    const checked = { ...loop("one/closed", true), done_in_history: true };
-    const closed = phase("Finish", checked);
-    const open = phase("Finish", { ...checked, checked: false });
-    const completeCard = board([prd("one", [closed])], { progress: snapshot }).lanes[0].cards[0];
-    const openCard = board([prd("one", [open])], { progress: snapshot }).lanes[0].cards[0];
+test("local completion finishes a PRD without a checked box or an edited status", () => {
+  const item = prd("one", [phase("Finish", loop("one/a"), loop("one/b"))]);
+  const [card] = board([item], {
+    progress: progress({ "one/a": execution("completed"), "one/b": delivered("shipped") }),
+  }).lanes[0].cards;
+  assert.equal(card.completed, 2);
+  assert.equal(card.column, "done");
+  assert.equal(card.review, undefined);
+  assert.equal(card.nextPhase, undefined);
+  for (const column of ["backlog", "review", "done"]) assert.equal(canMoveBoardCard(card, column), false, column);
+});
 
-    assert.equal(completeCard.completed, 1);
-    assert.equal(completeCard.nextPhase, undefined);
-    assert.equal(canMoveBoardCard(completeCard, "done"), true);
-    assert.equal(openCard.completed, 0);
-    assert.equal(openCard.nextPhase, open);
-    assert.equal(canMoveBoardCard(openCard, "done"), false);
-    assert.equal(openCard.queueable(open.loops[0]), false);
+test("clearing a mark on completed work reopens its phase without making it queueable", () => {
+  const open = phase("Finish", { ...loop("one/closed"), done_in_history: true });
+  const [card] = board([prd("one", [open])], {
+    progress: progress({ "one/closed": execution("completed", { complete: false }) }),
+  }).lanes[0].cards;
+  assert.equal(card.completed, 0);
+  assert.equal(card.nextPhase, open);
+  assert.equal(canMoveBoardCard(card, "done"), false);
+  assert.equal(card.queueable(open.loops[0]), false);
+});
+
+test("open pull requests wait in review instead of looking stalled or done", () => {
+  const review = phase("Build", loop("one/pr"));
+  const next = phase("Verify", loop("one/todo"));
+  const snapshot = progress({ "one/pr": delivered("in_review") });
+  const cardFor = (phases, overrides) => board([prd("one", phases)], { progress: snapshot, ...overrides }).lanes[0].cards[0];
+
+  const waiting = cardFor([review], { run: plan([runPhase("one/pr", "completed")]) });
+  assert.deepEqual([waiting.column, waiting.completed, waiting.inReview], ["review", 0, 1]);
+  assert.equal(waiting.review, undefined);
+  assert.equal(waiting.queueable(review.loops[0]), false);
+  for (const column of ["backlog", "shortlist", "done"]) assert.equal(canMoveBoardCard(waiting, column), false, column);
+
+  const partial = cardFor([review, next]);
+  assert.equal(partial.column, "review");
+  assert.equal(partial.nextPhase, next);
+  assert.equal(canMoveBoardCard(partial, "shortlist"), true);
+  assert.equal(canMoveBoardCard(partial, "backlog"), false);
+
+  const { recommendation } = board([prd("one", [review, next])], { progress: snapshot, shortlist: ["epic/one"] });
+  assert.equal(recommendation.kind, "next");
+  assert.equal(recommendation.card.nextPhase, next);
+});
+
+test("a closed pull request needs attention and can run again", () => {
+  const work = phase("Build", loop("one/pr"));
+  for (const run of [null, plan([runPhase("one/pr", "completed")])]) {
+    const [card] = board([prd("one", [work])], { run, progress: progress({ "one/pr": delivered("closed") }) }).lanes[0].cards;
+    assert.equal(card.column, "attention");
+    assert.equal(card.review.kind, "closed");
+    assert.equal(card.queueable(work.loops[0]), true);
   }
 });
 

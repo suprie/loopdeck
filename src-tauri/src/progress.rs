@@ -4,11 +4,14 @@
 //! are authoritative when present; checklist/history completion fills gaps for
 //! spec loops that have no execution record yet.
 
-use crate::epic::{self, Epic};
+use crate::board_state::{self, BoardState};
+use crate::epic::{self, Epic, PrdLoop};
 use crate::error::AppError;
 use crate::execution::{self, ExecutionState, HistoryLoop, Outcome};
 use crate::git::{self, CommitReachability};
 use crate::persist;
+use crate::pull_requests::{self, PullRequestState, PullRequests};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,28 +35,18 @@ pub enum DeliveryStatus {
     Committed,
     InReview,
     Shipped,
-}
-
-/// Optional remote enrichment boundary. Core progress never requires an
-/// implementation: without one, the strongest provable local state wins.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DeliveryEvidence {
-    pub in_review: bool,
-    pub shipped: bool,
-}
-
-pub trait DeliveryProvider {
-    fn delivery_for_commit(
-        &self,
-        repo_path: &Path,
-        commit: &str,
-    ) -> Result<DeliveryEvidence, AppError>;
+    Closed,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LoopProgress {
     pub execution: ExecutionStatus,
     pub delivery: DeliveryStatus,
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_checked_at: Option<DateTime<Utc>>,
     pub commit: Option<String>,
     pub commit_reachability: CommitReachability,
     pub discrepancy: Option<String>,
@@ -62,6 +55,7 @@ pub struct LoopProgress {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ProgressCount {
     pub completed: usize,
+    pub in_review: usize,
     pub total: usize,
 }
 
@@ -89,33 +83,51 @@ struct IndexedState {
     execution: ExecutionStatus,
     commit: Option<String>,
     pr_url: Option<String>,
+    completed_at: Option<DateTime<Utc>>,
     title: String,
+}
+
+#[derive(Default)]
+struct LocalEvidence {
+    pull_requests: PullRequests,
+    board: BoardState,
+}
+
+impl LocalEvidence {
+    async fn load(repo_path: &Path) -> Result<Self, AppError> {
+        Ok(Self {
+            pull_requests: pull_requests::load_async(repo_path).await,
+            board: board_state::load_async(repo_path).await?,
+        })
+    }
 }
 
 #[cfg(test)]
 pub fn snapshot(repo_path: &Path) -> Result<ProgressSnapshot, AppError> {
-    snapshot_with_provider(repo_path, None)
-}
-
-pub async fn snapshot_async(repo_path: &Path) -> Result<ProgressSnapshot, AppError> {
-    let epics = epic::parse_epics(repo_path);
-    let loaded = execution::load_async(repo_path).await?;
-    Ok(snapshot_from_execution(repo_path, &epics, &loaded, None))
-}
-
-/// Build the progress read model with optional remote delivery enrichment.
-///
-/// `None` is the normal offline path. Provider failures are deliberately
-/// non-fatal: the strongest locally provable delivery state remains visible.
-#[cfg(test)]
-pub fn snapshot_with_provider(
-    repo_path: &Path,
-    provider: Option<&dyn DeliveryProvider>,
-) -> Result<ProgressSnapshot, AppError> {
     let epics = epic::parse_epics(repo_path);
     let loaded = execution::load(repo_path)?;
     Ok(snapshot_from_execution(
-        repo_path, &epics, &loaded, provider,
+        repo_path,
+        &epics,
+        &loaded,
+        &LocalEvidence::default(),
+    ))
+}
+
+pub async fn snapshot_async(repo_path: &Path, refresh: bool) -> Result<ProgressSnapshot, AppError> {
+    let epics = epic::parse_epics(repo_path);
+    let loaded = execution::load_async(repo_path).await?;
+    let evidence = LocalEvidence::load(repo_path).await?;
+    pull_requests::refresh_in_background(
+        repo_path,
+        &evidence.pull_requests,
+        execution_index(&loaded.state)
+            .into_values()
+            .filter_map(|state| state.pr_url),
+        refresh,
+    );
+    Ok(snapshot_from_execution(
+        repo_path, &epics, &loaded, &evidence,
     ))
 }
 
@@ -123,9 +135,9 @@ fn snapshot_from_execution(
     repo_path: &Path,
     epics: &[Epic],
     loaded: &execution::LoadedExecution,
-    provider: Option<&dyn DeliveryProvider>,
+    evidence: &LocalEvidence,
 ) -> ProgressSnapshot {
-    let mut snapshot = derive(repo_path, epics, &loaded.state, provider);
+    let mut snapshot = derive(repo_path, epics, &loaded.state, evidence);
     snapshot.execution_file_present = loaded.file_present;
     if !loaded.file_present {
         snapshot.loops.clear();
@@ -133,11 +145,54 @@ fn snapshot_from_execution(
     snapshot
 }
 
+fn delivery_status(
+    execution: ExecutionStatus,
+    has_pr: bool,
+    pr_state: Option<PullRequestState>,
+    commit_reachability: CommitReachability,
+) -> DeliveryStatus {
+    match (execution, pr_state) {
+        (ExecutionStatus::Completed, Some(PullRequestState::Merged)) => DeliveryStatus::Shipped,
+        (ExecutionStatus::Completed, Some(PullRequestState::Closed)) => DeliveryStatus::Closed,
+        (ExecutionStatus::Completed, _) if has_pr => DeliveryStatus::InReview,
+        (ExecutionStatus::Completed, _) if commit_reachability == CommitReachability::Reachable => {
+            DeliveryStatus::Committed
+        }
+        (ExecutionStatus::Completed, _) => DeliveryStatus::Implemented,
+        _ => DeliveryStatus::Planned,
+    }
+}
+
+fn is_complete(
+    item: &PrdLoop,
+    indexed: Option<&IndexedState>,
+    pr_state: Option<PullRequestState>,
+    board: &BoardState,
+) -> bool {
+    let mark = item.id.as_deref().and_then(|id| board.loop_mark(id));
+    let Some(indexed) = indexed else {
+        return mark.map_or(item.checked || item.done_in_history, |mark| mark.complete);
+    };
+    let Some(completed_at) = indexed.completed_at else {
+        return false;
+    };
+    if let Some(mark) = mark.filter(|mark| mark.marked_at >= completed_at) {
+        return mark.complete;
+    }
+    indexed.execution == ExecutionStatus::Completed
+        && match pr_state {
+            Some(PullRequestState::Merged) => true,
+            Some(PullRequestState::Open) => false,
+            Some(PullRequestState::Closed) => item.checked,
+            None => indexed.pr_url.is_none() || item.checked,
+        }
+}
+
 fn derive(
     repo_path: &Path,
     epics: &[Epic],
     state: &ExecutionState,
-    provider: Option<&dyn DeliveryProvider>,
+    evidence: &LocalEvidence,
 ) -> ProgressSnapshot {
     let index = execution_index(state);
     let mut loops = BTreeMap::new();
@@ -161,43 +216,36 @@ fn derive(
                     let execution = indexed
                         .map(|value| value.execution)
                         .unwrap_or(ExecutionStatus::Planned);
-                    let completed = indexed
-                        .map(|_| execution == ExecutionStatus::Completed)
-                        .unwrap_or(item.checked || item.done_in_history);
-                    if completed {
-                        prd_progress.completed += 1;
-                    }
                     let commit = indexed.and_then(|value| value.commit.clone());
                     let commit_reachability =
                         git::commit_reachability(repo_path, commit.as_deref());
-                    let has_pr = indexed
-                        .is_some_and(|value| value.pr_url.is_some() && value.commit.is_some());
-                    let local_delivery = match (execution, commit_reachability) {
-                        (ExecutionStatus::Completed, _) if has_pr => DeliveryStatus::InReview,
-                        (ExecutionStatus::Completed, CommitReachability::Reachable) => {
-                            DeliveryStatus::Committed
-                        }
-                        (ExecutionStatus::Completed, _) => DeliveryStatus::Implemented,
-                        _ => DeliveryStatus::Planned,
-                    };
+                    let pr_url = indexed.and_then(|value| value.pr_url.clone());
+                    let pull_request = pr_url
+                        .as_deref()
+                        .and_then(|url| evidence.pull_requests.get(url));
+                    let pr_state = pull_request.map(|record| record.state);
                     let delivery =
-                        enrich_delivery(repo_path, commit.as_deref(), local_delivery, provider);
-                    let discrepancy = indexed.and_then(|_| match (item.checked, execution) {
-                        (true, status) if status != ExecutionStatus::Completed => Some(
+                        delivery_status(execution, pr_url.is_some(), pr_state, commit_reachability);
+                    let complete = is_complete(item, indexed, pr_state, &evidence.board);
+                    prd_progress.completed += usize::from(complete);
+                    prd_progress.in_review +=
+                        usize::from(!complete && delivery == DeliveryStatus::InReview);
+                    let discrepancy = indexed
+                        .filter(|_| {
+                            item.checked && !complete && execution != ExecutionStatus::Completed
+                        })
+                        .map(|_| {
                             "Authored checkbox is checked, but structured execution has not completed"
-                                .to_string(),
-                        ),
-                        (false, ExecutionStatus::Completed) if !has_pr => Some(
-                            "Implemented in structured execution; authored checkbox remains unchecked"
-                                .to_string(),
-                        ),
-                        _ => None,
-                    });
+                                .to_string()
+                        });
                     loops.insert(
                         id.to_string(),
                         LoopProgress {
                             execution,
                             delivery,
+                            complete,
+                            pr_url,
+                            pr_checked_at: pull_request.map(|record| record.checked_at),
                             commit,
                             commit_reachability,
                             discrepancy,
@@ -206,6 +254,7 @@ fn derive(
                 }
             }
             epic_progress.completed += prd_progress.completed;
+            epic_progress.in_review += prd_progress.in_review;
             epic_progress.total += prd_progress.total;
             prds.insert(format!("{}/{}", epic.slug, prd.slug), prd_progress);
         }
@@ -238,29 +287,6 @@ fn derive(
     }
 }
 
-fn enrich_delivery(
-    repo_path: &Path,
-    commit: Option<&str>,
-    local: DeliveryStatus,
-    provider: Option<&dyn DeliveryProvider>,
-) -> DeliveryStatus {
-    let (Some(provider), Some(commit), DeliveryStatus::Committed | DeliveryStatus::InReview) =
-        (provider, commit, local)
-    else {
-        return local;
-    };
-    let evidence = provider
-        .delivery_for_commit(repo_path, commit)
-        .unwrap_or_default();
-    if evidence.shipped {
-        DeliveryStatus::Shipped
-    } else if evidence.in_review {
-        DeliveryStatus::InReview
-    } else {
-        local
-    }
-}
-
 fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
     let mut index = HashMap::new();
     let mut history: Vec<&HistoryLoop> = state.history.iter().collect();
@@ -282,6 +308,7 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                     .delivery
                     .as_ref()
                     .and_then(|links| links.pr_url.clone()),
+                completed_at: Some(item.completed_at),
                 title: item.title.clone(),
             },
         );
@@ -297,6 +324,7 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                     execution: ExecutionStatus::Queued,
                     commit: None,
                     pr_url: None,
+                    completed_at: None,
                     title: item.title.clone(),
                 },
             );
@@ -313,6 +341,7 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
                     execution: ExecutionStatus::InProgress,
                     commit: None,
                     pr_url: None,
+                    completed_at: None,
                     title: item.title.clone(),
                 },
             );
@@ -324,7 +353,8 @@ fn execution_index(state: &ExecutionState) -> HashMap<String, IndexedState> {
 pub async fn export_markdown(repo_path: &Path) -> Result<PathBuf, AppError> {
     let epics = epic::parse_epics(repo_path);
     let loaded = execution::load_async(repo_path).await?;
-    let snapshot = snapshot_from_execution(repo_path, &epics, &loaded, None);
+    let evidence = LocalEvidence::load(repo_path).await?;
+    let snapshot = snapshot_from_execution(repo_path, &epics, &loaded, &evidence);
     if !snapshot.execution_file_present {
         return Err(AppError::ExecutionState(
             "execution.yaml does not exist; migrate this project before exporting".to_string(),
@@ -383,7 +413,6 @@ mod tests {
     use super::*;
     use crate::epic::{Prd, PrdLoop, PrdPhase};
     use crate::execution::{ActiveLoop, LoopOrigin};
-    use chrono::Utc;
 
     fn epic_with_loop(id: &str, checked: bool) -> Epic {
         Epic {
@@ -435,7 +464,7 @@ mod tests {
             }),
             ..ExecutionState::default()
         };
-        let result = derive(Path::new("."), &epics, &state, None);
+        let result = derive(Path::new("."), &epics, &state, &LocalEvidence::default());
         let progress = &result.loops["prd/loop"];
         assert_eq!(progress.execution, ExecutionStatus::InProgress);
         assert!(progress.discrepancy.is_some());
@@ -446,7 +475,12 @@ mod tests {
     #[test]
     fn authored_completion_fills_missing_execution_record() {
         let epics = vec![epic_with_loop("prd/legacy-complete", true)];
-        let result = derive(Path::new("."), &epics, &ExecutionState::default(), None);
+        let result = derive(
+            Path::new("."),
+            &epics,
+            &ExecutionState::default(),
+            &LocalEvidence::default(),
+        );
 
         assert_eq!(result.prds["epic/prd"].total, 1);
         assert_eq!(result.prds["epic/prd"].completed, 1);
@@ -476,63 +510,119 @@ mod tests {
             }),
             ..ExecutionState::default()
         };
-        let result = derive(Path::new("."), &epics, &state, None);
+        let result = derive(Path::new("."), &epics, &state, &LocalEvidence::default());
         assert_eq!(result.unmatched.len(), 1);
         assert_eq!(result.unmatched[0].id, "prd/missing");
         assert_eq!(result.unmatched[0].execution, ExecutionStatus::InProgress);
         assert_eq!(result.active_loop_id.as_deref(), Some("prd/missing"));
     }
 
-    struct StaticDeliveryProvider(DeliveryEvidence);
+    const PR: &str = "https://github.com/o/r/pull/1";
 
-    impl DeliveryProvider for StaticDeliveryProvider {
-        fn delivery_for_commit(
-            &self,
-            _repo_path: &Path,
-            _commit: &str,
-        ) -> Result<DeliveryEvidence, AppError> {
-            Ok(self.0)
+    fn delivered(pr_url: Option<&str>) -> ExecutionState {
+        let now = Utc::now();
+        ExecutionState {
+            history: vec![HistoryLoop {
+                id: "prd/loop".into(),
+                title: "Loop".into(),
+                origin: LoopOrigin {
+                    epic: "epic".into(),
+                    prd: "prd".into(),
+                    phase: "Phase 1".into(),
+                },
+                outcome: Outcome::Completed,
+                started_at: now,
+                completed_at: now,
+                attempt: 1,
+                git: None,
+                delivery: pr_url.map(|url| crate::delivery::DeliveryLinks {
+                    pr_url: Some(url.into()),
+                    ..Default::default()
+                }),
+                reason: None,
+            }],
+            ..ExecutionState::default()
+        }
+    }
+
+    fn evidence(state: Option<PullRequestState>) -> LocalEvidence {
+        let mut evidence = LocalEvidence::default();
+        if let Some(state) = state {
+            evidence.pull_requests.record(PR, state, Utc::now());
+        }
+        evidence
+    }
+
+    fn progress(checked: bool, pr_url: Option<&str>, evidence: &LocalEvidence) -> ProgressSnapshot {
+        derive(
+            Path::new("."),
+            &[epic_with_loop("prd/loop", checked)],
+            &delivered(pr_url),
+            evidence,
+        )
+    }
+
+    #[test]
+    fn pull_request_state_decides_completion_without_the_authored_checkbox() {
+        for (state, delivery, completed, in_review) in [
+            (None, DeliveryStatus::InReview, 0, 1),
+            (Some(PullRequestState::Open), DeliveryStatus::InReview, 0, 1),
+            (
+                Some(PullRequestState::Merged),
+                DeliveryStatus::Shipped,
+                1,
+                0,
+            ),
+            (Some(PullRequestState::Closed), DeliveryStatus::Closed, 0, 0),
+        ] {
+            let result = progress(false, Some(PR), &evidence(state));
+            let item = &result.loops["prd/loop"];
+            assert_eq!(item.delivery, delivery);
+            assert_eq!(item.complete, completed == 1);
+            assert!(item.discrepancy.is_none());
+            for count in [&result.prds["epic/prd"], &result.epics["epic"]] {
+                assert_eq!((count.completed, count.in_review), (completed, in_review));
+            }
         }
     }
 
     #[test]
-    fn provider_can_enrich_committed_delivery_without_weakening_local_state() {
-        let review = StaticDeliveryProvider(DeliveryEvidence {
-            in_review: true,
-            shipped: false,
-        });
-        let shipped = StaticDeliveryProvider(DeliveryEvidence {
-            in_review: true,
-            shipped: true,
-        });
-        let no_remote_evidence = StaticDeliveryProvider(DeliveryEvidence::default());
+    fn a_checked_prd_counts_until_github_says_the_pull_request_is_open() {
+        assert!(progress(true, Some(PR), &evidence(None)).loops["prd/loop"].complete);
+        let open = evidence(Some(PullRequestState::Open));
+        assert!(!progress(true, Some(PR), &open).loops["prd/loop"].complete);
+    }
 
-        assert_eq!(
-            enrich_delivery(
-                Path::new("."),
-                Some("abc123"),
-                DeliveryStatus::Committed,
-                Some(&review),
-            ),
-            DeliveryStatus::InReview
-        );
-        assert_eq!(
-            enrich_delivery(
-                Path::new("."),
-                Some("abc123"),
-                DeliveryStatus::Committed,
-                Some(&shipped),
-            ),
-            DeliveryStatus::Shipped
-        );
-        assert_eq!(
-            enrich_delivery(
-                Path::new("."),
-                Some("abc123"),
-                DeliveryStatus::Committed,
-                Some(&no_remote_evidence),
-            ),
-            DeliveryStatus::Committed
-        );
+    #[test]
+    fn completed_work_without_a_pull_request_is_done() {
+        let result = progress(false, None, &LocalEvidence::default());
+        assert!(result.loops["prd/loop"].complete);
+        assert!(result.loops["prd/loop"].discrepancy.is_none());
+    }
+
+    #[test]
+    fn manual_marks_win_only_over_older_execution_records() {
+        let mut later = evidence(Some(PullRequestState::Closed));
+        later
+            .board
+            .mark_loop("prd/loop", true, Utc::now() + chrono::Duration::hours(1));
+        assert!(progress(false, Some(PR), &later).loops["prd/loop"].complete);
+
+        let mut earlier = evidence(Some(PullRequestState::Merged));
+        earlier
+            .board
+            .mark_loop("prd/loop", false, Utc::now() - chrono::Duration::hours(1));
+        assert!(progress(false, Some(PR), &earlier).loops["prd/loop"].complete);
+    }
+
+    #[test]
+    fn closed_pull_requests_release_the_loop_for_another_run() {
+        let state = delivered(Some(PR));
+        let open = evidence(Some(PullRequestState::Open));
+        let closed = evidence(Some(PullRequestState::Closed));
+        assert!(state
+            .delivered_ids(&open.pull_requests)
+            .contains("prd/loop"));
+        assert!(state.delivered_ids(&closed.pull_requests).is_empty());
     }
 }

@@ -179,13 +179,11 @@ pub async fn create_run_plan(
     }
 
     let execution = execution::load_async(&root).await?.state;
+    let pull_requests = crate::pull_requests::load_async(&root).await;
+    let delivered = execution.delivered_ids(&pull_requests);
     for id in &execution_ids {
         epic::unique_loop_location(&root, id)?;
-        if execution
-            .history
-            .iter()
-            .any(|entry| &entry.id == id && entry.outcome == execution::Outcome::Completed)
-        {
+        if delivered.contains(id.as_str()) {
             return Err(AppError::Conflict(format!(
                 "loop {id} is already completed"
             )));

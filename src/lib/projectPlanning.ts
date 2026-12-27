@@ -6,20 +6,23 @@ export const boardColumns = [
   { id: "backlog", label: "Backlog", status: "backlog" },
   { id: "shortlist", label: "Shortlist", status: "shortlisted" },
   { id: "active", label: "In progress", status: "in_progress" },
+  { id: "review", label: "In review", status: null },
   { id: "attention", label: "Needs attention", status: "needs_attention" },
   { id: "done", label: "Done", status: "completed" },
-] as const satisfies readonly { id: string; label: string; status: PrdStatus }[];
+] as const satisfies readonly { id: string; label: string; status: PrdStatus | null }[];
 
 export type BoardColumn = typeof boardColumns[number]["id"];
 
 export function canMoveBoardCard(card: ProjectBoardCard, column: BoardColumn) {
-  if (column === card.column || card.activity) return false;
+  if (column === card.column || column === "review" || card.activity) return false;
+  if (card.total > 0 && card.completed === card.total) return false;
+  if (card.column === "review" && (column === "backlog" || !card.nextPhase)) return false;
   if (card.review && card.review.kind !== "checklist") return false;
   return column !== "done" || card.canComplete;
 }
 
 type PlanningReview = {
-  kind: "link" | "recovery" | "resume" | "active-loop" | "checklist";
+  kind: "link" | "recovery" | "resume" | "active-loop" | "closed" | "checklist";
   reason: string;
   phase?: PrdPhase;
 };
@@ -30,6 +33,7 @@ export interface ProjectBoardCard {
   prd: Prd;
   nextPhase?: PrdPhase;
   completed: number;
+  inReview: number;
   total: number;
   complete: (loop: PrdLoop) => boolean;
   queueable: (loop: PrdLoop) => boolean;
@@ -46,7 +50,7 @@ type Recommendation =
   | { kind: "priority" };
 
 const reviewPriority: Record<PlanningReview["kind"], number> = {
-  link: 0, "active-loop": 1, resume: 2, recovery: 3, checklist: 4,
+  link: 0, "active-loop": 1, resume: 2, recovery: 3, closed: 4, checklist: 5,
 };
 
 function reviewRunPhase(phase: RunPhase, run: RunQueueStatus, progress: ProgressSnapshot, hasActiveLoop: boolean): PlanningReview | undefined {
@@ -97,20 +101,24 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
         const shortlisted = prd.status === "shortlisted" ||
           ((prd.status === "accepted" || prd.status === "proposed") && shortlist.includes(id));
         const execution = (loop: PrdLoop) => loop.id ? progress.loops[loop.id] : undefined;
-        const complete = (loop: PrdLoop) => loop.checked;
+        const complete = (loop: PrdLoop) => execution(loop)?.complete ?? loop.checked;
+        const reviewing = (loop: PrdLoop) => !complete(loop) && execution(loop)?.delivery === "in_review";
+        const closed = (loop: PrdLoop) => !complete(loop) && execution(loop)?.delivery === "closed";
         const queueable = (loop: PrdLoop) => Boolean(
           loop.id && !complete(loop) && !loop.done_in_history
           && epic.status !== "completed" && prd.status !== "completed"
           && progress.active_loop_id !== loop.id
-          && !phasesById.has(loop.id)
+          && (!phasesById.has(loop.id) || (closed(loop) && phasesById.get(loop.id)?.status === "completed"))
           && !execution(loop)?.discrepancy
-          && execution(loop)?.execution !== "completed"
+          && (execution(loop)?.execution !== "completed" || closed(loop))
           && execution(loop)?.execution !== "in_progress"
           && execution(loop)?.execution !== "queued",
         );
-        const nextPhase = prd.phases.find(phase => phase.loops.some(loop => !complete(loop)));
+        const nextPhase = prd.phases.find(phase => phase.loops.some(loop => !complete(loop) && !reviewing(loop)));
         const tasks = prd.phases.flatMap(phase => phase.loops);
         const completed = tasks.filter(complete).length;
+        const inReview = tasks.filter(reviewing).length;
+        const allDone = tasks.length > 0 && completed === tasks.length;
         const statuses = new Set<RunPhase["status"]>();
         let review: PlanningReview | undefined;
 
@@ -122,9 +130,12 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
             if (status) statuses.add(status);
 
             const evidence = execution(loop);
-            const missingCompletion = status === "completed" && !complete(loop) && !run?.active &&
+            const missingCompletion = status === "completed" && !complete(loop) && !reviewing(loop) && !run?.active &&
               evidence?.execution !== "in_progress" && evidence?.execution !== "queued";
             let itemReview = runReviews.get(loop.id);
+            if (!itemReview && closed(loop) && (!status || status === "completed")) {
+              itemReview = { kind: "closed", reason: "Pull request closed without merging" };
+            }
             if (!itemReview && (evidence?.discrepancy || missingCompletion)) {
               itemReview = { kind: "checklist", reason: "Checklist and execution disagree" };
             }
@@ -141,8 +152,7 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
         const queued = statuses.has("queued") || tasks.some(loop => execution(loop)?.execution === "queued");
         if (!review) {
           if (prd.status === "completed" && nextPhase) review = { kind: "checklist", reason: "Marked complete with open loops", phase: nextPhase };
-          else if (prd.status !== "completed" && tasks.length > 0 && completed === tasks.length) review = { kind: "checklist", reason: "All loops complete, but PRD status is still open" };
-          else if (epic.status === "completed" && prd.status !== "completed") review = { kind: "checklist", reason: "Epic is complete, but PRD status is still open", phase: nextPhase };
+          else if (epic.status === "completed" && prd.status !== "completed" && !allDone) review = { kind: "checklist", reason: "Epic is complete, but PRD status is still open", phase: nextPhase };
         }
 
         const activity = active ? "Loop running" : waiting ? "Waiting on a dependency" : queued ? "Loop queued" : undefined;
@@ -151,10 +161,12 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
         if (active) column = "active";
         else if (review && review.kind !== "checklist") column = "attention";
         else if (activity) column = "active";
+        else if (allDone) column = "done";
         else if (review && (!manualColumn || manualColumn === "done")) column = "attention";
         else if (manualColumn) column = manualColumn;
-        const canComplete = !nextPhase && !tasks.some(loop => execution(loop)?.discrepancy);
-        return { id, epic, prd, nextPhase, completed, total: tasks.length, complete, queueable, canComplete, column, shortlisted, review, activity };
+        if (inReview > 0 && !active && !activity && !review && (!nextPhase || column === "backlog")) column = "review";
+        const canComplete = !nextPhase && inReview === 0 && !tasks.some(loop => execution(loop)?.discrepancy);
+        return { id, epic, prd, nextPhase, completed, inReview, total: tasks.length, complete, queueable, canComplete, column, shortlisted, review, activity };
       }),
   }));
 

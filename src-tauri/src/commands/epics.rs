@@ -3,10 +3,12 @@
 //! Named `epics` (plural) to avoid clashing with the top-level `epic` module.
 
 use super::state::{resolve_root, AppState};
+use crate::board_state;
 use crate::epic::{self, Epic};
 use crate::error::AppError;
 use crate::memory::{self, Decision, LoopStatus};
 use crate::project_tasks::{self, ProjectTask, TaskEdit};
+use crate::pull_requests;
 use tauri::State;
 use tracing::debug;
 
@@ -58,14 +60,10 @@ pub async fn get_epics(path: String, state: State<'_, AppState>) -> Result<Vec<E
 
     let root = resolve_root(&state, &path)?;
     let mut epics = epic::parse_epics(&root);
+    board_state::load_async(&root).await?.apply(&mut epics);
     if let Ok(loaded) = crate::execution::load_async(&root).await {
-        let completed = loaded
-            .state
-            .history
-            .iter()
-            .filter(|entry| entry.outcome == crate::execution::Outcome::Completed)
-            .map(|entry| entry.id.as_str())
-            .collect::<std::collections::HashSet<_>>();
+        let pull_requests = pull_requests::load_async(&root).await;
+        let completed = loaded.state.delivered_ids(&pull_requests);
         for item in epics
             .iter_mut()
             .flat_map(|epic| &mut epic.prds)
@@ -88,7 +86,9 @@ pub async fn get_epics_by_milestone(
     debug!("get_epics_by_milestone called for path: {path}");
 
     let root = resolve_root(&state, &path)?;
-    Ok(epic::epics_by_milestone(&root))
+    let mut epics = epic::parse_epics(&root);
+    board_state::load_async(&root).await?.apply(&mut epics);
+    Ok(epic::epics_by_milestone(epics))
 }
 
 /// Promote a PRD checklist item into `.loopdeck/loops.md ## Current`.
@@ -128,8 +128,6 @@ pub async fn toggle_loop_step(
     Ok(now_checked)
 }
 
-/// Toggle a `- [ ]` / `- [x]` checklist item in a PRD file under docs/epics/.
-/// Returns the new checked state.
 #[tauri::command]
 pub async fn toggle_prd_loop(
     path: String,
@@ -146,6 +144,10 @@ pub async fn toggle_prd_loop(
     // `prd_filename` are additionally sandboxed to `docs/epics/` inside
     // `epic::toggle_prd_loop` via the shared `paths::resolve_within` helper.
     let root = resolve_root(&state, &path)?;
+    if let (Some(id), Some(checked)) = (loop_id.as_deref(), checked) {
+        board_state::set_loop_complete(&root, id, checked).await?;
+        return Ok(checked);
+    }
     if loop_id.is_none() && checked.is_none() {
         return epic::toggle_prd_loop(&root, &epic_slug, &prd_filename, &loop_title);
     }
@@ -190,7 +192,7 @@ pub async fn set_prd_status(
     debug!("set_prd_status called for path: {path}, epic: {epic_slug}, prd: {prd_filename}, status: {status}");
 
     let root = resolve_root(&state, &path)?;
-    epic::set_prd_status(&root, &epic_slug, &prd_filename, &status)
+    board_state::set_prd_status(&root, &epic_slug, &prd_filename, &status).await
 }
 
 /// Backfill `order:` frontmatter onto any PRD in `epic_slug` that's missing

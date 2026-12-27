@@ -451,6 +451,9 @@ When a prior attempt already created the PR, run this step again using the
 same worktree and loop ID. A standalone ship without a loop ID reports the
 actual PR URL without changing the project's active loop.
 
+Do not commit the PR link, a ticked PRD checkbox, or a `loops.md` update. The
+app reads the pull request and shows when it merges.
+
 For a legacy project with only `.loopdeck/loops.md`, confirm the PR exists
 and its head matches the feature branch and commit. Then use
 `loopdeck:memory` to record completion for the explicitly linked loop.

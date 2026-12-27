@@ -72,13 +72,9 @@ First detect the project's runtime mode (`test -f .loopdeck/execution.yaml`):
   and `- **Completed**: YYYY-MM-DD`, then clear `## Current` (or start the next
   queued loop).
 
-Then, in **both** modes:
-
-1. **If the completed loop carried `**Epic**`/`**PRD**` back-references**, check
-   the matching `- [ ]` box in the origin PRD at
-   `docs/epics/<Epic>/<PRD>.md` (find the item matching the loop's `**Goal**`,
-   change `- [ ]` → `- [x]`; skip silently if not found).
-2. Append any architectural decision made during the loop to `decisions.md`.
+Then, in **both** modes, append any architectural decision made during the loop
+to `decisions.md`. Leave the origin PRD's checkboxes and `status:` unchanged:
+the app tracks completion locally and reads merges from the pull request.
 
 Delegate every `.loopdeck/` write (legacy mode) and the format details to
 `loopdeck:memory`.

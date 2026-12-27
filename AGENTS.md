@@ -39,7 +39,7 @@ Keep `.loopdeck/`, `loopdeck-*` skill names, and existing storage identifiers fo
 
 - Search for symbols and read only the relevant lines of large files.
 - Reuse earlier file reads and cite `file:line` in handoffs.
-- In the main checkout, flag files over approximately 1,500 lines in `loops.md` for splitting.
+- Report files over approximately 1,500 lines so they can be split.
 
 ## Development Commands
 
@@ -78,7 +78,7 @@ Find project skills in `.agents/skills/` and bundled Rust and Tauri skills in `t
 | `loopdeck-prd-verifier` | Check changes against PRD acceptance criteria. |
 | `loopdeck-loop-runner` | Execute an active loop. |
 | `loopdeck-open-pr` | Deliver approved work through a draft PR. |
-| `loopdeck-memory` | Record project decisions and loop status. |
+| `loopdeck-memory` | Record project decisions. |
 | `loopdeck-epic-author` | Draft an epic or PRD. |
 
 ## PRD Reference
@@ -88,14 +88,11 @@ Read the active PRD in [`docs/epics/`](docs/epics/) for its scope and acceptance
 
 ## .loopdeck/ Memory Convention
 
-Update the `.loopdeck/` memory files in the main checkout after significant work.
+Append architectural decisions to `.loopdeck/decisions.md` in the same commit as the code they explain.
 
-### After each session, update:
-
-| File | Action |
-|------|--------|
-| `.loopdeck/decisions.md` | Append any architectural decisions made (date, status, context) |
-| `.loopdeck/loops.md` | Update current loop status, next steps, move completed loops to history |
+Keep status out of Git. The app stores run and Board status in SQLite and reads review status from GitHub.
+Do not tick PRD checkboxes, edit a PRD or epic `status:`, update `loops.md`, or commit PR links to report progress.
+See [local work status](docs/decisions/local-work-status.md).
 
 In managed run worktrees, use the queued-loop context from the executor.
 The executor owns `.loopdeck/execution.yaml`, `.loopdeck/run-plan.yaml`, and delivery bookkeeping in the main checkout.
@@ -111,21 +108,4 @@ Write any handoff artifact that the queued phase explicitly requests.
 - **Consequences**: What changed.
 ```
 
-### Loop format
-
-```markdown
-## Current
-- **Started**: YYYY-MM-DD
-- **Goal**: What we're building
-- **Status**: in_progress
-
-## Next Steps
-- [ ] Pending task
-
-## History
-### YYYY-MM-DD — Completed loop title
-- **Status**: completed
-- **Completed**: YYYY-MM-DD
-```
-
-The Stop hook in `.codex/hooks.json` checks this convention.
+The Stop hook in `.codex/hooks.json` reminds agents to record decisions.

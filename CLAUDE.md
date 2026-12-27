@@ -34,7 +34,7 @@ Use these skills when working on Selasar:
 | `loopdeck-loop-runner` | Execute a single queued loop end-to-end |
 | `loopdeck-prd-verifier` | Verify implemented code against a PRD's acceptance criteria |
 | `loopdeck-open-pr` | Ship the current branch as a reviewable (draft) PR |
-| `loopdeck-memory` | `.loopdeck/` write conventions (decisions.md, loops.md) |
+| `loopdeck-memory` | `.loopdeck/` write conventions (decisions.md) |
 | `loopdeck-epic-author` | Author epics / PRDs under `docs/epics/` |
 | `loopdeck-vite-senior-engineer` | Writing frontend code in `src/` |
 

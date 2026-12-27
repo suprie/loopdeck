@@ -34,15 +34,26 @@ export function statusFromProgress<T extends string>(
     return authored;
   }
   if (progress.completed === progress.total) return "completed";
-  if (progress.completed > 0) return "in_progress";
+  if (progress.completed + progress.in_review > 0) return "in_progress";
   return authored === "completed" ? "in_progress" : authored;
 }
 
 export function loopIsComplete(loop: PrdLoop, progress?: LoopProgress): boolean {
-  if (progress && progress.execution !== "planned") {
-    return progress.execution === "completed";
-  }
-  return loop.checked || loop.done_in_history;
+  return progress?.complete ?? (loop.checked || loop.done_in_history);
+}
+
+export function hasConfirmedPullRequest(progress?: LoopProgress): boolean {
+  return progress?.delivery === "shipped"
+    || (progress?.delivery === "in_review" && Boolean(progress.pr_checked_at));
+}
+
+export function formatLoopCounts({ completed, in_review, total }: ProgressCount): string {
+  const remaining = total - completed - in_review;
+  return [
+    `${completed} done`,
+    in_review > 0 && `${in_review} in review`,
+    remaining > 0 && `${remaining} to do`,
+  ].filter(Boolean).join(" · ");
 }
 
 export const EPIC_STATUS_LABEL: Record<string, string> = {

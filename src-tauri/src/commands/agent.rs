@@ -719,10 +719,10 @@ pub(crate) fn build_next_loop_prompt(path: &Path) -> (String, Option<String>) {
             format!(
                 "You are working on this Selasar project. Use the `loopdeck-orchestrator` \
                  skill conventions. Read `.loopdeck/loops.md` for full context. The next \
-                 unchecked step is: \"{step}\". Implement it. When done, update \
-                 `.loopdeck/loops.md` (mark the step `[x]`, refresh `## Current`) and \
-                 append any architectural decisions to `.loopdeck/decisions.md` per the \
-                 memory convention."
+                 unchecked step is: \"{step}\". Implement it. When done, mark only \
+                 that step `[x]` in the same commit as the work, and append any \
+                 architectural decisions to `.loopdeck/decisions.md`. Do not record other \
+                 progress in the repository or make a commit only to report status."
             ),
             Some(step),
         ),
@@ -730,10 +730,9 @@ pub(crate) fn build_next_loop_prompt(path: &Path) -> (String, Option<String>) {
             String::from(
                 "You are working on this Selasar project. Use the `loopdeck-orchestrator` \
                  skill conventions. Review `.loopdeck/loops.md`, then propose and start \
-                 the next loop. When done, update `.loopdeck/loops.md` (refresh \
-                 `## Current`, add new steps under `## Next Steps`) and append any \
-                 architectural decisions to `.loopdeck/decisions.md` per the memory \
-                 convention.",
+                 the next loop. When done, append any architectural decisions to \
+                 `.loopdeck/decisions.md`. Do not record progress in the repository or \
+                 make a commit only to report status.",
             ),
             None,
         ),

@@ -1442,3 +1442,29 @@
 - **Status**: accepted
 - **Context**: `prd-domain-contract` Phase 1 inventory found mutable run, phase, decision, session, and delivery state split across YAML, JSONL, manifests, and `AppState`; the canonical fixture is small, but cross-file atomicity and restart reconciliation are the limiting constraints.
 - **Consequences**: Later persistence work may implement SQLite for mutable operational state, but must preserve authored repository files, import provenance, compatibility exports, backup/restore, and a visible divergence gate. The legacy-to-new identity mapping and irrecoverable in-memory cases are documented in `docs/epics/execution-foundations/migration-map.md`.
+
+## 2026-10-14 — Transition edges are pure and terminal attempts are immutable
+- **Status**: accepted
+- **Context**: Phase 2 needs one transition contract across interactive, queued, multi-agent, decision, and delivery state before persistence migration.
+- **Consequences**: `src-tauri/src/transition.rs` owns allowed edges and structured invalid-transition errors; restart reconciliation now routes `running → interrupted` through it, while retries create new attempts.
+
+## 2026-10-10 — Use write-capable Codex policy for unattended runs
+- **Status**: accepted
+- **Context**: Unattended Codex turns used read-only sandboxing with on-request approval, so Cargo could wait for a host popup that the worker UI could not show.
+- **Consequences**: Autonomous turns use `workspaceWrite` with `approvalPolicy: on-request`; interactive turns retain read-only approval cards, while all requests remain subject to LoopDeck's destructive-command floor.
+
+## 2026-10-30 — Central operational snapshots and queued-loop continuation
+- **Status**: accepted
+- **Context**: Interrupted queued runs lost execution continuity, and worktree-local YAML could diverge.
+- **Consequences**: Run plans and execution snapshots now use per-user SQLite; continuation retains worktrees, checkpoints, diagnostics, and completed phases.
+- **Detail**: docs/epics/execution-foundations/operational-recovery.md
+
+## 2026-10-30 — Shared ASD-STE100 writing guidance
+- **Status**: accepted
+- **Context**: Agent explanations should use short sentences and consistent terms.
+- **Consequences**: Claude and Codex receive shared writing guidance at session creation; code, literal content, and required output formats remain unchanged.
+
+## 2026-10-30 — Surface Codex delegation as worker activity
+- **Status**: accepted
+- **Context**: Codex collaboration items were ignored, leaving a busy parent session with no visible delegated activity.
+- **Consequences**: Both event paths and persisted transcripts retain collaboration call starts/results, model, child IDs, prompts, and reported child states. A completed collaboration call does not imply a completed child task or parent turn. Child transcripts are not subscribed by this change.
