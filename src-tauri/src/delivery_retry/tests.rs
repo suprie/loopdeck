@@ -491,6 +491,16 @@ fn verified_commit_failure_retries_delivery_without_requeuing_the_phase() {
 }
 
 #[test]
+fn pull_request_body_names_every_delivered_loop() {
+    let f = fixture("loop-markers");
+    let mut record = f.record_failure(DeliveryStage::Pushed, false);
+    record.execution_ids.push("test-epic/loop-2".into());
+    let body = super::render_pr_body(&record);
+    assert!(body.ends_with("\n\nSelasar-Loop: test-epic/loop-1\nSelasar-Loop: test-epic/loop-2\n"));
+    std::fs::remove_dir_all(f.root.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn quick_task_delivery_requires_consent_and_finishes_without_a_prd_loop() {
     with_stub_gh(|| {
         let f = fixture("quick-task");

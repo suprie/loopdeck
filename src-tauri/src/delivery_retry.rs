@@ -509,6 +509,10 @@ fn render_pr_body(record: &DeliveryRetryRecord) -> String {
     if let Some(budgets) = &record.budget_summary {
         body.push_str(&format!("- Budgets: {budgets}\n"));
     }
+    body.push('\n');
+    body.push_str(&crate::pull_requests::loop_markers(
+        record.execution_ids.iter().map(String::as_str),
+    ));
     crate::secret_scan::redact_secrets(&body)
 }
 

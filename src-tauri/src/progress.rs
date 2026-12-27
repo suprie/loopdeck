@@ -10,7 +10,7 @@ use crate::error::AppError;
 use crate::execution::{self, ExecutionState, HistoryLoop, Outcome};
 use crate::git::{self, CommitReachability};
 use crate::persist;
-use crate::pull_requests::{self, PullRequestState, PullRequests};
+use crate::pull_requests::{self, LoopPullRequest, PullRequestState, PullRequests};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -118,17 +118,33 @@ pub async fn snapshot_async(repo_path: &Path, refresh: bool) -> Result<ProgressS
     let epics = epic::parse_epics(repo_path);
     let loaded = execution::load_async(repo_path).await?;
     let evidence = LocalEvidence::load(repo_path).await?;
+    let snapshot = snapshot_from_execution(repo_path, &epics, &loaded, &evidence);
     pull_requests::refresh_in_background(
         repo_path,
         &evidence.pull_requests,
         execution_index(&loaded.state)
             .into_values()
             .filter_map(|state| state.pr_url),
+        has_open_loops(&epics, &evidence.pull_requests),
         refresh,
     );
-    Ok(snapshot_from_execution(
-        repo_path, &epics, &loaded, &evidence,
-    ))
+    Ok(snapshot)
+}
+
+fn has_open_loops(epics: &[Epic], pull_requests: &PullRequests) -> bool {
+    epics
+        .iter()
+        .flat_map(|epic| &epic.prds)
+        .flat_map(|prd| &prd.phases)
+        .flat_map(|phase| &phase.loops)
+        .filter(|item| !item.checked)
+        .filter_map(|item| item.id.as_deref())
+        .any(|id| {
+            pull_requests
+                .for_loop(id, None, None)
+                .and_then(|link| link.state())
+                != Some(PullRequestState::Merged)
+        })
 }
 
 fn snapshot_from_execution(
@@ -140,52 +156,89 @@ fn snapshot_from_execution(
     let mut snapshot = derive(repo_path, epics, &loaded.state, evidence);
     snapshot.execution_file_present = loaded.file_present;
     if !loaded.file_present {
-        snapshot.loops.clear();
+        snapshot.loops.retain(|_, item| item.pr_url.is_some());
     }
     snapshot
 }
 
 fn delivery_status(
     execution: ExecutionStatus,
-    has_pr: bool,
-    pr_state: Option<PullRequestState>,
+    link: Option<LoopPullRequest>,
     commit_reachability: CommitReachability,
 ) -> DeliveryStatus {
-    match (execution, pr_state) {
-        (ExecutionStatus::Completed, Some(PullRequestState::Merged)) => DeliveryStatus::Shipped,
-        (ExecutionStatus::Completed, Some(PullRequestState::Closed)) => DeliveryStatus::Closed,
-        (ExecutionStatus::Completed, _) if has_pr => DeliveryStatus::InReview,
-        (ExecutionStatus::Completed, _) if commit_reachability == CommitReachability::Reachable => {
+    if let Some(link) = link {
+        return match link.state() {
+            Some(PullRequestState::Merged) => DeliveryStatus::Shipped,
+            Some(PullRequestState::Closed) => DeliveryStatus::Closed,
+            Some(PullRequestState::Open) | None => DeliveryStatus::InReview,
+        };
+    }
+    match execution {
+        ExecutionStatus::Completed if commit_reachability == CommitReachability::Reachable => {
             DeliveryStatus::Committed
         }
-        (ExecutionStatus::Completed, _) => DeliveryStatus::Implemented,
+        ExecutionStatus::Completed => DeliveryStatus::Implemented,
         _ => DeliveryStatus::Planned,
+    }
+}
+
+fn is_running(execution: ExecutionStatus) -> bool {
+    matches!(
+        execution,
+        ExecutionStatus::Queued | ExecutionStatus::InProgress
+    )
+}
+
+fn loop_pull_request<'a>(
+    id: &str,
+    indexed: Option<&'a IndexedState>,
+    pull_requests: &'a PullRequests,
+) -> Option<LoopPullRequest<'a>> {
+    match indexed {
+        Some(value) if is_running(value.execution) => None,
+        Some(value) => pull_requests.for_loop(
+            id,
+            value
+                .pr_url
+                .as_deref()
+                .filter(|_| value.execution == ExecutionStatus::Completed),
+            value.completed_at,
+        ),
+        None => pull_requests.for_loop(id, None, None),
     }
 }
 
 fn is_complete(
     item: &PrdLoop,
     indexed: Option<&IndexedState>,
-    pr_state: Option<PullRequestState>,
+    link: Option<LoopPullRequest>,
     board: &BoardState,
 ) -> bool {
-    let mark = item.id.as_deref().and_then(|id| board.loop_mark(id));
-    let Some(indexed) = indexed else {
-        return mark.map_or(item.checked || item.done_in_history, |mark| mark.complete);
-    };
-    let Some(completed_at) = indexed.completed_at else {
+    if indexed.is_some_and(|value| is_running(value.execution)) {
         return false;
-    };
-    if let Some(mark) = mark.filter(|mark| mark.marked_at >= completed_at) {
+    }
+    let decided_at = indexed.and_then(|value| value.completed_at).max(
+        link.filter(|link| !link.saved)
+            .and_then(|link| link.record)
+            .and_then(|record| record.changed_at),
+    );
+    if let Some(mark) = item
+        .id
+        .as_deref()
+        .and_then(|id| board.loop_mark(id))
+        .filter(|mark| Some(mark.marked_at) >= decided_at)
+    {
         return mark.complete;
     }
-    indexed.execution == ExecutionStatus::Completed
-        && match pr_state {
+    match (link, indexed) {
+        (Some(link), _) => match link.state() {
             Some(PullRequestState::Merged) => true,
             Some(PullRequestState::Open) => false,
-            Some(PullRequestState::Closed) => item.checked,
-            None => indexed.pr_url.is_none() || item.checked,
-        }
+            Some(PullRequestState::Closed) | None => item.checked,
+        },
+        (None, Some(value)) => value.execution == ExecutionStatus::Completed,
+        (None, None) => item.checked || item.done_in_history,
+    }
 }
 
 fn derive(
@@ -219,20 +272,18 @@ fn derive(
                     let commit = indexed.and_then(|value| value.commit.clone());
                     let commit_reachability =
                         git::commit_reachability(repo_path, commit.as_deref());
-                    let pr_url = indexed.and_then(|value| value.pr_url.clone());
-                    let pull_request = pr_url
-                        .as_deref()
-                        .and_then(|url| evidence.pull_requests.get(url));
-                    let pr_state = pull_request.map(|record| record.state);
-                    let delivery =
-                        delivery_status(execution, pr_url.is_some(), pr_state, commit_reachability);
-                    let complete = is_complete(item, indexed, pr_state, &evidence.board);
+                    let link = loop_pull_request(id, indexed, &evidence.pull_requests);
+                    let delivery = delivery_status(execution, link, commit_reachability);
+                    let complete = is_complete(item, indexed, link, &evidence.board);
                     prd_progress.completed += usize::from(complete);
                     prd_progress.in_review +=
                         usize::from(!complete && delivery == DeliveryStatus::InReview);
                     let discrepancy = indexed
                         .filter(|_| {
-                            item.checked && !complete && execution != ExecutionStatus::Completed
+                            item.checked
+ && !complete
+ && link.is_none()
+ && execution != ExecutionStatus::Completed
                         })
                         .map(|_| {
                             "Authored checkbox is checked, but structured execution has not completed"
@@ -244,8 +295,10 @@ fn derive(
                             execution,
                             delivery,
                             complete,
-                            pr_url,
-                            pr_checked_at: pull_request.map(|record| record.checked_at),
+                            pr_url: link.map(|link| link.url.to_string()),
+                            pr_checked_at: link
+                                .and_then(|link| link.record)
+                                .map(|record| record.checked_at),
                             commit,
                             commit_reachability,
                             discrepancy,
@@ -624,5 +677,98 @@ mod tests {
             .delivered_ids(&open.pull_requests)
             .contains("prd/loop"));
         assert!(state.delivered_ids(&closed.pull_requests).is_empty());
+    }
+
+    fn linked(state: PullRequestState, changed_at: DateTime<Utc>) -> LocalEvidence {
+        let mut evidence = LocalEvidence::default();
+        evidence
+            .pull_requests
+            .link(PR, state, changed_at, &["prd/loop"]);
+        evidence
+    }
+
+    #[test]
+    fn marked_pull_requests_decide_status_without_any_local_record() {
+        let epics = [epic_with_loop("prd/loop", false)];
+        let loaded = execution::LoadedExecution {
+            state: ExecutionState::default(),
+            source: execution::LoadSource::Default,
+            warnings: Vec::new(),
+            file_present: false,
+        };
+        for (state, delivery) in [
+            (PullRequestState::Open, DeliveryStatus::InReview),
+            (PullRequestState::Merged, DeliveryStatus::Shipped),
+            (PullRequestState::Closed, DeliveryStatus::Closed),
+        ] {
+            let evidence = linked(state, Utc::now());
+            let result = snapshot_from_execution(Path::new("."), &epics, &loaded, &evidence);
+            let item = &result.loops["prd/loop"];
+            assert_eq!(item.delivery, delivery);
+            assert_eq!(item.complete, state == PullRequestState::Merged);
+            assert_eq!(item.pr_url.as_deref(), Some(PR));
+            let delivered = loaded.state.delivered_ids(&evidence.pull_requests);
+            assert_eq!(
+                delivered.contains("prd/loop"),
+                state != PullRequestState::Closed
+            );
+        }
+        let none = LocalEvidence::default();
+        assert!(
+            snapshot_from_execution(Path::new("."), &epics, &loaded, &none)
+                .loops
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_marked_pull_request_applies_to_local_work_unless_it_closed_earlier() {
+        let hour = chrono::Duration::hours(1);
+        let open = linked(PullRequestState::Open, Utc::now() - hour);
+        assert!(!progress(false, None, &open).loops["prd/loop"].complete);
+        let stale = linked(PullRequestState::Closed, Utc::now() - hour);
+        assert!(progress(false, None, &stale).loops["prd/loop"].complete);
+        assert!(delivered(None)
+            .delivered_ids(&stale.pull_requests)
+            .contains("prd/loop"));
+    }
+
+    #[test]
+    fn a_running_loop_ignores_marked_pull_requests() {
+        let mut state = ExecutionState::default();
+        state.queue.push(crate::execution::QueuedLoop {
+            id: "prd/loop".into(),
+            title: "Loop".into(),
+            origin: LoopOrigin {
+                epic: "epic".into(),
+                prd: "prd".into(),
+                phase: "Phase 1".into(),
+            },
+            queued_at: Utc::now(),
+        });
+        let evidence = linked(PullRequestState::Closed, Utc::now());
+        let epics = [epic_with_loop("prd/loop", false)];
+        let result = derive(Path::new("."), &epics, &state, &evidence);
+        assert_eq!(result.loops["prd/loop"].delivery, DeliveryStatus::Planned);
+        assert!(result.loops["prd/loop"].pr_url.is_none());
+    }
+
+    #[test]
+    fn a_manual_mark_lasts_until_the_marked_pull_request_changes() {
+        let hour = chrono::Duration::hours(1);
+        let epics = [epic_with_loop("prd/loop", false)];
+        let complete = |evidence: &LocalEvidence| {
+            let state = ExecutionState::default();
+            derive(Path::new("."), &epics, &state, evidence).loops["prd/loop"].complete
+        };
+        let mut evidence = linked(PullRequestState::Merged, Utc::now());
+        evidence
+            .board
+            .mark_loop("prd/loop", false, Utc::now() - hour);
+        assert!(complete(&evidence));
+        evidence
+            .board
+            .mark_loop("prd/loop", false, Utc::now() + hour);
+        assert!(!complete(&evidence));
     }
 }

@@ -185,7 +185,7 @@ pub async fn create_run_plan(
         epic::unique_loop_location(&root, id)?;
         if delivered.contains(id.as_str()) {
             return Err(AppError::Conflict(format!(
-                "loop {id} is already completed"
+                "loop {id} is already completed or in review"
             )));
         }
     }

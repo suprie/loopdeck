@@ -92,12 +92,14 @@ function DerivedStatusBadge({
 }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <span
-        className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
-        style={{ color: EXECUTION_STATUS_COLOR[execution] }}
-      >
-        {EXECUTION_STATUS_LABEL[execution]}
-      </span>
+      {(execution !== "planned" || delivery === "planned") && (
+        <span
+          className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
+          style={{ color: EXECUTION_STATUS_COLOR[execution] }}
+        >
+          {EXECUTION_STATUS_LABEL[execution]}
+        </span>
+      )}
       {delivery !== "planned" && (
         <span
           className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground"

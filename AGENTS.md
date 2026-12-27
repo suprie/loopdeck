@@ -92,6 +92,7 @@ Append architectural decisions to `.loopdeck/decisions.md` in the same commit as
 
 Keep status out of Git. The app stores run and Board status in SQLite and reads review status from GitHub.
 Do not tick PRD checkboxes, edit a PRD or epic `status:`, update `loops.md`, or commit PR links to report progress.
+In a PR description, add a `Selasar-Loop: <loop ID>` line for each PRD loop that the PR finishes.
 See [local work status](docs/decisions/local-work-status.md).
 
 In managed run worktrees, use the queued-loop context from the executor.

@@ -54,9 +54,10 @@ const reviewPriority: Record<PlanningReview["kind"], number> = {
 };
 
 function reviewRunPhase(phase: RunPhase, run: RunQueueStatus, progress: ProgressSnapshot, hasActiveLoop: boolean): PlanningReview | undefined {
-  const execution = progress.loops[phase.execution_id]?.execution;
+  const { execution, delivery } = progress.loops[phase.execution_id] ?? {};
   if (phase.status === "delivered") return { kind: "link", reason: "Link delivered work in the run queue" };
   if (isStoppedPhase(phase)) {
+    if (delivery === "in_review" || delivery === "shipped") return;
     if (!run.active && (execution === "in_progress" || execution === "queued" || execution === "completed")) return;
     return { kind: "recovery", reason: "Review the stopped loop in the run queue" };
   }
@@ -105,7 +106,7 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
         const reviewing = (loop: PrdLoop) => !complete(loop) && execution(loop)?.delivery === "in_review";
         const closed = (loop: PrdLoop) => !complete(loop) && execution(loop)?.delivery === "closed";
         const queueable = (loop: PrdLoop) => Boolean(
-          loop.id && !complete(loop) && !loop.done_in_history
+          loop.id && !complete(loop) && !reviewing(loop) && !loop.done_in_history
           && epic.status !== "completed" && prd.status !== "completed"
           && progress.active_loop_id !== loop.id
           && (!phasesById.has(loop.id) || (closed(loop) && phasesById.get(loop.id)?.status === "completed"))

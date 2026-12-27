@@ -179,6 +179,8 @@ committed by this skill before push: <list>" so the reviewer sees the full scope
 <relative path to the PRD from loops.md ## Current, e.g.
 docs/epics/<slug>/prd-<name>.md — or `N/A` if not orchestrator-driven>
 
+Selasar-Loop: <stable loop ID, one line per loop this PR finishes; omit if none>
+
 ## Decisions
 - **<YYYY-MM-DD> — <title>** (<status>): <one-line consequence>
 - **<YYYY-MM-DD> — <title>** (<status>): <one-line consequence>
@@ -204,6 +206,18 @@ this turn's own loopdeck-prd-verifier report, copied verbatim>
 - _(both lines copied verbatim from the invoking prompt's stated run metadata —
   never invented or recomputed)_
 ```
+
+### Loop markers
+
+The app matches a PR to its loops by the `Selasar-Loop:` lines in the body, and
+shows those loops as in review, then done when the PR merges. Write each ID as it
+appears in the PRD checklist, for example `Selasar-Loop: branch-summary/read-git`.
+Take it from the invoking prompt or handoff, or from the PRD item this branch
+implements. Keep the line outside code fences and quotes.
+
+List only loops this PR finishes. Omit the marker for partial work, and ask the
+user when the match is unclear. In an unattended run, use only the IDs the
+invoking prompt states.
 
 ### Title
 

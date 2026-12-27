@@ -192,6 +192,16 @@ test("open pull requests wait in review instead of looking stalled or done", () 
   assert.equal(recommendation.card.nextPhase, next);
 });
 
+test("pull requests opened elsewhere move loops this computer never ran", () => {
+  const work = phase("Build", loop("one/pr"));
+  const cardFor = (delivery, run = null) => board([prd("one", [work])], {
+    run, progress: progress({ "one/pr": { execution: "planned", delivery, complete: delivery === "shipped" } }),
+  }).lanes[0].cards[0];
+  assert.deepEqual(["in_review", "shipped", "closed"].map(delivery => cardFor(delivery).column), ["review", "done", "attention"]);
+  assert.deepEqual(["in_review", "shipped", "closed"].map(delivery => cardFor(delivery).queueable(work.loops[0])), [false, false, true]);
+  assert.equal(cardFor("in_review", plan([runPhase("one/pr", "blocked")])).review, undefined);
+});
+
 test("a closed pull request needs attention and can run again", () => {
   const work = phase("Build", loop("one/pr"));
   for (const run of [null, plan([runPhase("one/pr", "completed")])]) {
