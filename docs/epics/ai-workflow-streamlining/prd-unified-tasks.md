@@ -13,9 +13,9 @@ order: 35
 
 ## Overview
 
-Replace **Quick task** and **New Codex task** with one **New task** flow. It keeps
-the Codex task's saved attempts and diffs, and gains Quick task's agent choice
-and draft pull request delivery.
+Replace **Quick task**, **New Codex task**, and the Board's standalone tasks with
+one task list. It keeps the Codex task's saved attempts and diffs, gains Quick
+task's agent choice and draft pull request delivery, and appears on the Board.
 
 A task exists to offload an idea. Small changes and bug fixes should never need
 an epic or a PRD, and writing one down should not require running it yet.
@@ -38,31 +38,39 @@ prompt. Each has what the other lacks.
 A user must pick between a task they can review and a task they can ship.
 Neither launcher can save an idea without starting an agent.
 
+The Board has a third kind of task. It saves one-line ideas in `docs/tasks.md`,
+but cannot start an agent and leaves the checkout with uncommitted changes after
+every edit.
+
 ## Goals
 
 | Priority | Goal |
 |---|---|
 | P0 | Save an idea or bug from a single text field, without starting an agent or choosing any options. |
-| P0 | Start every one-off task from one launcher and see all of them in one list. |
+| P0 | See every idea, running task, and finished task in one list on the Board. |
+| P0 | Start any task from its card, and create one from the Board or Overview. |
 | P0 | Run a task with the configured agent and model, Claude or Codex. |
 | P0 | Open a draft pull request containing exactly the version that was reviewed. |
-| P0 | Keep existing tasks and unfinished Quick task runs usable after the update. |
+| P0 | Keep Board tasks, Codex tasks, and unfinished Quick task runs usable after the update. |
 | P1 | Recover a failed delivery without rerunning the agent or creating a second pull request. |
 
 ## Non-Goals
 
 - Changing how PRD phases run, verify, or deliver through the run queue.
 - Merging pull requests or marking them ready for review.
-- Putting tasks on the Board, or running them on a schedule.
+- Scheduling tasks, starting an agent by dragging a card, or custom columns.
+- Moving epics or PRDs out of the repository.
+- Syncing tasks between computers or with an issue tracker.
 - Line comments and change requests. See [Diff review](prd-diff-review.md).
 - Converting old Quick task runs into tasks.
 
 ## User flow
 
-1. The user selects **New task** and types the idea. **Start now** and **Save for
+1. On the Board or Overview, the user selects **New task** and types the idea. **Start now** and **Save for
    later** are both available. The check command, agent, and starting branch are
    optional and collapsed.
-2. A saved task stays in the list. The user can edit, delete, or start it later.
+2. A saved task appears in the Board's **Tasks** lane. The user can edit, move,
+   delete, or start it later, or do the work themselves and mark it done.
 3. A started task runs in its own worktree. Other tasks can run at the same time.
 4. When it is ready, the user reviews the diff and any check result.
 5. The user selects **Open draft PR**. The task then links to the pull request.
@@ -87,6 +95,39 @@ New fields must have defaults so saved tasks still load.
   it is saved. An idea from last week should start from today's code.
 - Never lose typed text. Keep it if saving or starting fails, or if the dialog
   closes.
+
+### One list on the Board
+
+The **Tasks** lane shows every task and is the only list. Overview keeps **New
+task** and a count of tasks that need attention, linking to the Board. Selecting a
+card opens its text, checklist, attempts, diff, and delivery.
+
+| Task state | Column |
+|---|---|
+| No attempt | Where the user puts it: Backlog, Shortlist, In progress, or Done |
+| Agent working | In progress |
+| Waiting for an answer, stopped, failed check, or no changes | Needs attention |
+| Ready to review, or pull request open | In review |
+| Pull request merged | Done |
+| Pull request closed without merging | Needs attention |
+
+- The user can mark any task done unless its agent is working. Starting another
+  attempt clears that mark.
+- Moving a card never starts or stops an agent.
+- `save` writes the worker's whole copy of a task. Change it to update only that
+  worker's attempt, or edits to the card made during a run will be lost.
+
+### Importing Board tasks
+
+- Import `docs/tasks.md` once per project into SQLite, keeping IDs, titles,
+  statuses, checklists, and any other text under each heading. The current parser
+  ignores that other text.
+- Save the tasks and the import marker in one transaction, so a crash or restart
+  cannot duplicate tasks.
+- If the file cannot be parsed, import nothing and show the reason.
+- Leave the file unchanged and stop reading it. Tell the user it is no longer used.
+- Tasks then stay on one computer, as other Board status already does. A second
+  computer imports the file separately and does not see later changes.
 
 ### Agent
 
@@ -131,7 +172,12 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 
 ## Acceptance criteria
 
-- Overview has one launcher and one task list.
+- The Board's **Tasks** lane is the only task list, and its tasks can be started.
+- After import, every task from `docs/tasks.md` appears exactly once with its
+  checklist and notes, including after a restart. `git status` stays clean when
+  tasks change.
+- Editing a card while its agent runs keeps both the edit and the agent's result.
+- Merging a task's pull request moves its card to Done without a manual edit.
 - Typing one line and selecting **Save for later** stores the task without
   creating a worktree or starting an agent, and it survives a restart.
 - A saved task started after new commits land begins from the latest commit of its
@@ -150,27 +196,34 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 
 ## Phases
 
-### Phase 1 — One agent-neutral task
+Phase 1 is useful on its own: it gives ideas one home before agents change.
+
+### Phase 1 — One list
+
+- [ ] `unified-tasks/save-for-later` Save, edit, delete, and later start tasks that have no attempt yet, without a running worker overwriting edits.
+- [ ] `unified-tasks/board-lane` Show all tasks in the Board's **Tasks** lane, with columns from task state, manual moves, and a detail view.
+- [ ] `unified-tasks/import-board-tasks` Import `docs/tasks.md` once without losing content, then stop reading and writing it.
+
+### Phase 2 — One agent-neutral task
 
 - [ ] `unified-tasks/agent-adapter` Run tasks through a shared Claude and Codex adapter, saving the resolved agent and model with each task.
 - [ ] `unified-tasks/approval-requests` Show pending approval requests on the task and return the user's answer to the running agent.
 - [ ] `unified-tasks/starting-branch` Start tasks from the default branch or the current checkout, and save the pull request base.
 
-### Phase 2 — Delivery
+### Phase 3 — Delivery
 
 - [ ] `unified-tasks/deliver-saved-tree` Commit an attempt's saved tree, scan it, push it, and open a draft pull request, saving progress after each step.
 - [ ] `unified-tasks/delivery-recovery` Resume interrupted deliveries and adopt an existing matching pull request.
-- [ ] `unified-tasks/delivery-ui` Add **Open draft PR**, delivery errors with retry, and the pull request's current status.
+- [ ] `unified-tasks/delivery-ui` Add **Open draft PR**, delivery errors with retry, and Board columns that follow the pull request.
 
-### Phase 3 — One entry point
+### Phase 4 — One entry point
 
-- [ ] `unified-tasks/save-for-later` Save, edit, delete, and later start tasks that have no attempt yet.
-- [ ] `unified-tasks/new-task-launcher` Replace both launchers with **New task** and list Claude and Codex tasks together.
+- [ ] `unified-tasks/new-task-launcher` Replace both launchers with **New task** on the Board and Overview, and replace Overview's task list with a link to the Board.
 - [ ] `unified-tasks/retire-quick-task` Stop creating Quick task plans while keeping saved ones resumable and deliverable.
 
-### Phase 4 — Verification
+### Phase 5 — Verification
 
-- [ ] `unified-tasks/regression-tests` Cover the acceptance criteria with fake providers and a fake GitHub CLI, including older saved tasks and interrupted deliveries.
+- [ ] `unified-tasks/regression-tests` Cover the acceptance criteria with fake providers and a fake GitHub CLI, including task import, older saved tasks, and interrupted deliveries.
 - [ ] `unified-tasks/live-smoke` Deliver one Claude task and one Codex task from the desktop app to a test repository.
 
 ## Risks
@@ -179,15 +232,11 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 |---|---|
 | Claude and Codex differ in resume, approval, and usage behaviour. | Keep the adapter small and run the same contract tests against both. |
 | Delivery logic drifts between tasks and the run queue. | Share the Git, GitHub, and secret-scan helpers. Keep only the state records separate. |
+| Importing loses or duplicates ideas. | Import in one transaction, keep the original file, and test with notes, code fences, and malformed files. |
 | Many tasks at once exhaust the machine or provider limits. | Measure during the smoke test, then decide on a limit. |
 
 ## Open Questions
 
-1. **Should Board tasks and these tasks become one list?** The Board's **Tasks**
-   row already holds one-line ideas, but it stores them in `docs/tasks.md`,
-   cannot start an agent, and dirties the Git checkout on every edit.
-   Recommendation: show these tasks on the Board and import `docs/tasks.md` once.
-   Otherwise there are two places to save an idea.
-2. Should there be a limit on tasks running at once in a project? There is none
+1. Should there be a limit on tasks running at once in a project? There is none
    today.
-3. When should finished worktrees be removed: after merge, or only on request?
+2. When should finished worktrees be removed: after merge, or only on request?

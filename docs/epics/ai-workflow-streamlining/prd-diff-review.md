@@ -55,7 +55,7 @@ depends on it.
 - Syncing comments with GitHub pull requests.
 - Opening the first pull request, which belongs to One task flow, or merging one.
 - Editing files or staging hunks inside the viewer.
-- Board changes. Linking cards to tasks needs its own PRD.
+- Board changes. One task flow puts tasks on the Board.
 
 ## User flow
 
