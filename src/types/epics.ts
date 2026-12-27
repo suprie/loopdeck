@@ -80,18 +80,3 @@ export interface ProgressSnapshot {
   active_loop_id: string | null;
   execution_file_present: boolean;
 }
-
-export type ProjectTaskStatus = "backlog" | "in_progress" | "done";
-
-export interface ProjectTask {
-  id: string;
-  title: string;
-  status: ProjectTaskStatus;
-  checklist: { title: string; checked: boolean }[];
-}
-
-export type ProjectTaskEdit =
-  | { kind: "create"; title: string }
-  | { kind: "set_status"; id: string; status: ProjectTaskStatus }
-  | { kind: "add_check"; id: string; title: string }
-  | { kind: "set_check"; id: string; index: number; title: string; checked: boolean };

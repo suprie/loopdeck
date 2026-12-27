@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Epic, PrdStatus, ProgressSnapshot, ProjectTask, ProjectTaskEdit } from "../../types/epics";
+import type { Epic, PrdStatus, ProgressSnapshot } from "../../types/epics";
 
 export async function getProgressSnapshot(path: string, refresh = false): Promise<ProgressSnapshot> {
   return invoke<ProgressSnapshot>("get_progress_snapshot", { path, refresh });
@@ -110,10 +110,3 @@ export async function writeSpecFile(
   return invoke<void>("write_spec_file", { path, relPath, content });
 }
 
-export function listProjectTasks(path: string): Promise<ProjectTask[]> {
-  return invoke("list_project_tasks", { path });
-}
-
-export function editProjectTask(path: string, edit: ProjectTaskEdit): Promise<ProjectTask[]> {
-  return invoke("edit_project_task", { path, edit });
-}

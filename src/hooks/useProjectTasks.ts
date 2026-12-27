@@ -1,61 +1,67 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { editProjectTask, listProjectTasks } from "../lib/tauri";
-import type { AppError, ProjectTask, ProjectTaskEdit } from "../types";
+import { listLocalTasks } from "../lib/tauri";
+import type { LocalTaskList } from "../types";
 
-export function useProjectTasks(path: string, revision: number) {
-  const [tasks, setTasks] = useState<ProjectTask[]>();
+const RUNNING_REFRESH_MS = 2500;
+
+export function taskErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return fallback;
+}
+
+export function useProjectTasks(path: string, revision = 0) {
+  const [list, setList] = useState<LocalTaskList>();
   const [loadError, setLoadError] = useState<string>();
   const [editError, setEditError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
-  const version = useRef(0);
+  const sequence = useRef(0);
 
-  useEffect(() => {
-    let current = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
-      const requested = version.current;
-      if (!pending.current) {
-        try {
-          const next = await listProjectTasks(path);
-          if (current && requested === version.current) {
-            setTasks(next);
-            setLoadError(undefined);
-          }
-        } catch (error) {
-          if (current && requested === version.current) {
-            setLoadError((error as AppError)?.message ?? String(error));
-          }
-        }
-      }
-      if (current) timer = setTimeout(load, 5000);
-    };
-    void load();
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [path, revision]);
-
-  const edit = useCallback(async (change: ProjectTaskEdit) => {
-    if (pending.current) return false;
-    pending.current = true;
-    version.current += 1;
-    setSaving(true);
-    setEditError(undefined);
+  const refresh = useCallback(async () => {
+    const request = ++sequence.current;
     try {
-      setTasks(await editProjectTask(path, change));
+      const next = await listLocalTasks(path);
+      if (request !== sequence.current) return;
+      setList(next);
       setLoadError(undefined);
-      return true;
     } catch (error) {
-      setEditError((error as AppError)?.message ?? String(error));
-      return false;
-    } finally {
-      pending.current = false;
-      setSaving(false);
+      if (request === sequence.current) setLoadError(taskErrorMessage(error, "Could not read saved tasks."));
     }
   }, [path]);
 
+  useEffect(() => {
+    void refresh();
+    return () => { sequence.current++; };
+  }, [refresh, revision]);
+
+  const running = list?.tasks.some(({ task }) => task.attempts[task.attempts.length - 1]?.status === "running");
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => void refresh(), RUNNING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refresh, running]);
+
+  const mutate = useCallback(async (action: () => Promise<unknown>) => {
+    if (pending.current) return false;
+    pending.current = true;
+    setSaving(true);
+    setEditError(undefined);
+    try {
+      await action();
+      return true;
+    } catch (error) {
+      setEditError(taskErrorMessage(error, "Could not update this task."));
+      return false;
+    } finally {
+      await refresh();
+      pending.current = false;
+      setSaving(false);
+    }
+  }, [refresh]);
+
   const clearEditError = useCallback(() => setEditError(undefined), []);
-  return { tasks, loadError, editError, saving, edit, clearEditError };
+  return { list, loadError, editError, clearEditError, saving, refresh, mutate };
 }

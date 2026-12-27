@@ -1,3 +1,4 @@
+use super::board::TaskEdit;
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
@@ -32,16 +33,24 @@ impl Repo {
         let task = LocalTask {
             id: Uuid::new_v4().to_string(),
             prompt: "Create greeting.txt containing exactly Hello".into(),
-            base: git::head_commit(&checkout).unwrap(),
+            placement: Placement::default(),
+            checklist: Vec::new(),
+            base: git::head_commit(&checkout),
             check,
             worktree: repo.0.join("task").join("worktree"),
             branch: "loopdeck/test-task".into(),
             attempts: vec![Attempt::new("Preparing worktree")],
         };
-        git::worktree_add_from(&checkout, &task.worktree, &task.branch, &task.base).unwrap();
+        git::worktree_add_from(
+            &checkout,
+            &task.worktree,
+            &task.branch,
+            task.base().unwrap(),
+        )
+        .unwrap();
         let saved = task.clone();
-        update(&checkout, move |tasks| {
-            tasks.push(saved);
+        update(&checkout, move |store| {
+            store.tasks.push(saved);
             Ok(())
         })
         .await
@@ -221,4 +230,176 @@ async fn live_codex_task_reaches_one_local_review() {
     .unwrap()
     .unwrap();
     assert_eq!(task.last().status, Status::Ready);
+}
+
+#[tokio::test]
+async fn card_edits_survive_a_running_worker_and_its_result() {
+    let (repo, mut task, live) = Repo::new(None).await;
+    let root = repo.checkout();
+    board::edit(
+        &root,
+        task.id.clone(),
+        TaskEdit::AddCheck {
+            title: "Say hello".into(),
+        },
+    )
+    .await
+    .unwrap();
+    board::edit(
+        &root,
+        task.id.clone(),
+        TaskEdit::SetCheck {
+            index: 0,
+            title: "Say hello".into(),
+            checked: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(board::edit(
+        &root,
+        task.id.clone(),
+        TaskEdit::Move {
+            placement: Placement::Done
+        }
+    )
+    .await
+    .is_err());
+    std::fs::write(task.worktree.join("greeting.txt"), "Hello\n").unwrap();
+    verify(&root, &mut task, &live).await.unwrap();
+    save(&root, &task).await.unwrap();
+
+    let saved = get(&root, &task.id).await.unwrap();
+    assert_eq!(saved.last().status, Status::Ready);
+    assert_eq!(saved.attempts.len(), 1);
+    assert!(saved.checklist[0].checked);
+    let request = board::agent_request(&root, &task.id).await.unwrap();
+    assert!(request.ends_with("Checklist:\n- [x] Say hello"));
+
+    let moved = |placement| board::edit(&root, task.id.clone(), TaskEdit::Move { placement });
+    assert!(moved(Placement::Shortlist).await.is_err());
+    moved(Placement::Done).await.unwrap();
+    assert_eq!(
+        get(&root, &task.id).await.unwrap().placement,
+        Placement::Done
+    );
+    assert!(board::delete(&root, task.id.clone()).await.is_err());
+}
+
+#[tokio::test]
+async fn a_saved_idea_starts_from_the_latest_commit() {
+    let (repo, started, _) = Repo::new(None).await;
+    let root = repo.checkout();
+    let idea = LocalTask::saved(
+        Uuid::new_v4().to_string(),
+        "Fix the typo".into(),
+        None,
+        &repo.0.join("idea"),
+    );
+    let id = idea.id.clone();
+    let old_head = started.base().unwrap().to_owned();
+    update(&root, move |store| {
+        store.tasks.push(idea);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(!repo.0.join("idea").exists());
+    let moved = |placement| board::edit(&root, id.clone(), TaskEdit::Move { placement });
+    moved(Placement::Shortlist).await.unwrap();
+    board::edit(
+        &root,
+        id.clone(),
+        TaskEdit::SetPrompt {
+            prompt: " Fix the README typo ".into(),
+        },
+    )
+    .await
+    .unwrap();
+    git::checked(
+        &root,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Later",
+        ],
+    )
+    .unwrap();
+
+    let (task, guard) = prepare_start(&root, &id).await.unwrap();
+    assert_eq!(task.prompt, "Fix the README typo");
+    assert_eq!(task.base, git::head_commit(&root));
+    assert_ne!(task.base().unwrap(), old_head);
+    assert_eq!(task.placement, Placement::Backlog);
+    assert_eq!(task.last().status, Status::Running);
+    assert!(prepare_start(&root, &id).await.is_err());
+    drop(guard);
+    assert!(prepare_start(&root, &id).await.is_err());
+    assert!(board::edit(
+        &root,
+        id.clone(),
+        TaskEdit::SetPrompt {
+            prompt: "Something else".into()
+        }
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn board_tasks_import_once_alongside_tasks_from_the_previous_version() {
+    let (repo, started, _) = Repo::new(None).await;
+    let root = repo.checkout();
+    let mut legacy = serde_json::to_value([&started]).unwrap();
+    for field in ["placement", "checklist"] {
+        legacy[0].as_object_mut().unwrap().remove(field);
+    }
+    operational_store::update_current_document_async(&root, DOCUMENT, move |_| {
+        Ok(legacy.to_string())
+    })
+    .await
+    .unwrap();
+    import_board_tasks(&root).await.unwrap();
+    assert!(read(&root).await.unwrap().imported_board_tasks.is_none());
+
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let content = format!(
+        "# Tasks\n\n## First\n- **ID**: {first}\n- **Status**: backlog\n\n## Second\n- **ID**: {second}\n- **Status**: done\n"
+    );
+    let file = root.join("docs/tasks.md");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(&file, format!("{content}```\n")).unwrap();
+    assert!(import_board_tasks(&root).await.is_err());
+    assert_eq!(read(&root).await.unwrap().tasks.len(), 1);
+
+    std::fs::write(&file, &content).unwrap();
+    let (one, two) = tokio::join!(import_board_tasks(&root), import_board_tasks(&root));
+    one.unwrap();
+    two.unwrap();
+    let ids = |store: TaskStore| {
+        store
+            .tasks
+            .into_iter()
+            .rev()
+            .map(|task| task.id)
+            .collect::<Vec<_>>()
+    };
+    let store = read(&root).await.unwrap();
+    assert_eq!(store.imported_board_tasks, Some(2));
+    assert_eq!(
+        ids(store),
+        [started.id.clone(), first.to_string(), second.to_string()]
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+
+    board::delete(&root, first.to_string()).await.unwrap();
+    import_board_tasks(&root).await.unwrap();
+    assert_eq!(
+        ids(read(&root).await.unwrap()),
+        [started.id, second.to_string()]
+    );
 }

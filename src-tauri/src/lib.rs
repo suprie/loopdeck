@@ -28,7 +28,6 @@ mod persist;
 mod phase_activity;
 mod progress;
 mod project;
-mod project_tasks;
 mod provider_event;
 mod provider_normalize;
 mod pull_requests;
@@ -177,7 +176,10 @@ pub fn run() {
         .manage(AppState::new(config))
         .invoke_handler(tauri::generate_handler![
             task_run::list_local_tasks,
-            task_run::launch_local_task,
+            task_run::save_local_task,
+            task_run::start_local_task,
+            task_run::board::edit_local_task,
+            task_run::board::delete_local_task,
             task_run::retry_local_task,
             task_run::stop_local_task,
             task_run::answer_local_task,
@@ -212,8 +214,6 @@ pub fn run() {
             commands::epics::toggle_prd_loop,
             commands::epics::assign_loop_id,
             commands::epics::set_prd_status,
-            commands::epics::list_project_tasks,
-            commands::epics::edit_project_task,
             commands::epics::migrate_prd_order,
             commands::epics::set_prd_order,
             commands::epics::read_spec_file,

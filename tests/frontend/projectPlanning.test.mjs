@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canMoveBoardCard, projectPlanning } from "../../src/lib/projectPlanning.ts";
+import { boardColumns, canMoveBoardCard, projectPlanning, taskColumn, taskPlacementFor } from "../../src/lib/projectPlanning.ts";
 
 const loop = (id, checked = false) => ({ id, title: id, checked, done_in_history: false });
 const phase = (name, ...loops) => ({ name, loops });
@@ -221,4 +221,28 @@ test("limits the run picker to available, identifiable checklist work", () => {
   });
 
   assert.deepEqual(remaining.loops.filter(lanes[0].cards[0].queueable).map(item => item.id), ["one/ready"]);
+});
+
+const taskView = (status, { placement = "backlog", question = null } = {}) => ({
+  task: { placement, attempts: status ? [{ status }] : [] },
+  question,
+});
+
+test("task columns follow the agent once a task has started", () => {
+  assert.equal(taskColumn(taskView(null, { placement: "shortlist" })), "shortlist");
+  assert.equal(taskColumn(taskView("running")), "active");
+  assert.equal(taskColumn(taskView("running", { question: {} })), "attention");
+  assert.equal(taskColumn(taskView("ready")), "review");
+  for (const status of ["stopped", "checks_need_attention", "no_changes"]) {
+    assert.equal(taskColumn(taskView(status)), "attention");
+  }
+  assert.equal(taskColumn(taskView("ready", { placement: "done" })), "done");
+});
+
+test("task moves are limited to places the user controls", () => {
+  const targets = view => boardColumns.flatMap(({ id }) => taskPlacementFor(view, id) ? [[id, taskPlacementFor(view, id)]] : []);
+  assert.deepEqual(targets(taskView(null)), [["shortlist", "shortlist"], ["active", "in_progress"], ["done", "done"]]);
+  assert.deepEqual(targets(taskView("running")), []);
+  assert.deepEqual(targets(taskView("ready")), [["done", "done"]]);
+  assert.deepEqual(targets(taskView("stopped", { placement: "done" })), [["attention", "backlog"]]);
 });

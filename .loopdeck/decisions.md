@@ -99,7 +99,7 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: AI session active on Selasar development.
 
 ## 2026-12-15 — Track Board tasks in Git
-- **Status**: accepted
+- **Status**: superseded by 2026-12-27 — One task list for Board ideas and agent tasks
 - **Context**: Quick tasks need to travel with a project.
 - **Consequences**: Store stable IDs and checklists in `docs/tasks.md`. Users mark tasks done explicitly.
 
@@ -113,3 +113,9 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: Progress stored in PRDs appeared only after a merge and pull, and caused bookkeeping commits.
 - **Consequences**: SQLite holds run and Board status, and GitHub decides when delivered work is done. Agents no longer edit PRD status or `loops.md`.
 - **Detail**: docs/decisions/local-work-status.md
+
+## 2026-12-27 — One task list for Board ideas and agent tasks
+- **Status**: accepted
+- **Context**: Board tasks lived in `docs/tasks.md` and could not start an agent, so ideas had two homes. This reverses the 2026-12-15 choice to track Board tasks in Git.
+- **Consequences**: The Board's Tasks lane uses `task_run` records in SQLite. `docs/tasks.md` is imported once and then ignored. Workers save only their own attempt. Tasks no longer travel with the repository.
+- **Detail**: docs/decisions/one-task-list.md

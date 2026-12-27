@@ -7,7 +7,6 @@ use crate::board_state;
 use crate::epic::{self, Epic};
 use crate::error::AppError;
 use crate::memory::{self, Decision, LoopStatus};
-use crate::project_tasks::{self, ProjectTask, TaskEdit};
 use crate::pull_requests;
 use tauri::State;
 use tracing::debug;
@@ -33,23 +32,6 @@ pub async fn get_loops(path: String, state: State<'_, AppState>) -> Result<LoopS
 
     let root = resolve_root(&state, &path)?;
     Ok(memory::parse_loops(&root))
-}
-
-#[tauri::command]
-pub async fn list_project_tasks(
-    path: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<ProjectTask>, AppError> {
-    project_tasks::list(&resolve_root(&state, &path)?)
-}
-
-#[tauri::command]
-pub async fn edit_project_task(
-    path: String,
-    edit: TaskEdit,
-    state: State<'_, AppState>,
-) -> Result<Vec<ProjectTask>, AppError> {
-    project_tasks::edit(&resolve_root(&state, &path)?, edit)
 }
 
 /// Get all epics from `docs/epics/`, each with its PRDs and phase checklists.
