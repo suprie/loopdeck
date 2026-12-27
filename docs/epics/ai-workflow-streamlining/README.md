@@ -69,7 +69,7 @@ updates, and adding a zero-ceremony path for day-to-day AI project management.
 | [Codebase modularization](prd-codebase-modularization.md) | 10 | Duplicate IPC fix, aligned docs/branding, and split Rust/TS modules |
 | [SQLite pool and reactive persistence](prd-sqlite-pool-and-persistence.md) | 20 | Shared SQLite pool, reactive run-status events, and wired transition checks |
 | [Low-ceremony AI workflow](prd-low-ceremony-ai-workflow.md) | 30 | Zero-PRD quick tasks, external AI transcript capture, and unified run/agent UI |
-| [One task flow](prd-unified-tasks.md) | 35 | One launcher for Claude and Codex tasks, with saved attempts and draft pull request delivery |
+| [One task flow](prd-unified-tasks.md) | 35 | One place to save or start Claude and Codex tasks, with saved attempts and draft pull request delivery |
 | [Diff review with agent feedback](prd-diff-review.md) | 40 | File-by-file diffs, line comments, and change requests that continue the same agent session |
 
 **Dependency order:** PRD 1 (`prd-codebase-modularization`) clears structural

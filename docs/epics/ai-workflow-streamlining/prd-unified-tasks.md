@@ -4,8 +4,8 @@ epic: ai-workflow-streamlining
 milestone: "0.6.0"
 status: proposed
 description: >
-  Start any one-off agent task from a single place, review its saved changes, and
-  open a draft pull request when satisfied.
+  Get an idea or bug out of your head in one line, hand it to an agent now or
+  later, and open a draft pull request after reviewing the result.
 order: 35
 ---
 
@@ -16,6 +16,9 @@ order: 35
 Replace **Quick task** and **New Codex task** with one **New task** flow. It keeps
 the Codex task's saved attempts and diffs, and gains Quick task's agent choice
 and draft pull request delivery.
+
+A task exists to offload an idea. Small changes and bug fixes should never need
+an epic or a PRD, and writing one down should not require running it yet.
 
 ## Problem Statement
 
@@ -33,11 +36,13 @@ prompt. Each has what the other lacks.
 | Delivery | Draft pull request, if allowed at launch | None |
 
 A user must pick between a task they can review and a task they can ship.
+Neither launcher can save an idea without starting an agent.
 
 ## Goals
 
 | Priority | Goal |
 |---|---|
+| P0 | Save an idea or bug from a single text field, without starting an agent or choosing any options. |
 | P0 | Start every one-off task from one launcher and see all of them in one list. |
 | P0 | Run a task with the configured agent and model, Claude or Codex. |
 | P0 | Open a draft pull request containing exactly the version that was reviewed. |
@@ -54,11 +59,13 @@ A user must pick between a task they can review and a task they can ship.
 
 ## User flow
 
-1. The user selects **New task**, enters a prompt, and can add a check command or
-   change the agent and starting branch.
-2. The task runs in its own worktree. Other tasks can run at the same time.
-3. When it is ready, the user reviews the diff and any check result.
-4. The user selects **Open draft PR**. The task then links to the pull request.
+1. The user selects **New task** and types the idea. **Start now** and **Save for
+   later** are both available. The check command, agent, and starting branch are
+   optional and collapsed.
+2. A saved task stays in the list. The user can edit, delete, or start it later.
+3. A started task runs in its own worktree. Other tasks can run at the same time.
+4. When it is ready, the user reviews the diff and any check result.
+5. The user selects **Open draft PR**. The task then links to the pull request.
 
 ## Design
 
@@ -72,9 +79,18 @@ follows the direction in [Task-first runs](../../decisions/task-first-run-workfl
 
 New fields must have defaults so saved tasks still load.
 
+### Saved ideas
+
+- A saved task has text and no attempt. `decode` currently rejects a task without
+  attempts, and `last()` panics on one, so both must change first.
+- Choose the agent, starting commit, and worktree when the task starts, not when
+  it is saved. An idea from last week should start from today's code.
+- Never lose typed text. Keep it if saving or starting fails, or if the dialog
+  closes.
+
 ### Agent
 
-- Save the resolved agent and model with the task. Later attempts use the same
+- Save the resolved agent and model when the task starts. Later attempts use the same
   one, because a session cannot move between providers.
 - Give Claude and Codex one small task adapter: start or resume, send, report
   activity, and stop. Reuse the existing sessions behind it.
@@ -92,7 +108,7 @@ disable delivery and say why.
 
 ### Delivery
 
-- **Consent happens after review.** Selecting **Open draft PR** is the consent.
+- **Consent happens after review** (decided 2026-12-27). Selecting **Open draft PR** is the consent.
   This removes Quick task's launch checkbox, and with it the ability to open a
   pull request with nobody present. The run queue still supports that.
 - Commit the attempt's saved tree, not whatever is in the worktree at that time.
@@ -116,6 +132,10 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 ## Acceptance criteria
 
 - Overview has one launcher and one task list.
+- Typing one line and selecting **Save for later** stores the task without
+  creating a worktree or starting an agent, and it survives a restart.
+- A saved task started after new commits land begins from the latest commit of its
+  starting branch.
 - Two tasks can run in one project while a PRD run is queued, and none replaces
   another.
 - A task runs with Claude and with Codex, and each resumes after an app restart.
@@ -144,6 +164,7 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 
 ### Phase 3 — One entry point
 
+- [ ] `unified-tasks/save-for-later` Save, edit, delete, and later start tasks that have no attempt yet.
 - [ ] `unified-tasks/new-task-launcher` Replace both launchers with **New task** and list Claude and Codex tasks together.
 - [ ] `unified-tasks/retire-quick-task` Stop creating Quick task plans while keeping saved ones resumable and deliverable.
 
@@ -162,6 +183,11 @@ resuming, and delivering plans already saved. Remove that code in a later releas
 
 ## Open Questions
 
-1. Should there be a limit on tasks running at once in a project? There is none
+1. **Should Board tasks and these tasks become one list?** The Board's **Tasks**
+   row already holds one-line ideas, but it stores them in `docs/tasks.md`,
+   cannot start an agent, and dirties the Git checkout on every edit.
+   Recommendation: show these tasks on the Board and import `docs/tasks.md` once.
+   Otherwise there are two places to save an idea.
+2. Should there be a limit on tasks running at once in a project? There is none
    today.
-2. When should finished worktrees be removed: after merge, or only on request?
+3. When should finished worktrees be removed: after merge, or only on request?
