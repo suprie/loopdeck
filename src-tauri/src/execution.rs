@@ -262,6 +262,37 @@ impl ExecutionState {
         )))
     }
 
+    pub fn delivered_ids<'a>(
+        &'a self,
+        pull_requests: &'a crate::pull_requests::PullRequests,
+    ) -> HashSet<&'a str> {
+        use crate::pull_requests::PullRequestState;
+        let mut latest: std::collections::HashMap<&str, Option<&HistoryLoop>> =
+            pull_requests.linked_loops().map(|id| (id, None)).collect();
+        for record in &self.history {
+            if record.outcome == Outcome::Completed {
+                let slot = latest.entry(&record.id).or_default();
+                if slot.is_none_or(|prior| prior.attempt <= record.attempt) {
+                    *slot = Some(record);
+                }
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(id, record)| {
+                let saved_url = record
+                    .and_then(|record| record.delivery.as_ref())
+                    .and_then(|links| links.pr_url.as_deref());
+                let completed_at = record.map(|record| record.completed_at);
+                match pull_requests.for_loop(id, saved_url, completed_at) {
+                    Some(link) => link.state() != Some(PullRequestState::Closed),
+                    None => record.is_some(),
+                }
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// Atomically complete the current loop in one pure transition: append a
     /// `Completed` history record, clear `current`, and bump `revision`. When
     /// `promote_first_queued` is set and the queue is non-empty, the first

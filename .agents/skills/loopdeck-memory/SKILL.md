@@ -20,9 +20,14 @@ orchestrator (`loopdeck:orchestrator`) and the single-loop runner
 | `.loopdeck/current-loop.md` | Active loop snapshot (one-line dashboard label) | When the active loop's high-level summary changes |
 | `.loopdeck/decisions.md` | **Index** of decisions — one short entry each, most recent ~15 live | After any significant design/architecture decision |
 | `.loopdeck/decisions-archive.md` | Overflow for `decisions.md` beyond the live window | When `decisions.md` would cross the token trigger (or ~15 live entries) |
-| `.loopdeck/loops.md` | Current loop status, next steps, history | At the end of every session / loop |
+| `.loopdeck/loops.md` | Legacy loop status, next steps, history | Only in legacy mode (see [execution state](#structured-execution-state-executionyaml--check-this-first)) |
 | `.loopdeck/loops-archive.md` | Overflow for `loops.md ## History` beyond the live window | When `loops.md` would cross the token trigger (or `## History` exceeds ~5 live entries) |
 | `docs/decisions/<slug>.md` or `docs/epics/<epic>/adr-<n>.md` | Long-form rationale for a decision — alternatives considered, judgment calls, verification detail | When a decision's Context or Consequences can't fit in 1-2 sentences each |
+
+**Keep status out of Git.** The app stores run and board status locally and reads
+review status from the pull request. Never tick a PRD checkbox, change a PRD or
+epic `status:`, or record a PR link in `loops.md` to report progress. Never make
+a commit only to report status. Commit a decision with the code it explains.
 
 **decisions.md and loops.md are an index, not a diary.** They exist to be
 cheaply re-read by future sessions — every line in them is a token cost paid
@@ -135,7 +140,8 @@ test -f .loopdeck/execution.yaml && echo structured || echo legacy
   `--path` defaults to the current directory (run from the project root). The
   `<loop-id>` is the stable ID from the PRD checklist (e.g.
   `structured-state/parse-loop-id`). `decisions.md` is still hand-edited — it
-  is not part of execution state. Treat any `loops.md` as a legacy artifact.
+  is not part of execution state. Treat any `loops.md` as a legacy artifact and
+  do not update it.
 - **Legacy mode** (only `loops.md` exists): use the `loops.md` format below.
   Migration to `execution.yaml` is a one-time, human-confirmed action (Phase 4) —
   the project's Loops tab offers a preview + "Migrate" button, or run
@@ -145,10 +151,10 @@ test -f .loopdeck/execution.yaml && echo structured || echo legacy
   hand-edit `loops.md` to "migrate" it — always use the confirmed command/UI.
 
 When a loop completes: in **structured mode** run `loopdeck state complete`; in
-**legacy mode** move it to History as described below. In both modes, if the
-loop was promoted from an epic/PRD, check the origin PRD box (next section).
+**legacy mode** move it to History as described below. Leave the origin PRD
+unchanged in both modes.
 
-## loops.md Format
+## loops.md Format (legacy mode only)
 
 Write loops as level-2 sections for Current/Next Steps/History, with level-3
 entries for historical loops:
@@ -209,24 +215,13 @@ field that drives your work.
   `_Older loops archived to [loops-archive.md](./loops-archive.md)._`
   Do this in the same write that would cross the trigger.
 
-### On completion: check the origin PRD box
-
-**When moving a loop to History, if its `## Current` block carried `**Epic**` and
-`**PRD**` back-references, check the matching `- [ ]` box in the origin PRD
-file.** The PRD lives at `docs/epics/<Epic-slug>/<PRD>.md`, under a `## Phases`
-→ `### Phase N` checklist. Find the item whose text matches the loop's `**Goal**`
-and change `- [ ]` to `- [x]`. This keeps the spec layer in sync with what's
-actually been built. If the item isn't found (title drifted, or the file was
-removed), skip silently — the human can check it manually in the UI.
-
 ## When to write
 
 - **After any architectural decision** → append the 3-bullet index entry to
   `decisions.md`; if it needs more explanation than that, write the long form
   to `docs/decisions/<slug>.md` first and link it back
-- **At the end of each session/loop** → update `loops.md` Current status + Next
-  Steps; move completed loops to History as a `**Summary**` one-liner (and
-  check the origin PRD box)
+- **At the end of each session/loop, in legacy mode only** → update `loops.md` Current status + Next
+  Steps; move completed loops to History as a `**Summary**` one-liner
 - **When the active-loop summary changes** → update `current-loop.md`
 - **Whenever a write would push `decisions.md` or `loops.md` past the
   2,400-token trigger (or the ~15/~5 count windows)** → archive the overflow

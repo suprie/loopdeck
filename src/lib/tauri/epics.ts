@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Epic, PrdStatus, ProgressSnapshot, ProjectTask, ProjectTaskEdit } from "../../types/epics";
 
-export async function getProgressSnapshot(path: string): Promise<ProgressSnapshot> {
-  return invoke<ProgressSnapshot>("get_progress_snapshot", { path });
+export async function getProgressSnapshot(path: string, refresh = false): Promise<ProgressSnapshot> {
+  return invoke<ProgressSnapshot>("get_progress_snapshot", { path, refresh });
 }
 
 export async function getEpics(path: string): Promise<Epic[]> {

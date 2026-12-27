@@ -375,7 +375,7 @@ description: d
     mk("alpha", "0.2.0");
     mk("gamma", "0.2.0");
 
-    let map = epics_by_milestone(&dir);
+    let map = epics_by_milestone(parse_epics(&dir));
     let keys: Vec<&String> = map.keys().collect();
     assert_eq!(keys, vec!["0.2.0", "0.3.0"]);
     assert_eq!(map["0.2.0"].len(), 2);
@@ -399,7 +399,7 @@ description: d
 ";
     write_epic(&dir, "t", readme);
 
-    let map = epics_by_milestone(&dir);
+    let map = epics_by_milestone(parse_epics(&dir));
     assert!(map.contains_key("Unmilestoned"));
     assert_eq!(map["Unmilestoned"].len(), 1);
 

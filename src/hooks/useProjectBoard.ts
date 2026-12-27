@@ -28,8 +28,10 @@ export function useProjectBoard(projectPath: string, run: RunQueueStatus | null 
     if (runVersion === undefined || runRefreshing) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
+    let requested = revision > 0;
     const poll = async () => {
-      const [epics, progress] = await Promise.allSettled([getEpics(projectPath), getProgressSnapshot(projectPath)]);
+      const [epics, progress] = await Promise.allSettled([getEpics(projectPath), getProgressSnapshot(projectPath, requested)]);
+      requested = false;
       if (!current) return;
       const request = { projectPath, revision, runVersion };
       if (epics.status === "fulfilled" && progress.status === "fulfilled") {

@@ -50,7 +50,7 @@ mod validation;
 
 pub(crate) use checklist::edit_prd_checkbox;
 pub use checklist::{assign_loop_id, toggle_prd_loop};
-pub use frontmatter::{migrate_prd_order, set_prd_order, set_prd_status};
+pub use frontmatter::{migrate_prd_order, set_prd_order};
 pub use validation::validate_loop_ids;
 
 use frontmatter::{parse_epic_readme, read_prds};
@@ -251,9 +251,9 @@ pub fn parse_epics(repo_path: &Path) -> Vec<Epic> {
 ///
 /// Epics whose frontmatter has an empty/missing milestone fall into the
 /// `"Unmilestoned"` bucket.
-pub fn epics_by_milestone(repo_path: &Path) -> BTreeMap<String, Vec<Epic>> {
+pub fn epics_by_milestone(epics: Vec<Epic>) -> BTreeMap<String, Vec<Epic>> {
     let mut map: BTreeMap<String, Vec<Epic>> = BTreeMap::new();
-    for epic in parse_epics(repo_path) {
+    for epic in epics {
         let key = if epic.milestone.trim().is_empty() {
             "Unmilestoned".to_string()
         } else {

@@ -45,13 +45,16 @@ export type ExecutionStatus =
   | "abandoned"
   | "unmatched";
 
-export type DeliveryStatus = "planned" | "implemented" | "committed" | "in_review" | "shipped";
+export type DeliveryStatus = "planned" | "implemented" | "committed" | "in_review" | "shipped" | "closed";
 
 export type CommitReachability = "missing" | "reachable" | "unreachable";
 
 export interface LoopProgress {
   execution: ExecutionStatus;
   delivery: DeliveryStatus;
+  complete: boolean;
+  pr_url?: string;
+  pr_checked_at?: string;
   commit?: string;
   commit_reachability: CommitReachability;
   discrepancy?: string;
@@ -59,6 +62,7 @@ export interface LoopProgress {
 
 export interface ProgressCount {
   completed: number;
+  in_review: number;
   total: number;
 }
 

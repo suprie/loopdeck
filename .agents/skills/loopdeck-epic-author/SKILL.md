@@ -228,7 +228,7 @@ invariants:
 - **Phase heading shape:** `### Phase N — <Name>` (em dash, not hyphen — matches
   the existing epics). Followed by a GFM checklist.
 - **Loop item shape:** each `## Phases` checklist item is
-  `` - [ ] `<namespace>/<loop-slug>` <title> `` (or `- [x]` when done). The ID
+  `` - [ ] `<namespace>/<loop-slug>` <title> ``. The ID
   is lowercase kebab with exactly one `/`, unique within the project, and
   immutable once the loop has been promoted. `epic.rs` parses the leading
   backtick token as the loop's `id` and the remainder as its `title`; a

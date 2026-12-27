@@ -124,11 +124,12 @@ pub async fn promote_next_queued_loop(
 #[tauri::command]
 pub async fn get_progress_snapshot(
     path: String,
+    refresh: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<ProgressSnapshot, AppError> {
     debug!("get_progress_snapshot called for path: {path}");
     let root = resolve_root(&state, &path)?;
-    progress::snapshot_async(&root).await
+    progress::snapshot_async(&root, refresh.unwrap_or(false)).await
 }
 
 /// Write an explicit non-authoritative Markdown snapshot. The generated file

@@ -1,5 +1,6 @@
 mod agents;
 mod binary;
+mod board_state;
 mod claude_session;
 mod codex_session;
 mod commands;
@@ -30,6 +31,7 @@ mod project;
 mod project_tasks;
 mod provider_event;
 mod provider_normalize;
+mod pull_requests;
 #[cfg(test)]
 mod recovery_tests;
 pub mod retry;

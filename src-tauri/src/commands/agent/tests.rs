@@ -237,6 +237,8 @@ fn build_prompt_uses_step_when_present() {
     let (prompt, title) = build_next_loop_prompt(&dir);
     assert!(prompt.contains("Wire up the thing"));
     assert!(prompt.contains("loopdeck-orchestrator"));
+    assert!(prompt.contains("same commit as the work"));
+    assert!(!prompt.contains("## Current"));
     assert_eq!(title.as_deref(), Some("Wire up the thing"));
 
     std::fs::remove_dir_all(&dir).unwrap();
