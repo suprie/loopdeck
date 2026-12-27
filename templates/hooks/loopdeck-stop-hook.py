@@ -21,10 +21,10 @@ DIRTY_FILE = ".claude/.session-dirty"
 
 # Short, append-only reminder. Deliberately does NOT say "read loops.md".
 REMINDER = (
-    "Selasar: if you made an architectural decision or changed the active "
-    "loop this turn, APPEND a one-paragraph entry to "
-    ".loopdeck/decisions.md (## YYYY-MM-DD — Title) or update the Current "
-    "section of .loopdeck/loops.md. Skip if this turn was read-only or Q&A."
+    "Selasar: if you made an architectural decision this turn, APPEND a "
+    "one-paragraph entry to .loopdeck/decisions.md (## YYYY-MM-DD — Title). "
+    "Do not record progress in PRDs or loops.md; the app tracks it. "
+    "Skip if this turn was read-only or Q&A."
 )
 
 # Only fire in Selasar-tracked projects that changed files this turn.

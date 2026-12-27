@@ -29,7 +29,7 @@ import type {
   DeliveryStatus,
 } from "../../types";
 import * as api from "../../lib/tauri";
-import { loopIsComplete, sortEpics, statusFromProgress } from "../../lib/utils";
+import { formatLoopCounts, hasConfirmedPullRequest, loopIsComplete, sortEpics, statusFromProgress } from "../../lib/utils";
 import { LoadingSpinner } from "../shared/LoadingSpinner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../ui/tabs";
 import { Progress } from "../ui/progress";
@@ -61,7 +61,8 @@ const DELIVERY_STATUS_LABEL: Record<DeliveryStatus, string> = {
   implemented: "implemented",
   committed: "committed",
   in_review: "in review",
-  shipped: "shipped",
+  shipped: "merged",
+  closed: "PR closed",
 };
 
 export function buildIdToTitle(epics: Epic[]): Record<string, string> {
@@ -91,12 +92,14 @@ function DerivedStatusBadge({
 }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <span
-        className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
-        style={{ color: EXECUTION_STATUS_COLOR[execution] }}
-      >
-        {EXECUTION_STATUS_LABEL[execution]}
-      </span>
+      {(execution !== "planned" || delivery === "planned") && (
+        <span
+          className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
+          style={{ color: EXECUTION_STATUS_COLOR[execution] }}
+        >
+          {EXECUTION_STATUS_LABEL[execution]}
+        </span>
+      )}
       {delivery !== "planned" && (
         <span
           className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground"
@@ -182,6 +185,13 @@ export function EpicsPanel({
       setProgress(null);
     }
   }, [projectPath]);
+
+  useEffect(() => {
+    const listening = api.listenRunStatusChanges(({ kind }) => {
+      if (kind === "delivery") void loadProgress();
+    });
+    return () => { void listening.then(unlisten => unlisten()).catch(() => {}); };
+  }, [loadProgress]);
 
   const load = useCallback(async () => {
     try {
@@ -288,6 +298,9 @@ export function EpicsPanel({
         epicSlug,
         prdFile,
         loop.title,
+        loop.id
+          ? { loopId: loop.id, checked: !loopIsComplete(loop, progress?.loops[loop.id]) }
+          : undefined,
       );
       setEpics((prev) =>
         prev.map((e) =>
@@ -554,9 +567,9 @@ export function EpicsPanel({
                 />
                 <span
                   className="shrink-0 text-[10px] font-mono text-muted-foreground"
-                  title="Completed loops / total checklist items"
+                  title={`${epicFraction} checklist items done`}
                 >
-                  {epicFraction}
+                  {formatLoopCounts(epicCount)}
                 </span>
               </div>
             )}
@@ -652,7 +665,8 @@ export function EpicsPanel({
                                   const noId = !loop.id;
                                   const derived = loop.id ? progress?.loops[loop.id] : undefined;
                                   const done = loopIsComplete(loop, derived);
-                                  const delivered = derived?.delivery === "in_review" || derived?.delivery === "shipped";
+                                  const delivered = hasConfirmedPullRequest(derived);
+                                  const awaitingMerge = derived?.delivery === "in_review";
                                   return (
                                     <li
                                       key={i}
@@ -665,7 +679,7 @@ export function EpicsPanel({
                                       <button
                                         onClick={() => handleToggle(epic.slug, prd.file, loop)}
                                         disabled={isToggling || delivered}
-                                        title={delivered ? "Completed by verified delivery" : loop.checked ? "Clear PRD checkbox" : "Check PRD checkbox"}
+                                        title={delivered ? "Follows the pull request" : done ? "Mark as not done" : "Mark as done"}
                                         className="mt-0.5 shrink-0 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                                       >
                                         {isToggling ? (
@@ -709,7 +723,7 @@ export function EpicsPanel({
                                           always rendered (disabled + explained) so a missing ID reads
                                           as "why is this disabled" instead of "where did it go" —
                                           same disabled-with-tooltip pattern as promote below. */}
-                                      {!done && (
+                                      {!done && !awaitingMerge && (
                                         <button
                                           type="button"
                                           onClick={() => loop.id && toggleSelectedForRun(loop.id)}
@@ -763,7 +777,7 @@ export function EpicsPanel({
                                       )}
 
                                       {/* Promote action — only on not-done loops with a stable ID */}
-                                      {!done && (
+                                      {!done && !awaitingMerge && (
                                         <button
                                           onClick={() => handlePromote(epic.slug, prd.file, loop)}
                                           disabled={disabled || isPromoting || noId}

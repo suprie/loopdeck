@@ -106,7 +106,7 @@ test.beforeEach(async ({ page }) => {
             return null;
           case "get_progress_snapshot":
             if (window.smokeProgressUnavailable) throw new Error("Project progress unavailable");
-            return { loops: {}, epics: {}, prds: {}, unmatched: [], active_loop_id: window.smokeActiveLoop ?? null, execution_file_present: false };
+            return { loops: window.smokeLoops ?? {}, epics: {}, prds: {}, unmatched: [], active_loop_id: window.smokeActiveLoop ?? null, execution_file_present: false };
           case "get_run_project_path":
             return args.path;
           case "get_run_status":
@@ -257,6 +257,31 @@ test("tracks standalone tasks and PRD checks on the same board", async ({ page }
   await expect(prd.getByRole("button", { name: /Review run/ })).toHaveCount(0);
   await checkbox.uncheck();
   await expect(checkbox).not.toBeChecked();
+});
+
+test("follows a pull request from review to done without editing the PRD", async ({ page }) => {
+  const deliver = delivery => page.evaluate(delivery => {
+    const shown = { execution: "completed", commit_reachability: "missing", pr_url: "https://github.com/o/r/pull/7", pr_checked_at: "2026-03-01T00:00:00Z" };
+    window.smokeLoops = Object.fromEntries(["read-git", "show-branch", "branch-test"].map(id =>
+      [`branch-summary/${id}`, { ...shown, delivery, complete: delivery === "shipped" }]));
+  }, delivery);
+  await deliver("in_review");
+  await page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: /Project 01/ }).click();
+  const board = page.getByRole("region", { name: "Board swimlanes" });
+  const cardIn = column => board.locator(`[data-column="${column}"]`).getByRole("button", { name: /Branch Summary/i });
+  await expect(cardIn("review")).toContainText("0 done · 3 in review");
+  await cardIn("review").click();
+  const details = page.getByRole("dialog");
+  await details.getByText(/Phase 2/).first().click();
+  await expect(details.getByRole("link", { name: /In review pull request for Test branch display/ })).toHaveAttribute("href", "https://github.com/o/r/pull/7");
+  await expect(details.getByRole("checkbox", { name: "Test branch display", exact: true })).toBeDisabled();
+  await details.getByRole("button", { name: "Close" }).click();
+
+  await deliver("shipped");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("checkbox", { name: /Show completed/ }).check();
+  await expect(cardIn("done")).toContainText("3 done");
+  expect(await page.evaluate(() => sessionStorage.getItem("prd-status:/projects/project-01"))).toBeNull();
 });
 
 test("persists dragged PRD states and moves a live manual phase out of Backlog", async ({ page }) => {

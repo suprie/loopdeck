@@ -359,8 +359,8 @@ after this PRD's work is shipped.
 
 This orchestrator does **not** restate the `.loopdeck/` write formats inline.
 For every memory write — the `decisions.md`, `loops.md`, and `current-loop.md`
-formats, the Epic/PRD back-reference handling, and the check-the-origin-PRD-box
-rule on completion — follow the **`loopdeck:memory`** skill (read its `SKILL.md`
+formats, the Epic/PRD back-reference handling, and the rule that status stays
+out of Git — follow the **`loopdeck:memory`** skill (read its `SKILL.md`
 or invoke it when you need to record a decision or update `loops.md`). The
 single-loop executor (`loopdeck:loop-runner`) delegates to the same conventions.
 

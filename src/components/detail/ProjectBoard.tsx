@@ -4,7 +4,9 @@ import { ArrowRight, Plus, RefreshCw, Search } from "lucide-react";
 import { useProjectBoard, useProjectBoardMutations } from "../../hooks/useProjectBoard";
 import { useProjectTasks } from "../../hooks/useProjectTasks";
 import { boardColumns, canMoveBoardCard, projectPlanning, type BoardColumn, type ProjectBoardCard } from "../../lib/projectPlanning";
-import type { Epic, Prd, PrdLoop, PrdPhase, ProjectTaskEdit, RunQueueStatus } from "../../types";
+import type { Epic, Prd, PrdLoop, PrdPhase, ProgressSnapshot, ProjectTaskEdit, RunQueueStatus } from "../../types";
+import { formatLoopCounts, hasConfirmedPullRequest } from "../../lib/utils";
+import { ExternalLink } from "../shared/ExternalLink";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 import { PlanTonightWizard } from "./PlanTonightWizard";
@@ -94,6 +96,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
     },
   }), [eligibleDraftIds, recommendationsReady, canReviewRun, setRunDraftIds, queueableLoops]);
   const detailsProps: BoardDetailsProps = {
+    progress: data?.progress,
     projectPath,
     evidenceCurrent: recommendationsReady,
     onAsk,
@@ -128,7 +131,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
 
   function moveCard(card: ProjectBoardCard, column: BoardColumn) {
     const target = boardColumns.find(candidate => candidate.id === column);
-    if (!target || !recommendationsReady || !canMoveBoardCard(card, column)) return;
+    if (!target?.status || !recommendationsReady || !canMoveBoardCard(card, column)) return;
     return movePrd(card, target.status, prdTitle(card.prd), target.label, () => {
       const next = shortlist.filter(id => id !== card.id);
       if (column === "shortlist") next.push(card.id);
@@ -240,10 +243,10 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
           </p>
         ) : (
           <div tabIndex={0} role="region" aria-label="Board swimlanes" className="overflow-x-auto rounded-lg border border-border focus-visible:outline-2 focus-visible:outline-ring">
-            <table className="w-full min-w-[930px] table-fixed border-collapse text-left">
+            <table className="w-full min-w-[1080px] table-fixed border-collapse text-left">
               <thead className="bg-surface text-xs font-semibold">
                 <tr>
-                  <th scope="col" className="w-[17%] p-3">Work</th>
+                  <th scope="col" className="w-[15%] p-3">Work</th>
                   {boardColumns.map((column) => <th key={column.id} scope="col" className="border-l border-border p-3">{column.label}</th>)}
                 </tr>
               </thead>
@@ -297,9 +300,9 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
                               data-dragging={draggedId === card.id}>
                               <span className="block text-sm font-medium capitalize">{prdTitle(card.prd)}</span>
                               <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                                {card.column === "active" && card.activity ? card.activity : card.review?.reason ?? card.nextPhase?.name ?? (card.column === "done" ? "Marked complete" : "No checklist items")}
+                                {card.column === "active" && card.activity ? card.activity : card.review?.reason ?? card.nextPhase?.name ?? (card.inReview > 0 ? "Waiting for your review" : card.column === "done" ? "All work done" : "No checklist items")}
                               </span>
-                              {card.total > 0 && <span className="mt-1.5 block text-[11px] text-muted-foreground">{card.completed}/{card.total} loops complete</span>}
+                              {card.total > 0 && <span className="mt-1.5 block text-[11px] text-muted-foreground">{formatLoopCounts({ completed: card.completed, in_review: card.inReview, total: card.total })}</span>}
                             </button>
                           ))}
                         </div>
@@ -369,6 +372,7 @@ function prdTitle(prd: Prd) {
 }
 
 interface BoardDetailsProps {
+  progress?: ProgressSnapshot;
   projectPath: string;
   evidenceCurrent: boolean;
   onAsk: (question: string) => void;
@@ -378,7 +382,7 @@ interface BoardDetailsProps {
   onCheck: (card: ProjectBoardCard, loop: PrdLoop, checked: boolean) => void;
 }
 
-function BoardDetails({ card, projectPath, onMove, moving, moveError, onNavigate, evidenceCurrent, onAsk, runDraft, onCheck }: BoardDetailsProps & {
+function BoardDetails({ card, progress, projectPath, onMove, moving, moveError, onNavigate, evidenceCurrent, onAsk, runDraft, onCheck }: BoardDetailsProps & {
   card: ProjectBoardCard;
   onMove: (column: BoardColumn) => void;
   onNavigate?: (tab: BoardDestination) => void;
@@ -400,7 +404,7 @@ function BoardDetails({ card, projectPath, onMove, moving, moveError, onNavigate
         {card.review && <p className="text-warning">{card.review.reason}</p>}
         {card.activity && <p className="text-muted-foreground">{card.activity}</p>}
         <PhaseList card={card} openPhase={phase} runDraft={selectingRun ? runDraft : undefined}
-          editable={evidenceCurrent && !moving} onCheck={onCheck} />
+          progress={progress} editable={evidenceCurrent && !moving} onCheck={onCheck} />
         <PlanningQuestionForm kind="PRD" context={[
           `Epic: ${card.epic.title}`,
           `PRD: ${card.prd.slug} (docs/epics/${card.epic.slug}/${card.prd.file})`,
@@ -446,7 +450,7 @@ function BoardDetails({ card, projectPath, onMove, moving, moveError, onNavigate
   );
 }
 
-function EpicDetails({ epic, cards, projectPath, evidenceCurrent, onAsk, runDraft, moving, moveError, onCheck }: BoardDetailsProps & {
+function EpicDetails({ epic, progress, cards, projectPath, evidenceCurrent, onAsk, runDraft, moving, moveError, onCheck }: BoardDetailsProps & {
   epic: Epic;
   cards: ProjectBoardCard[];
 }) {
@@ -471,7 +475,7 @@ function EpicDetails({ epic, cards, projectPath, evidenceCurrent, onAsk, runDraf
             <summary className="cursor-pointer font-medium capitalize">{prdTitle(card.prd)}</summary>
             <div className="mt-2 space-y-2 pl-3">
               <PhaseList card={card} openPhase={card.nextPhase} runDraft={selectingRun ? runDraft : undefined}
-                editable={evidenceCurrent && !moving} onCheck={onCheck} />
+                progress={progress} editable={evidenceCurrent && !moving} onCheck={onCheck} />
             </div>
           </details>
         ))}
@@ -496,6 +500,7 @@ function EpicDetails({ epic, cards, projectPath, evidenceCurrent, onAsk, runDraf
 
 interface PhaseListProps {
   card: ProjectBoardCard;
+  progress?: ProgressSnapshot;
   runDraft?: RunDraft;
   editable: boolean;
   onCheck: BoardDetailsProps["onCheck"];
@@ -507,7 +512,7 @@ function PhaseList({ openPhase, ...props }: PhaseListProps & { openPhase?: PrdPh
   ));
 }
 
-const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, runDraft, editable, onCheck }: PhaseListProps & {
+const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, progress, runDraft, editable, onCheck }: PhaseListProps & {
   phase: PrdPhase;
   open: boolean;
 }) {
@@ -522,13 +527,22 @@ const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, runDraf
           onClick={() => runDraft.toggle(phaseIds)}>{allSelected ? "Remove phase from run" : "Add phase to run"}</Button>
       )}
       <ul className="mt-2 space-y-2">
-        {phase.loops.map((loop, i) => (
+        {phase.loops.map((loop, i) => {
+          const evidence = loop.id ? progress?.loops[loop.id] : undefined;
+          return (
           <li key={loop.id ?? i} className="flex flex-wrap items-start justify-between gap-2 leading-relaxed text-muted-foreground">
             <label className="flex cursor-pointer items-start gap-2">
-              <input type="checkbox" checked={loop.checked} disabled={!editable}
+              <input type="checkbox" checked={card.complete(loop)} disabled={!editable || hasConfirmedPullRequest(evidence)}
                 onChange={event => onCheck(card, loop, event.target.checked)} className="mt-1 accent-primary" />
               <span>{loop.title}</span>
             </label>
+            {evidence?.pr_url && (
+              <ExternalLink href={evidence.pr_url} className="text-xs underline hover:text-foreground"
+                title={evidence.pr_checked_at ? `Checked ${new Date(evidence.pr_checked_at).toLocaleString()}` : "Not checked on GitHub yet"}>
+                {evidence.delivery === "shipped" ? "Merged" : evidence.delivery === "closed" ? "Closed" : "In review"}
+                <span className="sr-only"> pull request for {loop.title}</span>
+              </ExternalLink>
+            )}
             {runDraft && loop.id && card.queueable(loop) && (
               <Button type="button" size="sm" variant="ghost" aria-pressed={runDraft.ids.includes(loop.id)}
                 aria-label={`Include ${loop.title} in run`} disabled={!runDraft.usable} onClick={() => runDraft.toggle([loop.id!])}>
@@ -536,7 +550,8 @@ const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, runDraf
               </Button>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
     </details>
   );

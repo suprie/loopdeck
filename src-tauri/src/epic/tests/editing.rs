@@ -3,7 +3,7 @@ use crate::epic::checklist::complete_prd_loop;
 use crate::epic::frontmatter::parse_prd;
 use crate::epic::{
     migrate_prd_order, parse_epics, promote_epic_loop, read_spec_file, set_prd_order,
-    set_prd_status, toggle_prd_loop, write_spec_file,
+    toggle_prd_loop, write_spec_file,
 };
 use crate::error::AppError;
 use std::path::Path;
@@ -35,33 +35,6 @@ fn board_check_uses_loop_id_and_preserves_the_rest_of_the_prd() {
 }
 
 #[test]
-fn board_status_changes_preserve_the_prd_body() {
-    let dir = create_temp_repo();
-    let epic = "support-project-management";
-    let filename = "prd-spec-layer.md";
-    let contents = format!("{VALID_PRD}\nstatus: leave this body line alone").replace('\n', "\r\n");
-    write_epic(&dir, epic, VALID_EPIC_README);
-    write_prd(&dir, epic, filename, &contents);
-    let path = dir.join("docs/epics").join(epic).join(filename);
-
-    for status in [
-        "in_progress",
-        "needs_attention",
-        "shortlisted",
-        "backlog",
-        "completed",
-    ] {
-        set_prd_status(&dir, epic, filename, status).unwrap();
-        assert_eq!(parse_prd(&path).unwrap().status, status);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            contents.replacen("status: proposed", &format!("status: {status}"), 1)
-        );
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn board_edits_reject_oversized_or_invalid_utf8_prds_without_writing() {
     let dir = create_temp_repo();
     let epic = "support-project-management";
@@ -85,20 +58,7 @@ fn board_edits_reject_oversized_or_invalid_utf8_prds_without_writing() {
         );
         assert!(matches!(checkbox, Err(AppError::Conflict(message)) if message.contains(reason)));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-
-        let status = set_prd_status(&dir, epic, filename, "in_progress");
-        assert!(matches!(status, Err(AppError::Conflict(message)) if message.contains(reason)));
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
-    let mut at_limit = VALID_PRD.as_bytes().to_vec();
-    at_limit.resize(crate::limits::SPEC_MAX_BYTES as usize, b'a');
-    std::fs::write(&path, &at_limit).unwrap();
-    let status = set_prd_status(&dir, epic, filename, "needs_attention");
-    assert!(
-        matches!(status, Err(AppError::Conflict(message)) if message.contains("editing limit"))
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), at_limit);
-    set_prd_status(&dir, epic, filename, "backlog").unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
