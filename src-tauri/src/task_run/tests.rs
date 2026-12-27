@@ -12,7 +12,10 @@ impl Drop for Repo {
 
 impl Repo {
     async fn new(check: Option<Vec<String>>) -> (Self, LocalTask, LiveAttempt) {
-        let root = std::env::temp_dir().join(format!("loopdeck-task-test-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("loopdeck-task-test-{}", Uuid::new_v4()));
         let repo = Self(root);
         let checkout = repo.0.join("repo");
         std::fs::create_dir_all(&checkout).unwrap();
