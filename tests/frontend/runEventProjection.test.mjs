@@ -64,6 +64,17 @@ test("TaskUpdate tool activity preserves the task panel state", () => {
   assert.deepEqual(state.blocks, []);
 });
 
+test("a TaskUpdate without a status keeps the task's status", () => {
+  const state = reduceAll([
+    event({ type: "tool", name: "TaskUpdate", input_redacted: '{"taskId":"10","subject":"Ship it","status":"in_progress"}' }),
+    event({ type: "tool", name: "TaskUpdate", input_redacted: '{"taskId":"10","addBlockedBy":["9"]}' }),
+  ]);
+
+  assert.deepEqual(state.tasks, {
+    10: { id: "10", subject: "Ship it", status: "in_progress" },
+  });
+});
+
 test("pending approval keeps the full render payload; allowing clears it", () => {
   const pending = event({
     type: "decision",

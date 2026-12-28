@@ -93,9 +93,13 @@ the subject in the tool-result text. A result that names neither is `unknown`.
     │
     │      ┌──────────────────────────────────────────────┐
     │      │ "deleted"  → delete next[task.id]            │  ← drops from map
-    │      │ anything   → next[task.id] = task            │  ← last-write-wins by id
-    │      │   else        (created/updated/completed)    │
+    │      │ "updated"  → keep the current status, if any │  ← edit with no status
+    │      │ anything   → replace the status              │  ← last-write-wins by id
+    │      │   else        (an empty subject is ignored)  │
     │      └──────────────────────────────────────────────┘
+    │
+    │   merge rules live in mergeTask, shared with the run queue projection
+    │                                                      [src/lib/taskState.ts]
     │
     │   net effect: a created→updated→completed sequence
     │   COLLAPSES to one row with status "completed"
