@@ -8,8 +8,9 @@ channel, into frontend state, and onto the TaskPanel.
 
 **`TaskCreate` does not exist as an event type.** The entire task lifecycle
 flows through one `TaskUpdate` channel event. "Created" is just one possible
-value of `TaskRecord.status`, classified by substring-matching the tool-result
-text — not a distinct event.
+value of `TaskRecord.status`, not a distinct event. The status comes from the
+structured `task.status` when present, otherwise from the action named before
+the subject in the tool-result text. A result that names neither is `unknown`.
 
 ## Legend
 
@@ -26,7 +27,7 @@ text — not a distinct event.
     ▼   ─────────────────────── RUST  (claude CLI stream) ───────────────────────
 ⚙️  Claude emits NDJSON:  { "type": "user", "tool_use_result": { "task": {...} } }
     │   modeled as StreamEvent::ToolResult                 [agents.rs:262-284]
-    │     └─ tool_use_result.task → TaskWire { id, subject }   (verb NOT in payload)
+    │     └─ tool_use_result.task → TaskWire { id, subject, status? }
     │                                                            [agents.rs:437-454]
     │
     ▼   ◆ the read loop sees TWO consumers on the same event:
@@ -46,19 +47,20 @@ text — not a distinct event.
     │                  │   │ not ToolResult?   → None     │
     │                  │   │ no task payload?  → None     │
     │                  │   │ id+subject empty? → None     │
-    │                  │   │ else → mine verb (↓) ────────┤
+    │                  │   │ task.status set?  → use it   │
+    │                  │   │ else → read action (↓) ──────┤
     │                  │   └──────────────────────────────┘
     │                  │                                  │
     │                  ▼                                  ▼
-    │   ⚙️ task_status_from(text)            ⚙️ push into acc.tasks: Vec
-    │       ◆ substring match on lowercased     (arrived-order log)
-    │           tool-result text:                              [agents.rs:716-721]
+    │   ⚙️ task_status_from(text, id)        ⚙️ push into acc.tasks: Vec
+    │       ◆ exact match on the words          (arrived-order log)
+    │         between "Task #<id>" and ":"                     [agents.rs:716-721]
     │       ┌─────────────────────────────────────┐
     │       │ "created"            → "created"     │
     │       │ "updated"/"modified" → "updated"     │
     │       │ "completed"/"done"   → "completed"   │
     │       │ "deleted"/"removed"  → "deleted"     │
-    │       │ (else)               → "updated"  ◄──┼─ default fallback
+    │       │ (else)               → "unknown"     │
     │       └─────────────────────────────────────┘
     │                     [agents.rs:515-528]
     │                  │                                  │
@@ -107,7 +109,8 @@ text — not a distinct event.
     │       "completed" → emerald ✓
     │       "created"   → primary +
     │       "deleted"   → destructive ✕
-    │       "updated"/default → amber ✎
+    │       "updated"   → amber ✎
+    │       default     → muted ? (includes "unknown")
 
     ── tasks map lifecycle (when it gets reset) ──────────────────────────────
     ⚙️  cleared at 3 points in AgentPanel.tsx:
@@ -156,8 +159,8 @@ transcript can never disagree about what tasks existed in a turn.
 
 ## One-line mental model
 
-> One event (`task_update`), four statuses (`created|updated|completed|deleted`)
-> mined from tool-result text, upserted by id into a map that the TaskPanel
+> One event (`task_update`), with a status taken from structured task data or the
+> action in the tool-result text (`unknown` if neither says), upserted by id into a map that the TaskPanel
 > renders — with a parallel persisted copy folded into the transcript turn.
 
 ## Files referenced

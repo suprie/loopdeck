@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ListTodo, ChevronDown, ChevronUp, Check, X, Plus, Pencil, Loader2, Circle } from "lucide-react";
+import { ListTodo, ChevronDown, ChevronUp, Check, X, Plus, Pencil, Loader2, Circle, CircleHelp } from "lucide-react";
 import type { TaskRecord } from "../../types";
 import { useStreamingState } from "../../store/streamingState";
 
@@ -129,8 +129,9 @@ function statusVisual(status: string): { icon: React.ReactNode; cls: string } {
     case "deleted":
       return { icon: <X className="size-3" strokeWidth={3} />, cls: "text-destructive" };
     case "updated":
-    default:
       return { icon: <Pencil className="size-3" />, cls: "text-amber-500" };
+    default:
+      return { icon: <CircleHelp className="size-3" />, cls: "text-muted-foreground" };
   }
 }
 
@@ -148,8 +149,9 @@ function statusBadgeCls(status: string): string {
     case "deleted":
       return "text-destructive";
     case "updated":
-    default:
       return "text-amber-600 dark:text-amber-400";
+    default:
+      return "text-muted-foreground";
   }
 }
 

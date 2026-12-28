@@ -383,9 +383,9 @@ pub(crate) enum StreamEvent {
         #[serde(default)]
         tool_use_result: Option<ToolUseResult>,
         /// The `message.content[]` of the user event — each `tool_result`
-        /// entry's plain text. We keep it because the create/update verb
-        /// ("created" vs "updated") lives here rather than in the structured
-        /// `task` object, mined by `task_status_from`.
+        /// entry's plain text. We keep it because a `TaskCreate` result names its
+        /// action only here, not in the structured `task` object. Read by
+        /// `task_status_from`.
         #[serde(default)]
         message: Option<UserMessage>,
     },
@@ -573,22 +573,23 @@ pub(crate) struct ToolUseResult {
 
 /// The structured task payload inside a `tool_use_result`.
 ///
-/// Wire shape (under `tool_use_result.task`): `id` + `subject`. The
-/// create/update verb isn't carried here — it's mined from the surrounding
-/// text content by `task_status_from`.
+/// Wire shape (under `tool_use_result.task`): `id` + `subject`, plus `status`
+/// on `TaskGet` results. `TaskCreate` results have no `status`, so their action
+/// is read from the surrounding text content by `task_status_from`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct TaskWire {
     #[serde(default)]
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) subject: String,
+    #[serde(default)]
+    pub(crate) status: Option<String>,
 }
 
 /// The `message.content[]` entry of a `type: "user"` tool-result event.
 ///
 /// Each entry is a `tool_result` carrying plain-text `content`. We extract the
-/// text from all entries to mine the create/update verb (the structured `task`
-/// object doesn't carry it). Other shapes are ignored via the catch-all.
+/// text to read the action when the structured `task` object has no `status`. Other shapes are ignored via the catch-all.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub(crate) enum UserContentItem {
@@ -637,18 +638,29 @@ fn user_content_item_text(content: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn task_status_from(text: &str) -> &'static str {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("created") {
-        "created"
-    } else if lower.contains("updated") || lower.contains("modified") {
-        "updated"
-    } else if lower.contains("completed") || lower.contains("done") {
-        "completed"
-    } else if lower.contains("deleted") || lower.contains("removed") {
-        "deleted"
-    } else {
-        "updated"
+/// Status for a task result whose action we can't identify. Kept distinct from
+/// `"updated"` so ambiguity stays visible in the panel and transcript.
+const TASK_STATUS_UNKNOWN: &str = "unknown";
+
+/// Read the action from a result shaped `Task #<id> <action>[ successfully][: <subject>]`.
+///
+/// Only the words between the id and the first `:` are compared, and they must
+/// match in full, so words in a subject or description never pick the status.
+fn task_status_from(text: &str, id: &str) -> &'static str {
+    let action = text
+        .lines()
+        .next()
+        .and_then(|line| line.trim().strip_prefix("Task #"))
+        .and_then(|rest| rest.strip_prefix(id))
+        .and_then(|rest| rest.strip_prefix(' '))
+        .map(|rest| rest.split(':').next().unwrap_or(rest).trim())
+        .map(|action| action.strip_suffix(" successfully").unwrap_or(action));
+    match action {
+        Some("created") => "created",
+        Some("updated" | "modified") => "updated",
+        Some("completed" | "done") => "completed",
+        Some("deleted" | "removed") => "deleted",
+        _ => TASK_STATUS_UNKNOWN,
     }
 }
 
@@ -669,20 +681,27 @@ pub(crate) fn extract_task_from_tool_result(
     else {
         return None;
     };
-    let TaskWire { id, subject } = tool_use_result.as_ref()?.task.as_ref()?;
+    let TaskWire {
+        id,
+        subject,
+        status,
+    } = tool_use_result.as_ref()?.task.as_ref()?;
     if id.is_empty() && subject.is_empty() {
         return None;
     }
-    let status = message
-        .as_ref()
-        .and_then(|m| {
-            m.content.iter().find_map(|item| match item {
-                UserContentItem::ToolResult { content } => user_content_item_text(content),
-                _ => None,
+    let status = match status.as_deref() {
+        Some(status) if !status.is_empty() => status,
+        _ => message
+            .as_ref()
+            .and_then(|m| {
+                m.content.iter().find_map(|item| match item {
+                    UserContentItem::ToolResult { content } => user_content_item_text(content),
+                    _ => None,
+                })
             })
-        })
-        .map(|t| task_status_from(&t).to_string())
-        .unwrap_or_else(|| String::from("updated"));
+            .map_or(TASK_STATUS_UNKNOWN, |text| task_status_from(&text, id)),
+    }
+    .to_string();
     Some(crate::conversation::TaskRecord {
         id: id.clone(),
         subject: subject.clone(),
