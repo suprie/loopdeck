@@ -181,7 +181,7 @@ test.beforeEach(async ({ page }) => {
             return {
               plan,
               phases: plan.phases.map((phase) => ({ ...phase, verdict: "pass" })),
-              audit: { auto_allow_count: 0, floor_denials: [] },
+              audit: { decision_count: 0, auto_allow_count: 0, floor_denials: [] },
               handoffs: [],
               adjudications: [],
             };

@@ -16,6 +16,7 @@ use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use tokio::sync::OnceCell;
 
 pub(crate) mod legacy_import;
+pub(crate) mod permission_decisions;
 mod schema;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);

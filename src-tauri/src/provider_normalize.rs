@@ -28,6 +28,7 @@ use crate::agents::{
     parse_ask_user_questions, parse_exit_plan, parse_stream_line, AskUserQuestionSpec,
     ContentBlock, StreamEvent,
 };
+use crate::operational_store::permission_decisions::{PermissionDecision, PermissionRecorder};
 use crate::provider_event::{
     CapabilitySet, ContentKind, DecisionKind, DecisionState, Provider, RawProviderRef, RunEvent,
     RunEventPayload, TerminalOutcome,
@@ -58,6 +59,7 @@ const MAX_DETAIL_CHARS: usize = 4_000;
 pub struct RunEventChannel {
     pub run_id: String,
     pub channel: Channel<RunEvent>,
+    permissions: Option<PermissionRecorder>,
 }
 
 impl RunEventChannel {
@@ -65,7 +67,13 @@ impl RunEventChannel {
         Self {
             run_id: run_id.into(),
             channel,
+            permissions: None,
         }
+    }
+
+    pub(crate) fn with_permissions(mut self, recorder: PermissionRecorder) -> Self {
+        self.permissions = Some(recorder);
+        self
     }
 }
 
@@ -806,14 +814,18 @@ fn display_request_id(id: &Value) -> String {
 /// `if let Some(sink) = self.run_events.as_mut() { sink... }`.
 pub struct RunEventSink {
     normalizer: RunEventNormalizer,
+    provider: Provider,
     channel: Channel<RunEvent>,
+    permissions: Option<PermissionRecorder>,
 }
 
 impl RunEventSink {
-    pub fn new(run_id: impl Into<String>, provider: Provider, channel: Channel<RunEvent>) -> Self {
+    pub fn new(config: &RunEventChannel, provider: Provider) -> Self {
         Self {
-            normalizer: RunEventNormalizer::new(run_id, provider),
-            channel,
+            normalizer: RunEventNormalizer::new(config.run_id.clone(), provider),
+            provider,
+            channel: config.channel.clone(),
+            permissions: config.permissions.clone(),
         }
     }
 
@@ -866,6 +878,19 @@ impl RunEventSink {
         reason: &str,
         automatic: bool,
     ) {
+        if let Some(recorder) = &self.permissions {
+            if let Err(error) = recorder.record(PermissionDecision {
+                request_id: decision_id,
+                provider: self.provider,
+                tool_name,
+                input,
+                state: &state,
+                reason,
+                automatic,
+            }) {
+                tracing::warn!("could not record permission decision: {error}");
+            }
+        }
         let event = self.normalizer.approval_resolved(
             decision_id,
             tool_name,

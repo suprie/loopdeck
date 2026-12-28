@@ -236,15 +236,14 @@ impl ClaudeSession {
                 Decision::Allow => DecisionState::Allowed,
                 Decision::Deny(_) => DecisionState::Denied,
             };
-            let event = sink.normalizer().approval_resolved(
+            sink.approval_resolved(
                 request_id,
                 &request.tool_name,
                 &request.input,
                 state,
                 decision.reason(),
-                autonomous_auto_allow,
+                autonomous_auto_allow || matches!(decision, Decision::Deny(_)),
             );
-            sink.send(event);
         }
 
         Ok(())
@@ -601,7 +600,7 @@ impl ClaudeSession {
                 Decision::Allow => DecisionState::Allowed,
                 Decision::Deny(_) => DecisionState::Denied,
             };
-            let event = sink.normalizer().approval_resolved(
+            sink.approval_resolved(
                 request_id,
                 &request.tool_name,
                 &request.input,
@@ -609,7 +608,6 @@ impl ClaudeSession {
                 decision.reason(),
                 false,
             );
-            sink.send(event);
         }
 
         Ok(())

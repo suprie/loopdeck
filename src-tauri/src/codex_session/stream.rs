@@ -567,13 +567,10 @@ impl CodexSession {
     }
 
     fn begin_run_event_segment(&mut self) {
-        self.run_events = self.run_event_channel.as_ref().map(|config| {
-            RunEventSink::new(
-                config.run_id.clone(),
-                Provider::Codex,
-                config.channel.clone(),
-            )
-        });
+        self.run_events = self
+            .run_event_channel
+            .as_ref()
+            .map(|config| RunEventSink::new(config, Provider::Codex));
     }
 
     fn end_run_event_segment(&mut self, result: &Result<AgentResponse, AppError>) {

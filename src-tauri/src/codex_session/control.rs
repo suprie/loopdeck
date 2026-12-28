@@ -198,7 +198,7 @@ impl CodexSession {
                             &input,
                             DecisionState::Denied,
                             reason,
-                            false,
+                            true,
                         );
                     }
                 }
