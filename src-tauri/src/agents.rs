@@ -382,10 +382,6 @@ pub(crate) enum StreamEvent {
         /// was Task/TodoWrite; serde ignores the rest of the wire shape.
         #[serde(default)]
         tool_use_result: Option<ToolUseResult>,
-        /// The `message.content[]` of the user event — each `tool_result`
-        /// entry's plain text. We keep it because a `TaskCreate` result names its
-        /// action only here, not in the structured `task` object. Read by
-        /// `task_status_from`.
         #[serde(default)]
         message: Option<UserMessage>,
     },
@@ -572,10 +568,6 @@ pub(crate) struct ToolUseResult {
 }
 
 /// The structured task payload inside a `tool_use_result`.
-///
-/// Wire shape (under `tool_use_result.task`): `id` + `subject`, plus `status`
-/// on `TaskGet` results. `TaskCreate` results have no `status`, so their action
-/// is read from the surrounding text content by `task_status_from`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct TaskWire {
     #[serde(default)]
@@ -587,9 +579,6 @@ pub(crate) struct TaskWire {
 }
 
 /// The `message.content[]` entry of a `type: "user"` tool-result event.
-///
-/// Each entry is a `tool_result` carrying plain-text `content`. We extract the
-/// text to read the action when the structured `task` object has no `status`. Other shapes are ignored via the catch-all.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub(crate) enum UserContentItem {
@@ -638,14 +627,8 @@ fn user_content_item_text(content: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// Status for a task result whose action we can't identify. Kept distinct from
-/// `"updated"` so ambiguity stays visible in the panel and transcript.
 const TASK_STATUS_UNKNOWN: &str = "unknown";
 
-/// Read the action from a result shaped `Task #<id> <action>[ successfully][: <subject>]`.
-///
-/// Only the words between the id and the first `:` are compared, and they must
-/// match in full, so words in a subject or description never pick the status.
 fn task_status_from(text: &str, id: &str) -> &'static str {
     let action = text
         .lines()

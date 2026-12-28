@@ -86,11 +86,6 @@ pub struct ToolCallRecord {
 /// one `TaskRecord` per such event so the transcript records task creates /
 /// updates the agent made — the same "record how the turn unfolded" principle
 /// as `ToolCallRecord`, and the foundation for a future live Tasks panel.
-///
-/// `id` is the stable task identifier Claude assigns; correlating updates to
-/// creates across turns is keyed on it. `subject` is the human-readable title;
-/// `status` comes from the structured payload when it has one, otherwise from
-/// the action named in the tool-result text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TaskRecord {
     /// Claude's stable task identifier, e.g. `"10"`. Correlates updates to
@@ -98,8 +93,6 @@ pub struct TaskRecord {
     pub id: String,
     /// The task title / subject text.
     pub subject: String,
-    /// The task's state or what happened to it in this event, e.g.
-    /// `"in_progress"` or `"created"`. `"unknown"` when the result doesn't say.
     pub status: String,
 }
 

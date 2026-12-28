@@ -370,7 +370,6 @@ fn test_parse_tool_result_handles_array_content_shape() {
     assert_eq!(task.status, "completed");
 }
 
-/// Status extracted from a tool result with the given structured task and text.
 fn tool_result_status(task: serde_json::Value, text: &str) -> String {
     let line = serde_json::json!({
         "type": "user",
@@ -408,7 +407,6 @@ fn test_task_status_ignores_lifecycle_words_in_subject() {
 
 #[test]
 fn test_task_status_prefers_structured_status() {
-    // The TaskGet result shape: its text has no action, only task details.
     let status = tool_result_status(
         serde_json::json!({"id": "7", "subject": "remove deleted files", "status": "in_progress"}),
         "Task #7: remove deleted files\nStatus: in_progress\nDescription: files created by tests",
