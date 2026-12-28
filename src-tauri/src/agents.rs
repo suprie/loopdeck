@@ -382,10 +382,6 @@ pub(crate) enum StreamEvent {
         /// was Task/TodoWrite; serde ignores the rest of the wire shape.
         #[serde(default)]
         tool_use_result: Option<ToolUseResult>,
-        /// The `message.content[]` of the user event — each `tool_result`
-        /// entry's plain text. We keep it because the create/update verb
-        /// ("created" vs "updated") lives here rather than in the structured
-        /// `task` object, mined by `task_status_from`.
         #[serde(default)]
         message: Option<UserMessage>,
     },
@@ -572,23 +568,17 @@ pub(crate) struct ToolUseResult {
 }
 
 /// The structured task payload inside a `tool_use_result`.
-///
-/// Wire shape (under `tool_use_result.task`): `id` + `subject`. The
-/// create/update verb isn't carried here — it's mined from the surrounding
-/// text content by `task_status_from`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct TaskWire {
     #[serde(default)]
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) subject: String,
+    #[serde(default)]
+    pub(crate) status: Option<String>,
 }
 
 /// The `message.content[]` entry of a `type: "user"` tool-result event.
-///
-/// Each entry is a `tool_result` carrying plain-text `content`. We extract the
-/// text from all entries to mine the create/update verb (the structured `task`
-/// object doesn't carry it). Other shapes are ignored via the catch-all.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub(crate) enum UserContentItem {
@@ -637,18 +627,23 @@ fn user_content_item_text(content: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn task_status_from(text: &str) -> &'static str {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("created") {
-        "created"
-    } else if lower.contains("updated") || lower.contains("modified") {
-        "updated"
-    } else if lower.contains("completed") || lower.contains("done") {
-        "completed"
-    } else if lower.contains("deleted") || lower.contains("removed") {
-        "deleted"
-    } else {
-        "updated"
+const TASK_STATUS_UNKNOWN: &str = "unknown";
+
+fn task_status_from(text: &str, id: &str) -> &'static str {
+    let action = text
+        .lines()
+        .next()
+        .and_then(|line| line.trim().strip_prefix("Task #"))
+        .and_then(|rest| rest.strip_prefix(id))
+        .and_then(|rest| rest.strip_prefix(' '))
+        .map(|rest| rest.split(':').next().unwrap_or(rest).trim())
+        .map(|action| action.strip_suffix(" successfully").unwrap_or(action));
+    match action {
+        Some("created") => "created",
+        Some("updated" | "modified") => "updated",
+        Some("completed" | "done") => "completed",
+        Some("deleted" | "removed") => "deleted",
+        _ => TASK_STATUS_UNKNOWN,
     }
 }
 
@@ -669,20 +664,27 @@ pub(crate) fn extract_task_from_tool_result(
     else {
         return None;
     };
-    let TaskWire { id, subject } = tool_use_result.as_ref()?.task.as_ref()?;
+    let TaskWire {
+        id,
+        subject,
+        status,
+    } = tool_use_result.as_ref()?.task.as_ref()?;
     if id.is_empty() && subject.is_empty() {
         return None;
     }
-    let status = message
-        .as_ref()
-        .and_then(|m| {
-            m.content.iter().find_map(|item| match item {
-                UserContentItem::ToolResult { content } => user_content_item_text(content),
-                _ => None,
+    let status = match status.as_deref() {
+        Some(status) if !status.is_empty() => status,
+        _ => message
+            .as_ref()
+            .and_then(|m| {
+                m.content.iter().find_map(|item| match item {
+                    UserContentItem::ToolResult { content } => user_content_item_text(content),
+                    _ => None,
+                })
             })
-        })
-        .map(|t| task_status_from(&t).to_string())
-        .unwrap_or_else(|| String::from("updated"));
+            .map_or(TASK_STATUS_UNKNOWN, |text| task_status_from(&text, id)),
+    }
+    .to_string();
     Some(crate::conversation::TaskRecord {
         id: id.clone(),
         subject: subject.clone(),

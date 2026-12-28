@@ -370,6 +370,73 @@ fn test_parse_tool_result_handles_array_content_shape() {
     assert_eq!(task.status, "completed");
 }
 
+fn tool_result_status(task: serde_json::Value, text: &str) -> String {
+    let line = serde_json::json!({
+        "type": "user",
+        "message": {"content": [{"type": "tool_result", "content": text}]},
+        "tool_use_result": {"task": task},
+    })
+    .to_string();
+    let event = parse_stream_line(&line).expect("line must parse");
+    extract_task_from_tool_result(&event)
+        .expect("task must extract")
+        .status
+}
+
+#[test]
+fn test_task_status_ignores_lifecycle_words_in_subject() {
+    for (action, expected) in [
+        ("created successfully", "created"),
+        ("updated", "updated"),
+        ("completed", "completed"),
+        ("deleted", "deleted"),
+    ] {
+        for subject in [
+            "remove deleted files",
+            "show when a task was created: updated or completed",
+            "Task #7 deleted",
+        ] {
+            let status = tool_result_status(
+                serde_json::json!({"id": "7", "subject": subject}),
+                &format!("Task #7 {action}: {subject}"),
+            );
+            assert_eq!(status, expected, "{action}: {subject}");
+        }
+    }
+}
+
+#[test]
+fn test_task_status_prefers_structured_status() {
+    let status = tool_result_status(
+        serde_json::json!({"id": "7", "subject": "remove deleted files", "status": "in_progress"}),
+        "Task #7: remove deleted files\nStatus: in_progress\nDescription: files created by tests",
+    );
+    assert_eq!(status, "in_progress");
+}
+
+#[test]
+fn test_task_status_unknown_when_result_names_no_action() {
+    for text in [
+        "",
+        "Task #7: remove deleted files",
+        "Task #7 archived: remove deleted files",
+        "Task #7 not updated: remove deleted files",
+        "Task #7 created but not saved",
+        "Task #71 deleted",
+        "remove deleted files",
+    ] {
+        let status = tool_result_status(
+            serde_json::json!({"id": "7", "subject": "remove deleted files"}),
+            text,
+        );
+        assert_eq!(status, "unknown", "{text}");
+    }
+    let line = r#"{"type":"user","tool_use_result":{"task":{"id":"7","subject":"done"}}}"#;
+    let event = parse_stream_line(line).expect("line must parse");
+    let task = extract_task_from_tool_result(&event).expect("task must extract");
+    assert_eq!(task.status, "unknown");
+}
+
 #[test]
 fn test_parse_tool_result_without_task_returns_none() {
     let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"(Bash completed with no output)"}]},"tool_use_result":{}}"#;
