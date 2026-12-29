@@ -105,7 +105,6 @@ export function useProjectBoardMutations(projectPath: string, refresh: () => voi
         try {
           for (const loop of loops) onAssigned(await assignLoopId(projectPath, card.epic.slug, card.prd.file, loop.title));
         } catch (error) {
-          // Earlier items may already have IDs on disk.
           refresh();
           throw error;
         }

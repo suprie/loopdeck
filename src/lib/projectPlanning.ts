@@ -65,7 +65,6 @@ export interface ProjectBoardCard {
   total: number;
   complete: (loop: PrdLoop) => boolean;
   queueable: (loop: PrdLoop) => boolean;
-  /** Ready to run once it gets the stable ID that run plans join on. */
   needsId: (loop: PrdLoop) => boolean;
   canComplete: boolean;
   column: BoardColumn;
