@@ -19,6 +19,7 @@ import type {
   TaskRecord,
   UsageInfo,
 } from "../types";
+import { mergeTask } from "./taskState.ts";
 import type { RunEvent, RunEventEnvelope, RunEventPayload } from "../types/runEvent";
 
 export interface PendingPermissionProjection {
@@ -214,16 +215,11 @@ export function projectRunEvent(
           status?: string;
         }>(payload.input_redacted);
         if (!parsed?.taskId) return withApplied(base);
-        const tasks = { ...base.tasks };
-        if (parsed.status === "deleted") {
-          delete tasks[parsed.taskId];
-        } else {
-          tasks[parsed.taskId] = {
-            id: parsed.taskId,
-            subject: parsed.subject || tasks[parsed.taskId]?.subject || "",
-            status: parsed.status ?? "updated",
-          };
-        }
+        const tasks = mergeTask(base.tasks, {
+          id: parsed.taskId,
+          subject: parsed.subject ?? "",
+          status: parsed.status ?? "updated",
+        });
         return withApplied({ ...base, tasks });
       }
       if (SUPPRESSED_TOOL_ROWS.has(payload.name)) {
