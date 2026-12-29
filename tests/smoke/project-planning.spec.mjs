@@ -78,10 +78,20 @@ test.beforeEach(async ({ page }) => {
             const prd = projectEpics[0].prds[0];
             if (status) prd.status = status;
             for (const loop of prd.phases.flatMap(phase => phase.loops)) {
+              if (window.smokeWithoutIds) {
+                loop.id = window.smokeAssignedIds?.[loop.title];
+                if (!loop.id) delete loop.id;
+              }
               const checked = sessionStorage.getItem(`prd-check:${args.path}:${loop.id}`);
               if (checked !== null) loop.checked = checked === "true";
             }
             return projectEpics;
+          }
+          case "assign_loop_id": {
+            if (window.smokeAssignFails === args.loopTitle) throw { message: "The PRD changed." };
+            const id = `${args.epicSlug}/${args.loopTitle.toLowerCase().replaceAll(" ", "-")}`;
+            window.smokeAssignedIds = { ...window.smokeAssignedIds, [args.loopTitle]: id };
+            return id;
           }
           case "toggle_prd_loop":
             sessionStorage.setItem(`prd-check:${args.path}:${args.loopId}`, String(args.checked));
@@ -532,4 +542,44 @@ test("keeps one permission reply in flight across drawer tabs", async ({ page })
   expect(await page.evaluate(() => window.smokeReplies)).toMatchObject([
     { path: "/projects/project-01", requestId: "req-1", decision: { allow: true } },
   ]);
+});
+
+test("adds PRD items without IDs to a run and keeps what succeeded when one fails", async ({ page }) => {
+  await page.evaluate(() => {
+    window.smokeWithoutIds = true;
+    window.smokeAssignFails = "Test branch display";
+  });
+  await page.getByRole("region", { name: "Projects", exact: true })
+    .getByRole("button", { name: /Project 01/ }).click();
+  await page.getByRole("region", { name: "Board swimlanes" }).getByRole("button", { name: /Branch Summary/i }).click();
+  const prd = page.getByRole("dialog", { name: /Branch Summary/i });
+  await prd.getByRole("button", { name: "Run with AI", exact: true }).click();
+  await expect(prd.getByRole("status")).toContainText("add the phase or individual items");
+  expect(await page.evaluate(() => window.smokeAssignedIds)).toBeUndefined();
+
+  await prd.getByRole("button", { name: "Add phase to run" }).click();
+  await expect(prd.getByRole("alert")).toContainText("The PRD changed.");
+  await expect(prd.getByRole("button", { name: "Review run (1)" })).toBeEnabled();
+  await page.evaluate(() => { window.smokeAssignFails = undefined; });
+  await prd.getByRole("button", { name: "Include Test branch display in run" }).click();
+  await prd.getByRole("button", { name: "Review run (2)" }).click();
+
+  const planner = page.getByRole("dialog", { name: "Prepare selected work" });
+  await planner.getByRole("button", { name: "Save plan & continue" }).click();
+  await planner.getByRole("button", { name: "Save for later" }).click();
+  expect(await page.evaluate(() => window.smokeRunStatuses["/projects/project-01"].plan.phases.map(phase => phase.execution_id)))
+    .toEqual(["repo-insights/add-current-branch-to-project-header", "repo-insights/test-branch-display"]);
+});
+
+test("says when a PRD has nothing to run", async ({ page }) => {
+  await page.evaluate(() => {
+    window.smokeLoops = Object.fromEntries(["show-branch", "branch-test"].map(id =>
+      [`branch-summary/${id}`, { execution: "completed", delivery: "in_review", complete: false }]));
+  });
+  await page.getByRole("region", { name: "Projects", exact: true })
+    .getByRole("button", { name: /Project 01/ }).click();
+  await page.getByRole("region", { name: "Board swimlanes" }).getByRole("button", { name: /Branch Summary/i }).click();
+  const prd = page.getByRole("dialog", { name: /Branch Summary/i });
+  await prd.getByRole("button", { name: "Run with AI", exact: true }).click();
+  await expect(prd.getByRole("status")).toContainText("nothing to run here");
 });

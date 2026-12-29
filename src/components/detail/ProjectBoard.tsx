@@ -19,7 +19,7 @@ interface RunDraft {
   ids: string[];
   usable: boolean;
   canReview: boolean;
-  toggle: (ids: string[]) => void;
+  toggle: (card: ProjectBoardCard, loops: PrdLoop[]) => void;
   review: () => void;
 }
 
@@ -41,7 +41,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
   setRunDraftIds: Dispatch<SetStateAction<string[]>>;
 }) {
   const { data, error, recommendationsReady, refresh, revision } = useProjectBoard(projectPath, run, runFailed, runRefreshing);
-  const { clearMoveError, editPrdCheck, moveError, moveNotice, movePrd, moving } = useProjectBoardMutations(projectPath, refresh);
+  const { assignLoopIds, clearMoveError, editPrdCheck, moveError, moveNotice, movePrd, moving } = useProjectBoardMutations(projectPath, refresh);
   const taskBoard = useProjectTasks(projectPath, revision);
   const [taskDialog, setTaskDialog] = useState<string | null>(null);
   const taskTrigger = useRef<HTMLButtonElement>(null);
@@ -86,9 +86,16 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
   const canReviewRun = recommendationsReady && !run?.active && eligibleDraftIds.length > 0;
   const runDraft = useMemo<RunDraft>(() => ({
     ids: eligibleDraftIds,
-    usable: recommendationsReady,
+    usable: recommendationsReady && !moving,
     canReview: canReviewRun,
-    toggle: (ids) => {
+    toggle: (card, loops) => {
+      const ids = loops.flatMap(loop => loop.id ?? []);
+      const missing = loops.filter(card.needsId);
+      if (missing.length > 0) {
+        setRunDraftIds(previous => [...new Set([...previous, ...ids])]);
+        void assignLoopIds(card, missing, id => setRunDraftIds(previous => [...new Set([...previous, id])]));
+        return;
+      }
       setRunDraftIds(previous => {
         const eligible = previous.filter(id => queueableLoops.has(id));
         return ids.every(id => eligible.includes(id))
@@ -101,7 +108,7 @@ export function ProjectBoard({ projectPath, run, runFailed = false, runRefreshin
       setSelection(null);
       setPlannerSelection(eligibleDraftIds);
     },
-  }), [eligibleDraftIds, recommendationsReady, canReviewRun, setRunDraftIds, queueableLoops]);
+  }), [assignLoopIds, eligibleDraftIds, moving, recommendationsReady, canReviewRun, setRunDraftIds, queueableLoops]);
   const detailsProps: BoardDetailsProps = {
     progress: data?.progress,
     projectPath,
@@ -442,7 +449,7 @@ function BoardDetails({ card, progress, projectPath, onMove, moving, moveError, 
         ]} evidenceCurrent={evidenceCurrent} onAsk={onAsk} />
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <RunWithAiActions runDraft={runDraft} selecting={selectingRun}
+        <RunWithAiActions cards={[card]} runDraft={runDraft} selecting={selectingRun}
           onToggle={() => setSelectingRun(value => !value)} />
         {destination && onNavigate && <Button type="button" size="sm" onClick={() => onNavigate(destination)}>
           {destination === "overview" ? "Open Overview" : destination === "loops" ? "Open Loops" : "Open run queue"}
@@ -514,7 +521,7 @@ function EpicDetails({ epic, progress, cards, projectPath, evidenceCurrent, onAs
         ]} onAsk={onAsk} />
       </div>
       <div className="flex flex-wrap gap-2">
-        <RunWithAiActions runDraft={runDraft} selecting={selectingRun}
+        <RunWithAiActions cards={cards} runDraft={runDraft} selecting={selectingRun}
           onToggle={() => setSelectingRun(value => !value)} />
         <Button asChild size="sm" variant="outline">
           <Link to="/spec/$relPath" params={{ relPath: encodeURIComponent(`${epic.slug}/README.md`) }}
@@ -544,14 +551,14 @@ const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, progres
   open: boolean;
 }) {
   const [initiallyOpen] = useState(open);
-  const phaseIds = runDraft ? phase.loops.filter(card.queueable).map(loop => loop.id!) : [];
-  const allSelected = runDraft && phaseIds.every(id => runDraft.ids.includes(id));
+  const runnable = runDraft ? phase.loops.filter(loop => canAddToRun(card, loop)) : [];
+  const inRun = (loop: PrdLoop) => Boolean(loop.id && runDraft?.ids.includes(loop.id));
   return (
     <details open={initiallyOpen} className="border-t border-border pt-2">
       <summary className="cursor-pointer font-medium">{phase.name} · {phase.loops.filter(card.complete).length}/{phase.loops.length}</summary>
-      {runDraft && phaseIds.length > 0 && (
+      {runDraft && runnable.length > 0 && (
         <Button type="button" variant="outline" size="sm" className="mt-2" disabled={!runDraft.usable}
-          onClick={() => runDraft.toggle(phaseIds)}>{allSelected ? "Remove phase from run" : "Add phase to run"}</Button>
+          onClick={() => runDraft.toggle(card, runnable)}>{runnable.every(inRun) ? "Remove phase from run" : "Add phase to run"}</Button>
       )}
       <ul className="mt-2 space-y-2">
         {phase.loops.map((loop, i) => {
@@ -570,10 +577,10 @@ const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, progres
                 <span className="sr-only"> pull request for {loop.title}</span>
               </ExternalLink>
             )}
-            {runDraft && loop.id && card.queueable(loop) && (
-              <Button type="button" size="sm" variant="ghost" aria-pressed={runDraft.ids.includes(loop.id)}
-                aria-label={`Include ${loop.title} in run`} disabled={!runDraft.usable} onClick={() => runDraft.toggle([loop.id!])}>
-                {runDraft.ids.includes(loop.id) ? "Remove from run" : "Add to run"}
+            {runDraft && canAddToRun(card, loop) && (
+              <Button type="button" size="sm" variant="ghost" aria-pressed={inRun(loop)}
+                aria-label={`Include ${loop.title} in run`} disabled={!runDraft.usable} onClick={() => runDraft.toggle(card, [loop])}>
+                {inRun(loop) ? "Remove from run" : "Add to run"}
               </Button>
             )}
           </li>
@@ -584,13 +591,24 @@ const PhaseChecklist = memo(function PhaseChecklist({ card, phase, open, progres
   );
 });
 
-function RunWithAiActions({ runDraft, selecting, onToggle }: {
+function canAddToRun(card: ProjectBoardCard, loop: PrdLoop) {
+  return card.queueable(loop) || card.needsId(loop);
+}
+
+function RunWithAiActions({ cards, runDraft, selecting, onToggle }: {
+  cards: ProjectBoardCard[];
   runDraft: RunDraft;
   selecting: boolean;
   onToggle: () => void;
 }) {
+  const hasWork = cards.some(card => card.prd.phases.some(phase => phase.loops.some(loop => canAddToRun(card, loop))));
   return (
     <>
+      <p role="status" className={selecting && runDraft.ids.length === 0 ? "basis-full text-xs text-muted-foreground" : "sr-only"}>
+        {selecting && runDraft.ids.length === 0 && (hasWork
+          ? "Expand a phase, then add the phase or individual items to the run."
+          : "There’s nothing to run here. Items that are done, in review, or already in a run can’t be added.")}
+      </p>
       <Button type="button" size="sm" variant="outline" aria-pressed={selecting} onClick={onToggle}>
         Run with AI
       </Button>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProjectBoardCard } from "../lib/projectPlanning";
-import { getEpics, getProgressSnapshot, setPrdStatus, togglePrdLoop } from "../lib/tauri";
+import { assignLoopId, getEpics, getProgressSnapshot, setPrdStatus, togglePrdLoop } from "../lib/tauri";
 import type { AppError, Epic, Prd, PrdLoop, ProgressSnapshot, RunQueueStatus } from "../types";
 
 const BOARD_REFRESH_MS = 5000;
@@ -99,5 +99,19 @@ export function useProjectBoardMutations(projectPath: string, refresh: () => voi
       error => (error as AppError)?.message ?? String(error),
     ), [mutate, projectPath]);
 
-  return { clearMoveError, editPrdCheck, moveError, moveNotice, movePrd, moving };
+  const assignLoopIds = useCallback((card: ProjectBoardCard, loops: PrdLoop[], onAssigned: (id: string) => void) =>
+    mutate(
+      async () => {
+        try {
+          for (const loop of loops) onAssigned(await assignLoopId(projectPath, card.epic.slug, card.prd.file, loop.title));
+        } catch (error) {
+          // Earlier items may already have IDs on disk.
+          refresh();
+          throw error;
+        }
+      },
+      error => `Couldn’t add this work to the run. ${(error as AppError)?.message ?? String(error)}`,
+    ), [mutate, projectPath, refresh]);
+
+  return { assignLoopIds, clearMoveError, editPrdCheck, moveError, moveNotice, movePrd, moving };
 }
