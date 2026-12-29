@@ -565,3 +565,53 @@ fn autonomous_mode_cannot_bypass_destructive_floor() {
 
     assert!(matches!(decision, Some(Decision::Deny(_))));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_decisions_reach_the_run_audit() {
+    use crate::operational_store::permission_decisions::{audit_for_run, PermissionRecorder};
+    use crate::provider_normalize::RunEventChannel;
+
+    let script = r#"
+IFS= read -r start
+printf '%s\n' \
+  '{"id":1,"result":{"turn":{"id":"parent-turn"}}}' \
+  '{"id":7,"method":"item/commandExecution/requestApproval","params":{"itemId":"a","command":"sudo rm -rf /"}}'
+IFS= read -r denied
+printf '%s\n' '{"id":8,"method":"item/commandExecution/requestApproval","params":{"itemId":"b","command":"cargo test"}}'
+IFS= read -r allowed
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"parent","turn":{"id":"parent-turn","status":"completed"}}}'
+"#;
+    let project = std::env::temp_dir().join(format!("codex-audit-{}", uuid::Uuid::new_v4()));
+    let mut session = initialized_session(script);
+    session.policy = PermissionPolicy::with_mode(crate::permission::PermissionMode::Autonomous);
+    session.attach_run_events(
+        RunEventChannel::new("run", tauri::ipc::Channel::new(|_| Ok(())))
+            .with_permissions(PermissionRecorder::new(&project, "run", "spec/a", 1)),
+    );
+    let events = tauri::ipc::Channel::new(|_| Ok(()));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send_message_streaming(
+            "Run the checks",
+            &[],
+            &events,
+            &crate::claude_session::ParkSlots {
+                question: &QuestionSlot::default(),
+                permission: &PermissionSlot::default(),
+                plan: &Default::default(),
+            },
+            &InterruptSlot::default(),
+            false,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let audit = audit_for_run(&project, "run").await.unwrap();
+    assert_eq!((audit.decision_count, audit.auto_allow_count), (2, 1));
+    assert_eq!(audit.floor_denials.len(), 1);
+    assert!(audit.floor_denials[0].starts_with("Bash: sudo rm -rf / — "));
+}

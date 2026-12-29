@@ -1,4 +1,27 @@
-import type { AskUserQuestionSpec, Epic, PhaseVerdict, RunPhase, RunPhaseStatus, RunPlan } from "../types";
+import type { AuditSlice, AskUserQuestionSpec, Epic, PhaseVerdict, RunPhase, RunPhaseStatus, RunPlan } from "../types";
+
+export function describeAudit(audit: AuditSlice | null) {
+  if (!audit) {
+    return {
+      summary: "unavailable",
+      denials: [],
+      emptyText: "Could not read this run's permission decisions.",
+    };
+  }
+  if (audit.decision_count === 0) {
+    return {
+      summary: "nothing recorded",
+      denials: [],
+      emptyText: "No permission decisions were recorded for this run.",
+    };
+  }
+  const denials = audit.floor_denials;
+  return {
+    summary: `${audit.auto_allow_count} auto-allowed · ${denials.length} floor denial${denials.length === 1 ? "" : "s"}`,
+    denials,
+    emptyText: "No floor denials.",
+  };
+}
 
 export const STATUS_LABEL: Record<RunPhaseStatus, string> = {
   queued: "queued",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   budgetGauges,
+  describeAudit,
   gaugePercent,
   formatDuration,
   formatTokens,
@@ -223,4 +224,13 @@ test("phase dependencies preserve the default order and can be removed independe
   assert.equal(phasePredecessor(["a", "b"], "a"), "a");
   assert.equal(phasePredecessor(["a", "b"], ""), undefined);
   assert.equal(phasePredecessor(["b"], "a"), undefined);
+});
+
+test("a missing audit never reads as zero floor denials", () => {
+  assert.equal(describeAudit(null).summary, "unavailable");
+  const empty = describeAudit({ decision_count: 0, auto_allow_count: 0, floor_denials: [] });
+  assert.equal(empty.summary, "nothing recorded");
+  const denied = describeAudit({ decision_count: 4, auto_allow_count: 3, floor_denials: ["Bash: sudo ls"] });
+  assert.equal(denied.summary, "3 auto-allowed · 1 floor denial");
+  assert.deepEqual(denied.denials, ["Bash: sudo ls"]);
 });

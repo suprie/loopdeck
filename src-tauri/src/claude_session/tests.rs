@@ -648,3 +648,71 @@ async fn test_session_deny_path_is_graceful() {
         "Test timed out — deny path stalled instead of recovering"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_decisions_reach_the_run_audit() {
+    use crate::operational_store::permission_decisions::{audit_for_run, PermissionRecorder};
+    use crate::provider_normalize::RunEventChannel;
+    use std::process::Stdio;
+    use tauri::ipc::Channel;
+    use tokio::io::BufReader;
+    use tokio::process::Command;
+
+    let script = r#"
+IFS= read -r start
+printf '%s\n' '{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"sudo rm -rf /"}}}'
+IFS= read -r denied
+printf '%s\n' '{"type":"control_request","request_id":"p2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"}}}'
+IFS= read -r allowed
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s","duration_ms":1}'
+"#;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut session = ClaudeSession {
+        stdin: child.stdin.take(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        child: Some(child),
+        stderr_drain: None,
+        policy: PermissionPolicy::with_mode(crate::permission::PermissionMode::Autonomous),
+        plan_mode_active: Some(false),
+        run_event_channel: None,
+        run_events: None,
+    };
+    let project = std::env::temp_dir().join(format!("claude-audit-{}", uuid::Uuid::new_v4()));
+    session.attach_run_events(
+        RunEventChannel::new("run", Channel::new(|_| Ok(())))
+            .with_permissions(PermissionRecorder::new(&project, "run", "spec/a", 1)),
+    );
+    let channel = Channel::new(|_| Ok(()));
+    let slots = ParkSlots {
+        question: &qslot(),
+        permission: &pslot(),
+        plan: &plan_slot(),
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send_message_streaming(
+            "Run the checks",
+            &[],
+            &channel,
+            &slots,
+            &islot(),
+            false,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let audit = audit_for_run(&project, "run").await.unwrap();
+    assert_eq!((audit.decision_count, audit.auto_allow_count), (2, 1));
+    assert_eq!(audit.floor_denials.len(), 1);
+    assert!(audit.floor_denials[0].starts_with("Bash: sudo rm -rf / — "));
+}

@@ -541,7 +541,6 @@ pub async fn get_run_status(
 
 /// Morning report read model — joins the on-disk run plan with derived
 /// per-phase verdict labels and the overnight audit slice (prd-wake-up Phase 2).
-/// Pure read: no side effects, no new storage.
 #[tauri::command]
 pub async fn get_run_report(
     path: String,
@@ -551,7 +550,11 @@ pub async fn get_run_report(
     let mut report = runplan::RunReport::load_async(&root)
         .await?
         .ok_or_else(|| AppError::RunPlan("no run plan is available for this project".into()))?;
-    report.audit = build_audit_slice(&root, &report.plan).unwrap_or_default();
+    report.audit =
+        crate::operational_store::permission_decisions::audit_for_run(&root, &report.plan.id)
+            .await
+            .inspect_err(|error| tracing::warn!("could not read permission decisions: {error}"))
+            .ok();
     let handoffs = handoff::handoffs_for_run(&root, &report.plan.id).unwrap_or_default();
     Ok(report.with_handoffs(handoffs))
 }
@@ -613,90 +616,6 @@ pub async fn answer_parked_question(
 
     runplan::save_async(&root, &plan).await?;
     Ok(plan)
-}
-
-fn build_audit_slice(
-    _repo_path: &Path,
-    plan: &crate::runplan::RunPlan,
-) -> Result<crate::runplan::AuditSlice, AppError> {
-    let Some(log_dir) = crate::logging::log_dir() else {
-        return Ok(crate::runplan::AuditSlice::default());
-    };
-    let run_start = plan.created;
-    let run_end = if plan.wall_clock_secs > 0 {
-        run_start + chrono::Duration::seconds(plan.wall_clock_secs as i64)
-    } else {
-        chrono::Utc::now()
-    };
-
-    let mut auto_allow_count: u64 = 0;
-    let mut floor_denials: Vec<String> = Vec::new();
-
-    let mut day = run_start.date_naive();
-    let end_day = run_end.date_naive();
-    while day <= end_day {
-        let filename = format!("loopdeck.log.{}", day.format("%Y-%m-%d"));
-        let path = log_dir.join(&filename);
-        if path.exists() {
-            if let Ok(contents) = std::fs::read_to_string(&path) {
-                for line in contents.lines() {
-                    if !line.contains("permission decision") {
-                        continue;
-                    }
-                    if let Some(ts_end) = line.find("Z ") {
-                        let ts_str = &line[..=ts_end];
-                        if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(ts_str) {
-                            let ts = ts.with_timezone(&chrono::Utc);
-                            if ts < run_start || ts > run_end {
-                                continue;
-                            }
-                        }
-                    }
-                    if line.contains("autonomous=true") {
-                        auto_allow_count += 1;
-                    }
-                    if line.contains("behavior=deny") {
-                        let tool = extract_field(line, "tool").unwrap_or_else(|| "unknown".into());
-                        let reason = extract_field(line, "reason").unwrap_or_else(|| "".into());
-                        let input = extract_field(line, "input").unwrap_or_else(|| "".into());
-                        let summary = if reason.is_empty() {
-                            format!("{tool}: {input}")
-                        } else {
-                            format!("{tool}: {input} — {reason}")
-                        };
-                        floor_denials.push(truncate(&summary, 200));
-                    }
-                }
-            }
-        }
-        day = day.succ_opt().unwrap_or(end_day);
-    }
-
-    Ok(crate::runplan::AuditSlice {
-        auto_allow_count,
-        floor_denials,
-    })
-}
-
-fn extract_field(line: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=");
-    let start = line.find(&needle)? + needle.len();
-    let rest = &line[start..];
-    if let Some(inner) = rest.strip_prefix('"') {
-        let end = inner.find('"')?;
-        Some(inner[..end].to_string())
-    } else {
-        let end = rest.find(' ').unwrap_or(rest.len());
-        Some(rest[..end].to_string())
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}…", &s[..max - 1])
-    }
 }
 
 #[cfg(test)]

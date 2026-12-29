@@ -18,6 +18,7 @@ use crate::commands::state::{resolve_agent_config, resolve_agent_config_by_id, A
 use crate::config::AgentHarness;
 use crate::error::AppError;
 use crate::execution::LoopOrigin;
+use crate::operational_store::permission_decisions::PermissionRecorder;
 use crate::provider_event::{Provider, RunEvent, RunEventPayload, TerminalOutcome};
 use crate::provider_normalize::RunEventChannel;
 use crate::run_status_events::{self, ChangeKind};
@@ -277,21 +278,31 @@ pub(super) async fn prepare_phase(
         root.to_string_lossy().into_owned(),
         execution_id.clone(),
     );
-    let run_events = Some(RunEventChannel::new(
-        plan.id.clone(),
-        events::normalized_run_channel(
-            app.clone(),
-            root.to_string_lossy().into_owned(),
-            execution_id.clone(),
-            workdir.to_string_lossy().into_owned(),
-            crate::phase_activity::log_path(root, &plan.id, index, phase.attempt.saturating_add(1))
-                .unwrap_or_else(|error| {
-                    warn!("could not locate phase activity: {error}");
-                    None
-                }),
-            on_session_started,
-        ),
-    ));
+    let attempt = phase.attempt.saturating_add(1);
+    let run_events = Some(
+        RunEventChannel::new(
+            plan.id.clone(),
+            events::normalized_run_channel(
+                app.clone(),
+                root.to_string_lossy().into_owned(),
+                execution_id.clone(),
+                workdir.to_string_lossy().into_owned(),
+                crate::phase_activity::log_path(root, &plan.id, index, attempt).unwrap_or_else(
+                    |error| {
+                        warn!("could not locate phase activity: {error}");
+                        None
+                    },
+                ),
+                on_session_started,
+            ),
+        )
+        .with_permissions(PermissionRecorder::new(
+            root,
+            &plan.id,
+            &execution_id,
+            attempt,
+        )),
+    );
 
     Ok(PhaseTask {
         index,

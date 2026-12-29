@@ -236,6 +236,7 @@ export interface PhaseReportEntry {
 }
 
 export interface AuditSlice {
+  decision_count: number;
   auto_allow_count: number;
   floor_denials: string[];
 }
@@ -273,7 +274,7 @@ export interface AdjudicationReportEntry {
 export interface RunReport {
   plan: RunPlan;
   phases: PhaseReportEntry[];
-  audit: AuditSlice;
+  audit: AuditSlice | null;
   handoffs: HandoffLedgerEntry[];
   adjudications: AdjudicationReportEntry[];
 }

@@ -119,3 +119,9 @@ _Older decisions archived to [decisions-archive.md](./decisions-archive.md)._
 - **Context**: Board tasks lived in `docs/tasks.md` and could not start an agent, so ideas had two homes. This reverses the 2026-12-15 choice to track Board tasks in Git.
 - **Consequences**: The Board's Tasks lane uses `task_run` records in SQLite. `docs/tasks.md` is imported once and then ignored. Workers save only their own attempt. Tasks no longer travel with the repository.
 - **Detail**: docs/decisions/one-task-list.md
+
+## 2026-12-28 — Save permission decisions with their run
+- **Status**: accepted
+- **Context**: The morning report searched shared logs, never matched floor denials, and missed Codex.
+- **Consequences**: `RunEventSink` saves Claude and Codex approvals to SQLite by project, run, phase, and attempt. The report reads those records and says when none exist.
+- **Detail**: docs/decisions/run-permission-records.md

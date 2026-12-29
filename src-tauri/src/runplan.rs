@@ -401,13 +401,11 @@ pub struct PhaseReportEntry {
     pub wall_clock_secs: u64,
 }
 
-/// Audit summary for the overnight run window (prd-wake-up Phase 2 P1).
 /// Summarized auto-allow count; floor denials itemized.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AuditSlice {
-    /// How many tool calls were auto-allowed during the run window.
+    pub decision_count: u64,
     pub auto_allow_count: u64,
-    /// Floor denials, each as `"tool_name: input"`.
     pub floor_denials: Vec<String>,
 }
 
@@ -417,7 +415,7 @@ pub struct AuditSlice {
 pub struct RunReport {
     pub plan: RunPlan,
     pub phases: Vec<PhaseReportEntry>,
-    pub audit: AuditSlice,
+    pub audit: Option<AuditSlice>,
     pub adjudications: Vec<adjudication::Adjudication>,
     /// Handoffs attributed to this run (`prd-agent-handoff` Phase 3), filtered
     /// from the project-wide ledger by `plan.id`.
@@ -490,7 +488,7 @@ impl RunReport {
         Self {
             plan,
             phases,
-            audit,
+            audit: Some(audit),
             adjudications,
             handoffs: Vec::new(),
         }

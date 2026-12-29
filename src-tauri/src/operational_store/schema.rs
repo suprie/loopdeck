@@ -5,7 +5,11 @@ use sqlx::{SqliteConnection, SqlitePool};
 mod tests;
 
 const LEGACY_SCHEMA: &str = include_str!("0001_documents.sql");
-const MIGRATIONS: &[&str] = &[LEGACY_SCHEMA, include_str!("0002_records.sql")];
+const MIGRATIONS: &[&str] = &[
+    LEGACY_SCHEMA,
+    include_str!("0002_records.sql"),
+    include_str!("0003_permission_decisions.sql"),
+];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub(super) async fn migrate(pool: &SqlitePool) -> Result<(), AppError> {

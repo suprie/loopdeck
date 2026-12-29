@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Skull, XCircle } from "lucide-react";
 import * as api from "../../lib/tauri";
-import { formatDuration, VERDICT_COLOR, VERDICT_LABEL } from "../../lib/nightRun";
+import { describeAudit, formatDuration, VERDICT_COLOR, VERDICT_LABEL } from "../../lib/nightRun";
 import { morningReportReady } from "../../lib/rail";
 import { useAppStore } from "../../store/appStore";
 import { Button } from "../ui/button";
@@ -80,6 +80,7 @@ export function MorningReportTab({
   const parked = report.phases.filter((p) => p.status === "parked" && p.verdict === "parked");
   const killed = report.phases.filter((p) => p.verdict === "killed");
   const passed = report.phases.filter((p) => p.verdict === "pass");
+  const audit = describeAudit(report.audit);
 
   return (
     <section className="min-w-0">
@@ -215,14 +216,12 @@ export function MorningReportTab({
 
       <details className="mt-4 rounded-xl border border-border bg-card p-4 text-xs">
         <summary className="cursor-pointer select-none text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Audit tail · {report.audit.auto_allow_count} auto-allowed ·{" "}
-          {report.audit.floor_denials.length} floor denial
-          {report.audit.floor_denials.length !== 1 ? "s" : ""}
+          Audit tail · {audit.summary}
         </summary>
         <div className="mt-3 space-y-2">
-          {report.audit.floor_denials.length > 0 ? (
+          {audit.denials.length > 0 ? (
             <ul className="space-y-1">
-              {report.audit.floor_denials.map((denial, i) => (
+              {audit.denials.map((denial, i) => (
                 <li
                   key={i}
                   className="rounded bg-red-500/5 px-2 py-1 font-mono text-[10px] text-muted-foreground"
@@ -232,7 +231,7 @@ export function MorningReportTab({
               ))}
             </ul>
           ) : (
-            <p className="text-[11px] text-muted-foreground">No floor denials.</p>
+            <p className="text-[11px] text-muted-foreground">{audit.emptyText}</p>
           )}
         </div>
       </details>

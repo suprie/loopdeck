@@ -103,13 +103,10 @@ where
 
 impl ClaudeSession {
     fn begin_run_event_segment(&mut self) {
-        self.run_events = self.run_event_channel.as_ref().map(|config| {
-            RunEventSink::new(
-                config.run_id.clone(),
-                Provider::Claude,
-                config.channel.clone(),
-            )
-        });
+        self.run_events = self
+            .run_event_channel
+            .as_ref()
+            .map(|config| RunEventSink::new(config, Provider::Claude));
     }
 
     fn end_run_event_segment(&mut self, result: &Result<AgentResponse, AppError>) {
@@ -129,7 +126,6 @@ impl ClaudeSession {
         _interrupt_slot: &InterruptSlot,
     ) -> Result<AgentResponse, AppError> {
         let turn_deadline = Some(tokio::time::Instant::now() + TURN_DEADLINE);
-        self.begin_run_event_segment();
         let result = async {
             let stdin = self
                 .stdin
@@ -241,6 +237,7 @@ impl ClaudeSession {
         token_budget: Option<&TokenBudget>,
     ) -> Result<AgentResponse, AppError> {
         let turn_deadline = token_budget.map(|_| tokio::time::Instant::now() + TURN_DEADLINE);
+        self.begin_run_event_segment();
         let result = async {
             self.ensure_permission_mode(plan_mode).await?;
 
