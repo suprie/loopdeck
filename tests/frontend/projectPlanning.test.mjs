@@ -246,3 +246,13 @@ test("task moves are limited to places the user controls", () => {
   assert.deepEqual(targets(taskView("ready")), [["done", "done"]]);
   assert.deepEqual(targets(taskView("stopped", { placement: "done" })), [["attention", "backlog"]]);
 });
+
+test("open work without an ID needs one before it can run", () => {
+  const legacy = { title: "Legacy", checked: false, done_in_history: false };
+  const card = (status = "accepted") => board([{ ...prd("one", [phase("Build", legacy)]), status }]).lanes[0].cards[0];
+  assert.equal(card().queueable(legacy), false);
+  assert.equal(card().needsId(legacy), true);
+  assert.equal(card().needsId({ ...legacy, checked: true }), false);
+  assert.equal(card().needsId(loop("one/open")), false);
+  assert.equal(card("completed").needsId(legacy), false);
+});

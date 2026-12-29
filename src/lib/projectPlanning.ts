@@ -65,6 +65,7 @@ export interface ProjectBoardCard {
   total: number;
   complete: (loop: PrdLoop) => boolean;
   queueable: (loop: PrdLoop) => boolean;
+  needsId: (loop: PrdLoop) => boolean;
   canComplete: boolean;
   column: BoardColumn;
   shortlisted: boolean;
@@ -143,6 +144,8 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
           && execution(loop)?.execution !== "in_progress"
           && execution(loop)?.execution !== "queued",
         );
+        const needsId = (loop: PrdLoop) => !loop.id && !complete(loop) && !loop.done_in_history
+          && epic.status !== "completed" && prd.status !== "completed";
         const nextPhase = prd.phases.find(phase => phase.loops.some(loop => !complete(loop) && !reviewing(loop)));
         const tasks = prd.phases.flatMap(phase => phase.loops);
         const completed = tasks.filter(complete).length;
@@ -195,7 +198,7 @@ export function projectPlanning({ epics, progress, shortlist, run, recommendatio
         else if (manualColumn) column = manualColumn;
         if (inReview > 0 && !active && !activity && !review && (!nextPhase || column === "backlog")) column = "review";
         const canComplete = !nextPhase && inReview === 0 && !tasks.some(loop => execution(loop)?.discrepancy);
-        return { id, epic, prd, nextPhase, completed, inReview, total: tasks.length, complete, queueable, canComplete, column, shortlisted, review, activity };
+        return { id, epic, prd, nextPhase, completed, inReview, total: tasks.length, complete, queueable, needsId, canComplete, column, shortlisted, review, activity };
       }),
   }));
 
